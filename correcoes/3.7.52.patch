@@ -1,0 +1,9 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -59,3 +59,5 @@
+ ## Licenças e originalidade
+ 
+ Código próprio. Bibliotecas: Oboe (Apache 2.0), AndroidX e Jetpack Compose (Apache 2.0). Nada de código, imagens, sons, nomes ou textos dos apps de referência. O nome e o ícone são provisórios e mudam na etapa de marca.
++
++<!-- 3.7.52: versao passa a vir do nome do ultimo pacote em correcoes/ -->
