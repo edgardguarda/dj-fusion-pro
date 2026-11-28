@@ -66,4 +66,15 @@ jobs:
           cp e2e/relatorio.txt pub/relatorio.txt || true
           grep -E "^e: |error:|FAILED|BUILD" compilacao.txt > pub/compilacao.txt || echo "sem log" > pub/compilacao.txt
           gh release delete e2e-ultimo -y --cleanup-tag || true
-          gh release create e2e-ultimo pub/* --title "Teste no emulador (último)" --notes "Resultado do teste automático de ponta a ponta e o APK compilado." --prerelease
+          {
+            echo "Resultado do teste automático de ponta a ponta e o APK compilado."
+            echo
+            echo "VERSAO_DO_APP: $(grep -m1 versionName fonte/app/build.gradle.kts | sed 's/[^0-9.]//g')"
+            echo "COMMIT: ${GITHUB_SHA::7}"
+            echo "LINHAS_DO_RELATORIO: $(wc -l < e2e/relatorio.txt 2>/dev/null || echo 0)"
+            grep -E "RESUMO" e2e/relatorio.txt 2>/dev/null | tail -3 || true
+            [ -s e2e/relatorio.txt ] && grep -q "RESUMO" e2e/relatorio.txt || echo "SEM_RESUMO: relatório incompleto (o app pode ter sido encerrado no meio do teste)"
+            echo "--- falhas (até 40) ---"
+            grep -E "FALHA|FALHOU|FAIL" e2e/relatorio.txt 2>/dev/null | head -40 || true
+          } > notas.txt
+          gh release create e2e-ultimo pub/* --title "Teste no emulador (último)" --notes-file notas.txt --prerelease
