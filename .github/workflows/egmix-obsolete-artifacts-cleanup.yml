@@ -1,0 +1,47 @@
+name: EG MIX - limpeza autorizada de binarios obsoletos
+on:
+  push:
+    branches: [eg-mix-11-5-8-unified-live]
+    paths: ['.github/workflows/egmix-obsolete-artifacts-cleanup.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cleanup:
+    if: github.repository == 'edgardguarda/dj-fusion-pro' && github.ref == 'refs/heads/eg-mix-11-5-8-unified-live'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify all source commits and remove only listed obsolete debug artifacts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess
+          repo=os.environ['GITHUB_REPOSITORY']
+          targets=[[15121670613,45828349896,"EG-MIX-11.5.7-neural-debug-apk","9b20fc137ec000fc9cbb0325b8a2ed441d0b2a23"],[15113360625,45810743438,"EG-MIX-11.5.6-neural-debug-apk","5d678caad6d26757495c4df3a0ba128e07a202e8"],[15102923592,45792892367,"EG-MIX-11.5.5-neural-debug-apk","4834d7d6aad14d69220aa6183651a7f5f6ea5014"],[15101414464,45789931094,"EG-MIX-11.5.4-neural-debug-apk","780a8cc9af86fdfa59e5a57045362234536f8f5a"],[15079206504,45735854829,"EG-MIX-11.5.3-neural-debug-apk","7e6fb70fe3b4be142e4063c24839dd39e80c134a"],[15075170766,45726589396,"EG-MIX-11.5.2-neural-debug-apk","1e986c843f29627fa3e00e1cdeb1a0db8dc2b441"],[15073102634,45722929503,"EG-MIX-11.5.1-neural-debug-apk","e213eaeec79c35baa31266f7ffc501710fc50d9c"],[15070617970,45718776311,"EG-MIX-11.5.0-neural-debug-apk","fd799f97f092c8fc17da4f3bf9df6fae230506e8"],[15067393239,45712238393,"EG-MIX-11.4.9-neural-debug-apk","fb6c5c01d7bccc625547e3a3e18fcb64f8739ede"],[15066529080,45710304331,"EG-MIX-11.4.8-neural-debug-apk","a7b93a30672450c3148a3158a479e0694be3c1a2"]]
+          def get(path):
+              return json.loads(subprocess.check_output(['gh','api',f'repos/{repo}/{path}']))
+          def items(run):
+              return get(f'actions/runs/{run}/artifacts?per_page=100')['artifacts']
+          backup=next(x for x in items(45868885400) if x['id']==15141971594)
+          assert backup['name']=='EG-MIX-11.5.8-neural-debug-apk' and not backup['expired']
+          verified=[]
+          for aid,run,name,sha in targets:
+              a=next(x for x in items(run) if x['id']==aid)
+              assert a['name']==name and not a['expired']
+              assert get(f'actions/runs/{run}')['head_sha']==sha
+              assert get(f'commits/{sha}')['sha']==sha
+              verified.append((aid,run,name,a['size_in_bytes']))
+          total=0
+          for aid,run,name,size in verified:
+              before=items(run)
+              subprocess.run(['gh','api','-X','DELETE',f'repos/{repo}/actions/artifacts/{aid}'],check=True)
+              after=items(run)
+              assert set(x['id'] for x in before)-{aid}==set(x['id'] for x in after)
+              total+=size
+              print('REMOVED',aid,name,size,flush=True)
+          assert any(x['id']==15141971594 for x in items(45868885400))
+          print('TOTAL_REMOVED_BYTES',total,flush=True)
+          PY
