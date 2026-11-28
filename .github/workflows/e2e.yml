@@ -15,7 +15,18 @@ jobs:
         run: |
           mkdir fonte && unzip -q projeto.zip -d fonte
           # correções pequenas enviadas depois do projeto (arquivos .patch na pasta correcoes; a antiga sobrepor já está dentro do projeto 2.6.0)
-          for p in correcoes/*.patch; do if [ -f "$p" ]; then (cd fonte && patch -p1 -N < "../$p") || true; fi; done
+          : > patches.txt
+          for p in $(ls correcoes/*.patch | sort -V); do
+            if [ -f "$p" ]; then
+              if (cd fonte && patch -p1 -N < "../$p" > ../patch-saida.txt 2>&1); then echo "OK $p" >> patches.txt; else echo "PARCIAL_OU_FALHOU $p: $(grep -ciE 'FAILED|rejected' patch-saida.txt) trechos recusados" >> patches.txt; fi
+            fi
+          done
+          # o número da versão vem do nome do último pacote (não depende do trecho de versão dentro do .patch)
+          V=$(ls correcoes/*.patch | sort -V | tail -1 | sed 's#.*/##; s#\.patch$##')
+          if [ -n "$V" ]; then
+            C=$(echo "$V" | awk -F. '{print $1*10000+$2*100+$3}')
+            sed -i "s/versionName = \"[0-9.]*\"/versionName = \"$V\"/; s/versionCode = [0-9]*/versionCode = $C/" fonte/app/build.gradle.kts
+          fi
           # mapas prontos de controladoras (gerados dos mapas públicos do Mixxx) entram no app
           mkdir -p fonte/app/src/main/assets && cp dados/*.json fonte/app/src/main/assets/ 2>/dev/null || true
       - uses: actions/setup-java@v4
@@ -71,6 +82,7 @@ jobs:
             echo
             echo "VERSAO_DO_APP: $(grep -m1 versionName fonte/app/build.gradle.kts | sed 's/[^0-9.]//g')"
             echo "COMMIT: ${GITHUB_SHA::7}"
+            cat patches.txt 2>/dev/null || true
             echo "LINHAS_DO_RELATORIO: $(wc -l < e2e/relatorio.txt 2>/dev/null || echo 0)"
             grep -E "RESUMO" e2e/relatorio.txt 2>/dev/null | tail -3 || true
             [ -s e2e/relatorio.txt ] && grep -q "RESUMO" e2e/relatorio.txt || echo "SEM_RESUMO: relatório incompleto (o app pode ter sido encerrado no meio do teste)"
