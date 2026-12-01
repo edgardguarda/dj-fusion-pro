@@ -1,0 +1,13 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt	2026-12-01 08:43:00.000000000 -0300
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt	2026-12-01 13:32:56.249168244 -0300
+@@ -364,7 +364,8 @@
+         shot("biblioteca_importada")
+ 
+         step("ANALISAR detecta andamento e tom") {
+-            tap("Analisar andamento e tom", substring = true)
++            // a análise já roda sozinha ao importar: se o botão virou "Parar a análise" (ou sumiu), segue esperando
++            runCatching { tap("Analisar andamento e tom", substring = true) }.onFailure { log("info  análise automática já em andamento") }
+             waitFor(90_000, "análise") { vm.tracks.value.filter { it.title.startsWith("e2e_") }.all { it.analyzed } }
+             val t120 = vm.tracks.value.first { it.title.startsWith("e2e_120") }
+             log("info  BPM e2e_120 = ${t120.bpm}  tom = ${t120.key?.code}")
