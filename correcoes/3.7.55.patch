@@ -1,0 +1,34 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+index 3020fe3..6e9bf00 100644
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -770,9 +770,19 @@ class AutoDj(
+         if (guardVoice) vm.setStemGain(other, 0, 0f)
+         if (style == Style.LOOP && dc.playing && dc.hasBpm && vm.decks.value[cur].loopBeats == 0) vm.toggleLoop(cur, 4)
+         if (style == Style.REVERB) NativeEngine.nativeSetFx(cur, 3, 0.3f, (60.0 / dc.playedBpm).toFloat())
++        // medidor de alinhamento: erro de fase (em batidas) entre as duas músicas, registrado no relatório
++        var phSum = 0.0; var phMax = 0.0; var phN = 0; var phLastNs = 0L
+         while (true) {
+             val tClock = ((System.nanoTime() - t0) / 1e9 / sec).coerceIn(0.0, 1.0)
+             val inPos = vm.live.value.decks[other].positionFrames
++            if (k != null && dc.hasBpm && dn.hasBpm && System.nanoTime() - phLastNs > 700_000_000L && vm.decks.value[other].playing) {
++                phLastNs = System.nanoTime()
++                val pc = (vm.live.value.decks[cur].positionFrames - dc.firstBeatFrame) / refBeat
++                val pn = (inPos - dn.firstBeatFrame) / nBeat
++                var e = (pn - pc) % 1.0
++                if (e > 0.5) e -= 1.0 else if (e < -0.5) e += 1.0
++                phSum += kotlin.math.abs(e); phN++; if (kotlin.math.abs(e) > phMax) phMax = kotlin.math.abs(e)
++            }
+             if (inStart < 0 && System.nanoTime() - t0 > 60_000_000L && vm.decks.value[other].playing) inStart = inPos
+             // a que entra parou de andar (acabou — música mais curta que a mixagem —, foi pausada ou deu erro)?
+             val nowNs = System.nanoTime()
+@@ -887,7 +897,8 @@ class AutoDj(
+         vm.setEq(other, 0, 0.5f)
+         delay(400)   // deixa o deck que saiu parar de verdade antes de carregar a próxima faixa nele
+         status("Tocando: ${dn.title}")
+-        trace("mixagem terminou · ${decksNow()}")
++        val phTxt = if (phN > 0) String.format(java.util.Locale.ROOT, " · alinhamento: erro médio %.2f / máx %.2f batida (%d medidas)", phSum / phN, phMax, phN) else ""
++        trace("mixagem terminou$phTxt · ${decksNow()}")
+     }
+ 
+     /** O andamento volta devagar a 100% (0,5% por segundo), com key-lock ligado (o tom não muda). */
