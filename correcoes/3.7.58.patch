@@ -1,0 +1,62 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt	2026-12-01 19:10:46.634826987 -0300
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt	2026-12-01 19:10:46.675026521 -0300
+@@ -78,7 +78,7 @@
+     val lb = layers[1]   // deck do lado direito: B ou D
+     val visual by vm.liveVisual.collectAsStateWithLifecycle()
+     Box(Modifier.fillMaxSize().background(Metal.Bg)) {
+-    if (visual) {
++    if (visual || !vm.mesaEnabled) {
+         LiveVisual(vm, la, lb, decks, live)
+     } else {
+     Column(Modifier.fillMaxSize()) {
+@@ -1174,7 +1174,7 @@
+         Row(Modifier.fillMaxWidth().height(84.dp).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+             VisualHead(vm, la, decks[la], live, Modifier.weight(1f).fillMaxHeight())
+             Box(Modifier.width(96.dp).fillMaxHeight().padding(horizontal = 8.dp, vertical = 8.dp)) {
+-                MetalButton(
++                if (vm.mesaEnabled) MetalButton(
+                     "Abrir a mesa completa: mixer, equalizador, pads, stems e efeitos do deck",
+                     { vm.setLiveVisual(false) }, Modifier.fillMaxSize(),
+                 ) { Text("MESA", color = Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt	2026-12-01 19:10:46.634886655 -0300
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt	2026-12-01 19:10:46.674189035 -0300
+@@ -3018,6 +3018,8 @@
+         }
+     }
+ 
++    /** A mesa antiga foi retirada da tela (só a visão prateada de discos aparece). Só o teste automático liga a mesa. */
++    @Volatile var mesaEnabled = false
+     private val _liveVisual = MutableStateFlow(outPrefs.getBoolean("liveVisual", true))
+     /** DJ LIVE na visão com discos grandes (true) ou na mesa completa com mixer, equalizador e pads (false). */
+     val liveVisual: StateFlow<Boolean> = _liveVisual.asStateFlow()
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt	2026-12-01 19:10:46.635001614 -0300
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt	2026-12-01 19:11:46.998303949 -0300
+@@ -324,7 +324,7 @@
+         }
+         step("app abre e liga o áudio") {
+             // cues automáticas e proteção contra silêncio têm passos próprios: desligadas no resto do teste
+-            rule.runOnUiThread { vm.setAutoCues(false); vm.setSilenceGuard(false); vm.setLiveVisual(false) }
++            rule.runOnUiThread { vm.setAutoCues(false); vm.setSilenceGuard(false); vm.mesaEnabled = true; vm.setLiveVisual(false) }
+             waitFor(8000, "status do áudio") { vm.audioStatus.value.contains("Hz") }
+             log("info  áudio: ${vm.audioStatus.value}")
+         }
+@@ -1713,6 +1713,8 @@
+         // guarda onde ficam as abas enquanto a tela está parada (com o AUTO DJ tocando, o Compose nunca fica ocioso)
+         runCatching { center("AUTO DJ"); center("DJ LIVE") }
+         step("AUTO DJ escolhe, carrega e mixa sozinho") {
++            // as mixagens automáticas agora são mais longas (até 64 batidas); o teste fixa 16 para não depender da duração
++            rule.runOnUiThread { vm.autoDj.setBeatsChoice(16) }
+             tap("AUTO DJ: o programa", substring = true)
+             waitFor(30_000, "AUTO DJ preparar a próxima") { vm.autoDj.state.value.status.startsWith("Próxima") }
+             shot("autodj_proxima")
+@@ -1725,6 +1727,7 @@
+             waitFor(40_000, "mixagem terminar") { !vm.autoDj.state.value.mixing && vm.decks.value[1 - cur].playing }
+             check(!vm.decks.value[cur].playing, "deck que saiu continua tocando")
+             check(abs(vm.crossfader.value - (if (cur == 0) 1f else 0f)) < 0.05f, "crossfader ${vm.crossfader.value}")
++            rule.runOnUiThread { vm.autoDj.setBeatsChoice(0) }
+         }
+         shot("autodj_depois")
+         step("AUTO DJ: MIXAR AGORA começa a transição no próximo compasso") {
