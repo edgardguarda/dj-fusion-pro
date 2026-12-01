@@ -1,0 +1,73 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt	2026-12-01 19:15:14.042434599 -0300
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt	2026-12-01 19:15:14.054656716 -0300
+@@ -1121,7 +1121,7 @@
+     val silver = LocalOnSilver.current
+     val labelColor = if (silver) InoxMuted else Metal.TextMuted
+     Column(horizontalAlignment = Alignment.CenterHorizontally) {
+-        Knob(value = value, onChange = onChange, accent = color, description = description, modifier = Modifier.size(if (silver) 38.dp else 30.dp))
++        Knob(value = value, onChange = onChange, accent = color, description = description, modifier = Modifier.size(if (silver) 33.dp else 30.dp))
+         if (onKill == null) {
+             Text(label, color = labelColor, fontSize = 11.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+         } else {
+@@ -1178,6 +1178,21 @@
+                     "Abrir a mesa completa: mixer, equalizador, pads, stems e efeitos do deck",
+                     { vm.setLiveVisual(false) }, Modifier.fillMaxSize(),
+                 ) { Text("MESA", color = Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
++                else {
++                    val mic by vm.mic.collectAsStateWithLifecycle()
++                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
++                        MetalButton(
++                            description = "Microfone (ligado: ${mic.on}). Liga a entrada de microfone do celular ou da placa USB.",
++                            onPress = { vm.toggleMic() }, led = Metal.Success, ledOn = mic.on,
++                            modifier = Modifier.fillMaxWidth().weight(1f),
++                        ) { Text(if (mic.on) "MIC ●" else "MIC", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
++                        MetalButton(
++                            description = "Talkover (ligado: ${mic.talkover}): a música abaixa sozinha enquanto você fala no microfone.",
++                            onPress = { vm.toggleTalkover() }, led = Metal.Success, ledOn = mic.talkover,
++                            modifier = Modifier.fillMaxWidth().weight(1f),
++                        ) { Text(if (mic.talkover) "TALK ✓" else "TALK", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
++                    }
++                }
+             }
+             VisualHead(vm, lb, decks[lb], live, Modifier.weight(1f).fillMaxHeight())
+         }
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt	2026-12-01 19:15:14.042483131 -0300
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt	2026-12-01 19:15:14.053880358 -0300
+@@ -126,7 +126,7 @@
+                     description = if (auto.active) "AUTO DJ ligado. Toque para parar" else "AUTO DJ: o programa escolhe e mixa as músicas sozinho",
+                     onPress = { vm.autoDj.toggle() },
+                     led = Metal.Success, ledOn = auto.active,
+-                    modifier = Modifier.width(116.dp).height(36.dp),
++                    modifier = Modifier.width(104.dp).height(36.dp),
+                 ) {
+                     Column(Modifier.align(Alignment.Center).padding(horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                         Text("AUTO DJ", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+@@ -135,7 +135,7 @@
+                 }
+                 Spacer(Modifier.width(6.dp))
+                 RecordButton(vm, recSince)
+-                Spacer(Modifier.width(8.dp))
++                Spacer(Modifier.width(6.dp))
+             }
+             // filete com degradê vermelho sob a barra (acabamento de console)
+             Box(
+@@ -204,7 +204,7 @@
+             .drawBehind {
+                 if (selected) drawRect(Metal.DeckA, Offset(0f, size.height - 3.dp.toPx()), Size(size.width, 3.dp.toPx()))
+             }
+-            .padding(horizontal = 7.dp),
++            .padding(horizontal = 5.dp),
+         contentAlignment = Alignment.Center,
+     ) {
+         Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+@@ -225,7 +225,7 @@
+         description = if (since != null) "Parar a gravação do set e salvar" else "Gravar o set: tudo o que sai no som geral vira um arquivo WAV",
+         onPress = { vm.toggleRecording() },
+         led = Metal.DeckA, ledOn = since != null,
+-        modifier = Modifier.width(96.dp).height(36.dp),
++        modifier = Modifier.width(88.dp).height(36.dp),
+     ) {
+         val label = if (since != null) {
+             val s = ((now - since) / 1000).coerceAtLeast(0)
