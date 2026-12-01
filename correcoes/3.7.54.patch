@@ -1,0 +1,100 @@
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+index 4e30972..e79f617 100644
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.layout.widthIn
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.items
+ import androidx.compose.foundation.shape.RoundedCornerShape
+@@ -97,35 +98,54 @@ private fun ConnectedPanel(vm: AppViewModel) {
+     val devices by hub.devices.collectAsStateWithLifecycle()
+     val mapped by hub.mapped.collectAsStateWithLifecycle()
+     val tempoInv by hub.tempoInv.collectAsStateWithLifecycle()
++    val ctx = androidx.compose.ui.platform.LocalContext.current
++    val presetNow by hub.presetName.collectAsStateWithLifecycle()
+     Panel("CONTROLADORA") {
+         if (!hub.supported) {
+             Text("Este aparelho não tem suporte a MIDI.", color = Metal.Danger, fontSize = 14.sp)
+         } else if (devices.isEmpty()) {
++            Text("Nenhuma controladora detectada", color = Metal.Warning, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+             Text(
+-                "Nenhuma controladora detectada. Ligue a controladora no celular pelo cabo USB (com adaptador OTG se precisar). " +
+-                    "Pode tirar e colocar com o app aberto: ele reconecta sozinho.",
+-                color = Metal.TextMuted, fontSize = 14.sp,
+-            )
+-        } else {
+-            for (d in devices) Text("● $d", color = Metal.Success, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+-            Text(
+-                if (mapped.isEmpty()) "Conectada, mas ainda sem mapa. Vá em MAPEAR e toque em ASSISTENTE ESSENCIAL (uns 30 controles, 2 minutos)."
+-                else "Conectada · ${mapped.size} controles mapeados. Mexa em qualquer controle: ele aparece no monitor.",
++                "Ligue pelo cabo USB (com adaptador OTG, se precisar). Pode tirar e colocar com o app aberto: ele reconecta sozinho.",
+                 color = Metal.TextMuted, fontSize = 13.sp,
+             )
++        } else {
++            // cartão de estado: quem está ligado e qual mapa está valendo, num relance
++            Row(
++                Modifier.fillMaxWidth().background(Color(0xFF22262B), RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
++                verticalAlignment = Alignment.CenterVertically,
++            ) {
++                Column(Modifier.weight(1f)) {
++                    for (d in devices) Text("● $d", color = Metal.Success, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
++                    Text(
++                        if (mapped.isEmpty()) "Ainda sem mapa: use um MAPA PRONTO abaixo ou MAPEAR › ASSISTENTE ESSENCIAL."
++                        else "${mapped.size} controles mapeados · mexa em qualquer um e ele aparece no monitor.",
++                        color = Metal.TextMuted, fontSize = 12.sp,
++                    )
++                }
++                Text(
++                    if (presetNow.isNotEmpty()) "MAPA: $presetNow ✓" else if (mapped.isEmpty()) "SEM MAPA" else "MAPA PRÓPRIO ✓",
++                    color = if (mapped.isEmpty()) Metal.Warning else Metal.Success, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2,
++                    modifier = Modifier.widthIn(max = 220.dp).padding(start = 10.dp),
++                )
++            }
+         }
+-        Text(
+-            "Numark DJ2GO2 Touch: o mapa de fábrica entra sozinho quando ela é ligada. Outras controladoras: o app procura o mapa pronto " +
+-                "pelo nome e, se o nome não ajudar, pelo jeito como ela manda as mensagens (aparece um aviso para usar o mapa certo). " +
+-                "Botão que não faz nada: o app pergunta na hora o que ele é. Também dá para usar MAPEAR.",
+-            color = Metal.TextMuted, fontSize = 12.sp,
+-        )
+-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(44.dp)) {
++        Text("MAPAS DE FÁBRICA", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(46.dp)) {
++            MetalButton(
++                description = "Aplicar o mapa de fábrica da Numark Party Mix Live",
++                onPress = { app.djfusion.midi.MidiPresets.match(ctx, "Party Mix Live")?.let { hub.applyPreset(it) } },
++                led = Metal.Success, ledOn = presetNow.contains("Party Mix Live"),
++                modifier = Modifier.weight(1f).fillMaxHeight(),
++            ) { Text("PARTY MIX LIVE", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+             MetalButton(
+                 description = "Aplicar o mapa de fábrica da Numark DJ2GO2 Touch",
+                 onPress = { hub.applyDj2go2() },
+-                modifier = Modifier.weight(1.4f).fillMaxHeight(),
+-            ) { Text("MAPA DJ2GO2 TOUCH", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++                modifier = Modifier.weight(1f).fillMaxHeight(),
++            ) { Text("DJ2GO2 TOUCH", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++        }
++        Text("PITCH AO CONTRÁRIO? INVERTA O SENTIDO DO FADER", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(46.dp)) {
+             for (deck in 0..1) {
+                 val inv = deck in tempoInv
+                 MetalButton(
+@@ -134,9 +154,13 @@ private fun ConnectedPanel(vm: AppViewModel) {
+                     enabled = mapped.containsKey("d$deck.tempo"),
+                     led = Metal.Success, ledOn = inv,
+                     modifier = Modifier.weight(1f).fillMaxHeight(),
+-                ) { Text("INVERTER TEMPO ${AppViewModel.deckName(deck)}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++                ) { Text("INVERTER TEMPO ${AppViewModel.deckName(deck)}", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+             }
+         }
++        Text(
++            "O app também procura o mapa sozinho pelo nome ou pelo jeito que a controladora manda as mensagens. Botão sem função: o app pergunta o que ele é.",
++            color = Metal.TextMuted, fontSize = 11.sp,
++        )
+     }
+ }
+ 
