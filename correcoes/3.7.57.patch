@@ -1,0 +1,50 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt	2026-12-01 08:43:00.000000000 -0300
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt	2026-12-01 18:44:44.392869181 -0300
+@@ -484,8 +484,8 @@
+             var beatsWanted = when {
+                 k == null -> 16     // sem andamento comum: eco de 16 batidas
+                 dist == 0 -> if (bpmClose) 64 else 32
+-                dist == 1 -> 32
+-                dist == 2 -> 16
++                dist == 1 -> if (bpmClose) 64 else 32
++                dist == 2 -> 32
+                 else -> 16
+             }
+             // salto grande de energia: entrada mais curta e decidida
+@@ -547,6 +547,7 @@
+             var lockedNow = false
+             var stalledSince = -1L
+             var lastTraceNs = 0L
++            trace("configuração: modos=${_modeSet.value.sorted()} estilos=${_styleSet.value.sorted()} durações=${_beatsSet.value.sorted()} · energia=${_energySet.value.sorted()} · tom automático=${_autoKey.value}")
+             trace("próxima ${next.title} (${dn.bpm} BPM conf ${"%.2f".format(dn.bpmConfidence)}) sobre ${dc.title} (${dc.bpm} BPM conf ${"%.2f".format(dc.bpmConfidence)}) · estilo ${styleName(style)} · ${beatsWanted} batidas · k=$k · ${decksNow()}")
+             while (true) {
+                 val now = vm.decks.value[cur]
+@@ -677,7 +678,17 @@
+             var b = if (userBeats) minOf(beatsWanted, len) else minOf(maxOf(beatsWanted, minOf(32, len)), len)
+             b = if (b >= 16) (b / 16) * 16 else (b / 4) * 4
+             // transição curta demais (só alguns segundos) não é mixagem: cai para o início de frase mais cedo
+-            if (b >= minOf(16, beatsWanted)) return (first + outro * beat).toLong() to b
++            if (b >= minOf(16, beatsWanted)) {
++                // a saída é mais curta que a duração pedida: começa mais cedo (num início de frase), por cima da parte final
++                // da que sai, para a troca não ficar apertada em poucos segundos
++                if (b < beatsWanted && beatsWanted >= 32) {
++                    val early = ((totalBeats - beatsWanted - 2) / 16) * 16
++                    if (early >= posBeat && early < outro) {
++                        return (first + early * beat).toLong() to minOf(beatsWanted, totalBeats - early - 1).coerceAtLeast(16)
++                    }
++                }
++                return (first + outro * beat).toLong() to b
++            }
+         }
+         val phrase = ((totalBeats - beatsWanted - 2) / 16) * 16
+         val start = if (phrase >= posBeat) phrase else ((posBeat + 3) / 4) * 4
+@@ -839,7 +850,7 @@
+                     vm.setEq(other, 0, 0.5f)
+                 }
+                 Style.ECHO -> {
+-                    val fast = (t / 0.35).coerceIn(0.0, 1.0)
++                    val fast = (t / 0.6).coerceIn(0.0, 1.0)
+                     vm.setCrossfader(curSide + (nextSide - curSide) * (fast * fast * (3 - 2 * fast)).toFloat())
+                     vm.setEq(other, 0, 0.5f)
+                 }
