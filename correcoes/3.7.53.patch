@@ -1,0 +1,212 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+index dd0bbb9..fc84b22 100644
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1657,6 +1657,7 @@ class E2ETest {
+             check(probs.any { it.contains("Party Mix Live") }, "VERIFICAR não mostrou a sugestão")
+             rule.runOnUiThread { vm.midi.applySuggestedPreset() }
+             check(vm.midi.mapped.value["d0.loop1"] == ((0x90 shl 16) or (4 shl 8) or 0x14), "mapa da Party Mix Live não entrou")
++            check(vm.midi.tempoInv.value.containsAll(setOf(0, 1)), "Party Mix Live: fader de pitch não ficou corrigido (invertido: ${vm.midi.tempoInv.value})")
+             rule.runOnUiThread { vm.midi.applyDj2go2(); vm.midi.dismissUnknown() }
+             // 6) VERIFICAR abre pela barra de cima
+             var aberta = false
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+index e39584a..c5a4368 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -127,6 +127,12 @@ class MidiHub(
+                     map.clearAll(); map.load(saved)
+                     autoRel.clear(); autoSeen.clear()
+                     val pn = prefs.getString("devpreset3_$devKey", "") ?: ""
++                    // 3.7.53: o fader de pitch da Party Mix Live chegava invertido; mapas guardados antes disso são corrigidos uma única vez
++                    // (quem já tinha invertido à mão em INVERTER TEMPO fica como está)
++                    if (pn.contains("Party Mix Live") && !prefs.getBoolean("pml_inv_v1_$devKey", false)) {
++                        for (d in 0..1) if (map.relMode("d$d.tempo") != 2) map.setRel("d$d.tempo", 2)
++                        prefs.edit().putBoolean("pml_inv_v1_$devKey", true).apply()
++                    }
+                     _preset.value = pn
+                     prefs.edit().putString("preset", pn).apply()
+                     save(); cancelLearn()
+diff --git a/app/src/main/java/app/djfusion/midi/MidiPresets.kt b/app/src/main/java/app/djfusion/midi/MidiPresets.kt
+index d269d13..cb5ddac 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiPresets.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiPresets.kt
+@@ -46,6 +46,9 @@ object MidiPresets {
+      * controladora: sentido do fader de tempo, BROWSE e os botões de empurrar o prato.
+      */
+     fun fix(presetName: String, map: MidiMap) {
++        if (presetName.contains("Party Mix Live")) {
++            for (d in 0..1) map.setRel("d$d.tempo", 2)   // o fader de pitch da Party Mix Live chegava ao contrário (3.7.53)
++        }
+         if (presetName == "Numark DJ2Go") {
+             fun cc(n: Int) = (0xB0 shl 16) or n
+             fun note(n: Int) = (0x90 shl 16) or n
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+index c8be93f..b17e575 100644
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -105,8 +105,7 @@ private fun AppRootInner(vm: AppViewModel) {
+         contentColor = MaterialTheme.colorScheme.onBackground,
+     ) {
+         Column(
+-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)
+-                .padding(bottom = 12.dp),
++            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
+         ) {
+             Row(
+                 Modifier.fillMaxWidth().height(44.dp).background(Color(0xFF16191D)),
+@@ -166,43 +165,20 @@ private fun AppRootInner(vm: AppViewModel) {
+                         vm.clearMessage(text)
+                     }
+                 }
+-                // tela DJ: aviso na metade esquerda da onda do deck B (parte já tocada), sem cobrir botões nem a agulha
+-                if (text != null && screen == Screen.LIVE) {
+-                    // metade direita da onda do deck A, ao lado do tempo restante: só cobre desenho de onda, nunca botão
+-                    Box(Modifier.align(Alignment.TopEnd).widthIn(max = 380.dp).padding(end = 110.dp, top = 48.dp)) {
+-                        Row(
+-                            Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xEE1C2026)).height(IntrinsicSize.Min),
+-                            verticalAlignment = Alignment.CenterVertically,
+-                        ) {
+-                            Box(Modifier.width(3.dp).fillMaxHeight().background(Metal.DeckA))
+-                            Text(
+-                                text, color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, lineHeight = 14.sp,
+-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+-                            )
+-                        }
+-                    }
+-                }
+-                // nas outras telas o aviso fica embaixo
+-                if (text != null && screen != Screen.LIVE) {
+-                    val live = false
+-                    Row(
+-                        Modifier.align(if (live) Alignment.TopCenter else Alignment.BottomCenter)
+-                            .padding(top = if (live) 6.dp else 0.dp, bottom = if (live) 0.dp else 10.dp)
+-                            .fillMaxWidth(0.6f)
+-                            .clip(RoundedCornerShape(8.dp))
+-                            .background(Color(0xEE1C2026))
+-                            .height(IntrinsicSize.Min),
+-                        verticalAlignment = Alignment.CenterVertically,
+-                    ) {
+-                        Box(Modifier.width(4.dp).fillMaxHeight().background(Metal.DeckA))
+-                        Text(
+-                            text,
+-                            color = Metal.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
+-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+-                        )
+-                    }
++            }
++            // faixa de status fixa: os avisos não flutuam mais sobre pads, ondas ou linhas da biblioteca
++            Row(
++                Modifier.fillMaxWidth().height(24.dp).background(Color(0xFF16191D)).padding(horizontal = 14.dp),
++                verticalAlignment = Alignment.CenterVertically,
++            ) {
++                val msg = message
++                if (msg != null) {
++                    Box(Modifier.width(3.dp).height(14.dp).background(Metal.DeckA))
++                    Spacer(Modifier.width(8.dp))
++                    Text(
++                        msg, color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
++                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
++                    )
+                 }
+             }
+         }
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+index 19bc9d2..8272e0b 100644
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -490,7 +490,7 @@ private fun DeckToggle(label: String, description: String, on: Boolean, color: C
+         description = description, onPress = onPress, led = color, ledOn = on,
+         modifier = modifier.height(40.dp),
+     ) {
+-        Text(label, color = if (on) color else Metal.OnMetal, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
++        Text(label, color = if (on) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+     }
+ }
+ 
+@@ -587,7 +587,7 @@ private fun PadsPanel(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modifie
+             MetalButton(
+                 description = desc, onPress = onPress, enabled = enabled, onDisabledPress = hint,
+                 led = color, ledOn = lit, modifier = Modifier.weight(1f).fillMaxHeight(),
+-            ) { Text(label, color = if (lit) color else Metal.OnMetal, fontSize = size.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false) }
++            ) { Text(label, color = if (lit) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = size.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false) }
+ 
+         when (ui.padMode) {
+             0 -> {
+@@ -889,7 +889,7 @@ private fun Transport(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modifie
+                 onPress = { vm.syncButton(deck) }, enabled = ready, onDisabledPress = hint,
+                 led = color, ledOn = ui.syncLock,
+                 modifier = Modifier.weight(1f).fillMaxHeight(),
+-            ) { Text(if (ui.syncLock) "SYNC ●" else "SYNC", color = if (ui.syncLock) color else Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++            ) { Text(if (ui.syncLock) "SYNC ●" else "SYNC", color = if (ui.syncLock) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+         }
+         val fone = @Composable {
+             MetalButton(
+@@ -897,7 +897,7 @@ private fun Transport(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modifie
+                 onPress = { vm.toggleHeadphoneCue(deck) },
+                 led = color, ledOn = ui.cueOn,
+                 modifier = Modifier.weight(1f).fillMaxHeight(),
+-            ) { Text("FONE", color = if (ui.cueOn) color else Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++            ) { Text("FONE", color = if (ui.cueOn) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+         }
+         if (deck % 2 == 0) { cue(); play(); sync(); fone() } else { fone(); sync(); cue(); play() }
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/FxScreen.kt b/app/src/main/java/app/djfusion/ui/FxScreen.kt
+index d0ed40d..10feb8b 100644
+--- a/app/src/main/java/app/djfusion/ui/FxScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/FxScreen.kt
+@@ -69,7 +69,7 @@ private fun FxDeckPanel(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modif
+                 ) {
+                     Text(
+                         "FX${slot + 1}: " + (if (t > 0) FX_NAMES[t - 1] else "—") + (if (t > 0) " ${Math.round(ui.fxAmountAt(slot) * 100)}%" else ""),
+-                        color = if (ui.fxSel == slot) color else Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false,
++                        color = if (ui.fxSel == slot) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false,
+                     )
+                 }
+             }
+@@ -88,7 +88,7 @@ private fun FxDeckPanel(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modif
+                     led = color, ledOn = ui.fxSlotOf(t) >= 0,
+                     modifier = Modifier.weight(1f).fillMaxHeight(),
+                 ) {
+-                    Text(names[t - 1], color = if (ui.fxSlotOf(t) == ui.fxSel) color else if (ui.fxSlotOf(t) >= 0) color.copy(alpha = 0.6f) else Metal.OnMetal, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
++                    Text(names[t - 1], color = if (ui.fxSlotOf(t) == ui.fxSel) androidx.compose.ui.graphics.Color.White else if (ui.fxSlotOf(t) >= 0) color.copy(alpha = 0.6f) else Metal.OnMetal, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                 }
+             }
+         }
+@@ -137,7 +137,7 @@ private fun FxDeckPanel(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modif
+                     onPress = { xyLock = !xyLock },
+                     led = color, ledOn = xyLock,
+                     modifier = Modifier.fillMaxWidth().height(34.dp),
+-                ) { Text(if (xyLock) "TRAVADO ✓" else "TRAVAR", color = if (xyLock) color else Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++                ) { Text(if (xyLock) "TRAVADO ✓" else "TRAVAR", color = if (xyLock) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+             }
+         }
+         Row(Modifier.fillMaxWidth().weight(0.6f).heightIn(min = 36.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+index c1b1585..4e30972 100644
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -67,7 +67,7 @@ fun MidiScreen(vm: AppViewModel) {
+                     modifier = Modifier.fillMaxWidth().height(50.dp),
+                 ) {
+                     Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp)) {
+-                        Text(sec.first, color = if (section == i) Metal.DeckA else Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
++                        Text(sec.first, color = if (section == i) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                         Text(sec.second, color = Metal.TextMuted, fontSize = 11.sp, maxLines = 1)
+                     }
+                 }
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+index baf42b1..fa28aa3 100644
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -51,7 +51,7 @@ fun SettingsScreen(vm: AppViewModel) {
+                     modifier = Modifier.fillMaxWidth().height(50.dp),
+                 ) {
+                     Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp)) {
+-                        Text(sec.first, color = if (section == i) Metal.DeckA else Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
++                        Text(sec.first, color = if (section == i) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                         Text(sec.second, color = Metal.TextMuted, fontSize = 11.sp, maxLines = 1)
+                     }
+                 }
