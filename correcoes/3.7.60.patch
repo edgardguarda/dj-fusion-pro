@@ -1,0 +1,59 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt	2026-12-01 20:35:02.725813765 -0300
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt	2026-12-01 20:35:09.597822801 -0300
+@@ -299,6 +299,7 @@
+         job?.cancel()
+         job = null
+         mixNowFlag = false
++        NativeEngine.nativeSetCrossfaderCurve(vm.xfCurve.value)   // se parou no meio de uma mixagem, volta a curva do DJ
+         _state.value = State()
+         _plan.value = Plan()
+         vm.say("AUTO DJ desligado. Os decks continuam como estão.")
+@@ -726,6 +727,9 @@
+         val curSide = if (cur == 0) 0f else 1f
+         val nextSide = 1f - curSide
+         vm.setCrossfader(curSide)
++        // curva "mixagem": as duas músicas ficam com volume cheio no meio (a de potência constante faz a que sai cair desde o começo)
++        val xfCurveBefore = vm.xfCurve.value
++        NativeEngine.nativeSetCrossfaderCurve(1)
+         trace("mixagem começa (${style}, $beats batidas) · ${decksNow()}")
+         status("Mixando: ${dc.title} → ${dn.title} ($beats batidas, tom ${keyText(dc)} → ${keyText(dn)})", true)
+         if (k == null) {
+@@ -806,17 +810,21 @@
+             val s = (t * t * (3 - 2 * t)).toFloat()
+             when (style) {
+                 Style.EQ -> {
+-                    // 1ª metade: a que entra sobe sem graves; no compasso do meio os graves trocam em 1 batida
+-                    // (como o DJ gira os dois botões de grave juntos); 2ª metade: a que sai desce, com médios mais baixos
++                    // Troca de graves de DJ: a que entra sobe depressa, SEM graves, e fica ao lado da que sai (as duas
++                    // com volume cheio, curva de mixagem). No compasso do meio os graves trocam em 1 batida. Depois,
++                    // a que sai perde médios e agudos aos poucos e só nas últimas batidas o volume dela some.
+                     val tb = t * beats
+                     val swapBeat = (Math.round(beats / 8.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4)).toDouble()
+                     val swap = (tb - swapBeat).coerceIn(0.0, 1.0).toFloat()
+-                    val up = (tb / swapBeat).coerceIn(0.0, 1.0)
+-                    val down = ((tb - swapBeat) / (beats - swapBeat).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+-                    val xf = 0.5 * (up * up * (3 - 2 * up)) + 0.5 * (down * down * (3 - 2 * down))
++                    val inUp = (tb / maxOf(2.0, swapBeat * 0.5)).coerceIn(0.0, 1.0)
++                    val tailLen = minOf(4.0, maxOf(2.0, beats / 8.0))
++                    val outDown = ((tb - (beats - tailLen)) / tailLen).coerceIn(0.0, 1.0)
++                    val thin = ((tb - swapBeat) / (beats - tailLen - swapBeat).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
++                    val xf = 0.5 * (inUp * inUp * (3 - 2 * inUp)) + 0.5 * outDown
+                     vm.setCrossfader(curSide + (nextSide - curSide) * xf.toFloat())
+                     vm.setEq(cur, 0, 0.5f - 0.5f * swap)
+-                    vm.setEq(cur, 1, 0.5f - 0.12f * swap)
++                    vm.setEq(cur, 1, (0.5 - 0.3 * thin).toFloat())
++                    vm.setEq(cur, 2, (0.5 - 0.25 * thin).toFloat())
+                     vm.setEq(other, 0, 0.5f * swap)
+                 }
+                 Style.FILTER -> {
+@@ -895,7 +903,9 @@
+         if (style == Style.STEMS) vm.stemPreset(cur, 0)   // o deck que saiu volta com todos os stems
+         vm.setEq(cur, 0, 0.5f)
+         vm.setEq(cur, 1, 0.5f)
++        vm.setEq(cur, 2, 0.5f)
+         vm.setEq(other, 0, 0.5f)
++        NativeEngine.nativeSetCrossfaderCurve(xfCurveBefore)
+         delay(400)   // deixa o deck que saiu parar de verdade antes de carregar a próxima faixa nele
+         status("Tocando: ${dn.title}")
+         trace("mixagem terminou · ${decksNow()}")
