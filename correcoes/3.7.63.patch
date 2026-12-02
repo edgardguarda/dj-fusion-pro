@@ -1,0 +1,211 @@
+diff --git a/app/src/main/cpp/core/listen.h b/app/src/main/cpp/core/listen.h
+index b69d221..42b8991 100644
+--- a/app/src/main/cpp/core/listen.h
++++ b/app/src/main/cpp/core/listen.h
+@@ -7,12 +7,11 @@
+ 
+ namespace djf {
+ 
+-// a, b: envelopes de graves a 1 valor por ms (as últimas n amostras, a mais antiga primeiro).
+-// Devolve true se achou um desvio confiável. lagMs > 0: b toca DEPOIS de a (b precisa adiantar).
+-inline bool kickLag(const float* a, const float* b, int n, int maxLag, double& lagMs, double& conf) {
+-  lagMs = 0; conf = 0;
++// Correlação normalizada entre as subidas de graves de a e b, para atrasos de -maxLag a +maxLag ms (2*maxLag+1 valores).
++// out[l + maxLag] alto = b toca l ms DEPOIS de a. Devolve false se um dos lados não tem bumbo.
++inline bool kickCurve(const float* a, const float* b, int n, int maxLag, double* out) {
+   if (n < 1200 || maxLag < 10) return false;
+-  const int g = 6;  // janela da subida (ms)
++  const int g = 10;  // janela da subida (ms)
+   std::vector<float> da(n, 0.f), db(n, 0.f);
+   double ea = 0, eb = 0;
+   for (int i = g; i < n; ++i) {
+@@ -21,29 +20,38 @@ inline bool kickLag(const float* a, const float* b, int n, int maxLag, double& l
+     ea += static_cast<double>(da[i]) * da[i];
+     eb += static_cast<double>(db[i]) * db[i];
+   }
+-  if (ea < 1e-9 || eb < 1e-9) return false;   // um dos lados sem bumbo: não há o que comparar
++  if (ea < 1e-9 || eb < 1e-9) return false;
+   const double norm = std::sqrt(ea * eb);
+-  const int L = 2 * maxLag + 1;
+-  std::vector<double> c(L, 0.0);
+   for (int l = -maxLag; l <= maxLag; ++l) {
+     double s = 0;
+     const int i0 = std::max(g, g - l), i1 = std::min(n, n - l);
+     for (int i = i0; i < i1; ++i) s += static_cast<double>(da[i]) * db[i + l];
+-    c[l + maxLag] = s / norm;
++    out[l + maxLag] = s / norm;
+   }
++  return true;
++}
++
++// Pico da curva com ajuste fino (parábola). Devolve o atraso em ms e a altura do pico.
++inline double kickPeak(const double* c, int maxLag, double& height) {
++  const int L = 2 * maxLag + 1;
+   int bi = 0;
+   for (int i = 1; i < L; ++i) if (c[i] > c[bi]) bi = i;
+-  double mean = 0;
+-  for (double v : c) mean += v;
+-  mean /= L;
+   double ti = bi;
+   if (bi > 0 && bi + 1 < L) {
+     const double y0 = c[bi - 1], y1 = c[bi], y2 = c[bi + 1], d = y0 - 2 * y1 + y2;
+     if (std::fabs(d) > 1e-12) ti += 0.5 * (y0 - y2) / d;
+   }
+-  lagMs = ti - maxLag;
+-  // confiança: quanto o pico se destaca do resto e quão parecido é o ritmo (0 a 1)
+-  conf = std::min(1.0, c[bi]) * (c[bi] > 1e-6 ? std::min(1.0, (c[bi] - mean) / c[bi] * 1.5) : 0.0);
++  height = c[bi];
++  return ti - maxLag;
++}
++
++inline bool kickLag(const float* a, const float* b, int n, int maxLag, double& lagMs, double& conf) {
++  lagMs = 0; conf = 0;
++  std::vector<double> c(2 * maxLag + 1);
++  if (!kickCurve(a, b, n, maxLag, c.data())) return false;
++  double h = 0;
++  lagMs = kickPeak(c.data(), maxLag, h);
++  conf = std::min(1.0, h);
+   return true;
+ }
+ 
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+index e7eccad..2a14fa6 100644
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -577,16 +577,17 @@ JNI(void, nativeDeckState)(JNIEnv* env, jclass, jint deck, jlongArray out) {
+                 info.lengthFrames};
+   env->SetLongArrayRegion(out, 0, 4, v);
+ }
+-// OUVIDO: compara o ritmo real dos decks a e b (últimos n ms). out: [atraso de b em ms (+ = b atrasada), confiança 0..1]
+-JNI(jboolean, nativeListen)(JNIEnv* env, jclass, jint a, jint b, jint n, jdoubleArray out) {
+-  if (n < 1200 || n > djf::Engine::kKickRing - 64) return JNI_FALSE;
++// OUVIDO: correlação do ritmo real dos decks a e b (últimos n ms). out: 2*maxLag+1 valores (índice maxLag = sem atraso;
++// maior = b toca depois de a)
++JNI(jboolean, nativeListen)(JNIEnv* env, jclass, jint a, jint b, jint n, jint maxLag, jdoubleArray out) {
++  if (n < 1200 || n > djf::Engine::kKickRing - 64 || maxLag < 10 || maxLag > 400) return JNI_FALSE;
++  if (env->GetArrayLength(out) < 2 * maxLag + 1) return JNI_FALSE;
+   std::vector<float> ea(n), eb(n);
+   if (!engine().listenKick(a, b, ea.data(), eb.data(), n)) return JNI_FALSE;
+-  double lag = 0, conf = 0;
+-  const bool ok = djf::kickLag(ea.data(), eb.data(), n, 150, lag, conf);
+-  jdouble v[2] = {lag, conf};
+-  env->SetDoubleArrayRegion(out, 0, 2, v);
+-  return ok ? JNI_TRUE : JNI_FALSE;
++  std::vector<double> c(2 * maxLag + 1);
++  if (!djf::kickCurve(ea.data(), eb.data(), n, maxLag, c.data())) return JNI_FALSE;
++  env->SetDoubleArrayRegion(out, 0, 2 * maxLag + 1, c.data());
++  return JNI_TRUE;
+ }
+ JNI(jfloat, nativeDeckPeak)(JNIEnv*, jclass, jint deck) { return engine().deckInfo(deck).peak; }
+ JNI(jfloat, nativeMasterPeak)(JNIEnv*, jclass) { return engine().masterPeak(); }
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+index c926471..711b8ce 100644
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -157,8 +157,8 @@ object NativeEngine {
+ 
+     /** [bit0 carregada | bit1 tocando, posição, cue, tamanho], em quadros. */
+     @JvmStatic external fun nativeDeckState(deck: Int, out: LongArray)
+-    /** OUVIDO: atraso do ritmo (graves) do deck b em relação ao a nos últimos n ms: out = [ms, confiança]. */
+-    @JvmStatic external fun nativeListen(a: Int, b: Int, n: Int, out: DoubleArray): Boolean
++    /** OUVIDO: correlação do ritmo (graves) do deck b com o do a nos últimos n ms: out = 2*maxLag+1 valores (centro = sem atraso). */
++    @JvmStatic external fun nativeListen(a: Int, b: Int, n: Int, maxLag: Int, out: DoubleArray): Boolean
+     @JvmStatic external fun nativeDeckPeak(deck: Int): Float
+     @JvmStatic external fun nativeMasterPeak(): Float
+     @JvmStatic external fun nativeCollectGarbage()
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+index b1875a6..ed099e1 100644
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -790,11 +790,16 @@ class AutoDj(
+         if (style == Style.REVERB) NativeEngine.nativeSetFx(cur, 3, 0.3f, (60.0 / dc.playedBpm).toFloat())
+         // medidor de alinhamento: erro de fase (em batidas) entre as duas músicas, registrado no relatório
+         var phSum = 0.0; var phMax = 0.0; var phN = 0; var phLastNs = 0L
+-        // OUVIDO: a cada ~3 s mede, no som que está saindo, se os bumbos das duas músicas caem juntos e corrige
+-        var listenNextNs = t0 + 3_600_000_000L
++        // OUVIDO: mede, no som que está saindo, se os bumbos das duas músicas caem juntos. Soma as medidas de várias janelas
++        // e só corrige quando duas estimativas seguidas concordam (uma medida isolada engana, como mostrou o diagnóstico)
++        var listenNextNs = t0 + 2_600_000_000L
+         var listenTrim = 0.0
+-        var listenLast = ""
+-        val listenOut = DoubleArray(2)
++        var listenSettle = false
++        var listenPrev = Double.NaN
++        val maxLag = 220
++        val listenAcc = DoubleArray(2 * maxLag + 1)
++        var listenWins = 0
++        val listenCur = DoubleArray(2 * maxLag + 1)
+         vm.phaseTrimMs[other] = 0.0
+         while (true) {
+             val tClock = ((System.nanoTime() - t0) / 1e9 / sec).coerceIn(0.0, 1.0)
+@@ -807,17 +812,39 @@ class AutoDj(
+                 if (e > 0.5) e -= 1.0 else if (e < -0.5) e += 1.0
+                 phSum += kotlin.math.abs(e); phN++; if (kotlin.math.abs(e) > phMax) phMax = kotlin.math.abs(e)
+             }
+-            if (k != null && System.nanoTime() >= listenNextNs && tClock < 0.93 && vm.decks.value[other].playing && vm.decks.value[cur].playing) {
+-                listenNextNs = System.nanoTime() + 3_200_000_000L
+-                if (NativeEngine.nativeListen(cur, other, 2400, listenOut)) {
+-                    val lag = listenOut[0]; val conf = listenOut[1]
+-                    val sure = conf >= 0.25
+-                    val step = if (sure && kotlin.math.abs(lag) > 3.0) (lag * 0.8).coerceIn(-40.0, 40.0) else 0.0
+-                    listenTrim = (listenTrim + step).coerceIn(-120.0, 120.0)
+-                    vm.phaseTrimMs[other] = listenTrim
+-                    listenLast = String.format(java.util.Locale.ROOT, "%+.0f ms (certeza %.2f)", lag, conf)
+-                    trace(String.format(java.util.Locale.ROOT, "ouvido: a que entra está %+.0f ms %s (certeza %.2f) → %s", lag, if (lag > 0) "atrasada" else "adiantada", conf,
+-                        if (!sure) "sem certeza, não mexe" else if (step == 0.0) "já está colada" else String.format(java.util.Locale.ROOT, "corrige %+.0f ms (total %+.0f)", step, listenTrim)))
++            if (k != null && System.nanoTime() >= listenNextNs && tClock < 0.95 && vm.decks.value[other].playing && vm.decks.value[cur].playing) {
++                listenNextNs = System.nanoTime() + 2_400_000_000L
++                if (NativeEngine.nativeListen(cur, other, 2200, maxLag, listenCur)) {
++                    if (listenSettle) {
++                        // a janela ainda pega o trecho de antes da correção: só registra
++                        listenSettle = false
++                        var h0 = 0.0
++                        val l0 = ListenMath.peak(listenCur, maxLag) { h0 = it }
++                        trace(String.format(java.util.Locale.ROOT, "ouvido: depois da correção a que entra está %+.0f ms (pico %.2f)", l0, h0))
++                    } else {
++                        for (i in listenAcc.indices) listenAcc[i] += listenCur[i]
++                        listenWins++
++                        var h = 0.0
++                        val est = ListenMath.peak(listenAcc, maxLag) { h = it }
++                        val height = h / listenWins
++                        val agree = !listenPrev.isNaN() && kotlin.math.abs(est - listenPrev) <= 8.0
++                        val strong = height >= 0.12
++                        val step = if (agree && strong && kotlin.math.abs(est) > 4.0) (est * 0.9).coerceIn(-60.0, 60.0) else 0.0
++                        trace(String.format(java.util.Locale.ROOT, "ouvido: a que entra está %+.0f ms %s (pico %.2f, %d janela(s)) → %s", est, if (est > 0) "atrasada" else "adiantada", height, listenWins,
++                            when {
++                                step != 0.0 -> String.format(java.util.Locale.ROOT, "duas medidas concordam: corrige %+.0f ms", step)
++                                !strong -> "sinal fraco, não mexe"
++                                !agree -> "ainda não concorda com a anterior, não mexe"
++                                else -> "já está colada"
++                            }))
++                        listenPrev = est
++                        if (step != 0.0) {
++                            listenTrim = (listenTrim + step).coerceIn(-160.0, 160.0)
++                            vm.phaseTrimMs[other] = listenTrim
++                            java.util.Arrays.fill(listenAcc, 0.0); listenWins = 0; listenPrev = Double.NaN
++                            listenSettle = true
++                        }
++                    }
+                 }
+             }
+             if (inStart < 0 && System.nanoTime() - t0 > 60_000_000L && vm.decks.value[other].playing) inStart = inPos
+@@ -1101,3 +1128,19 @@ class AutoDj(
+         )
+     }
+ }
++
++/** Matemática do ouvido: pico da curva de correlação com ajuste fino. */
++private object ListenMath {
++    fun peak(c: DoubleArray, maxLag: Int, height: (Double) -> Unit): Double {
++        var bi = 0
++        for (i in 1 until c.size) if (c[i] > c[bi]) bi = i
++        var ti = bi.toDouble()
++        if (bi > 0 && bi + 1 < c.size) {
++            val y0 = c[bi - 1]; val y1 = c[bi]; val y2 = c[bi + 1]
++            val d = y0 - 2 * y1 + y2
++            if (kotlin.math.abs(d) > 1e-12) ti += 0.5 * (y0 - y2) / d
++        }
++        height(c[bi])
++        return ti - maxLag
++    }
++}
