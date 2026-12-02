@@ -1,0 +1,62 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+index bb8534a..4ec0475 100644
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -1567,6 +1567,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+     fun onForeground(on: Boolean) {
+         if (!on && pickerOpen) { pickerOpen = false; return }   // só o seletor de arquivos cobriu o app: o som continua
+         foreground = on
++        autoDj.note(if (on) "o app voltou para a tela" else "o app saiu da tela: o Android pausou os decks 1 e 2")
+         stopJob?.cancel()
+         if (on) {
+             startAudio()
+@@ -2276,7 +2277,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+             viewModelScope.launch { pending.join(); delay(30); NativeEngine.nativePlay(deck) }
+             return
+         }
+-        if ((st[0] and 2L) != 0L) { NativeEngine.nativePause(deck); return }
++        if ((st[0] and 2L) != 0L) { autoDj.note("deck ${deckName(deck)} pausado pelo botão PLAY/PAUSE (tela ou controladora)"); NativeEngine.nativePause(deck); return }
+         // deck com SYNC travado que vai começar a tocar: entra já na batida do outro (antes só corrigia aos poucos)
+         if (_decks.value[deck].syncLock) alignToRef(deck)
+         NativeEngine.nativePlay(deck)
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+index be6f507..5d5b651 100644
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -339,6 +339,9 @@ class AutoDj(
+     /** Diário do AUTO DJ (últimas ~60 linhas), copiado no relatório de diagnóstico: mostra o que ele decidiu e o estado dos decks. */
+     private val traceBuf = ArrayDeque<String>()
+     private val traceFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
++    /** Anotação de fora (tela, Android) no diário: ajuda a saber por que uma música parou. */
++    fun note(msg: String) = trace(msg)
++
+     @Synchronized private fun trace(msg: String) {
+         traceBuf.addLast(traceFmt.format(java.util.Date()) + " " + msg)
+         while (traceBuf.size > 60) traceBuf.removeFirst()
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+index 806d12f..19cd1d5 100644
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1202,6 +1202,22 @@ private fun LiveVisual(vm: AppViewModel, la: Int, lb: Int, decks: List<DeckUi>,
+                 Modifier.width(216.dp).fillMaxHeight().padding(horizontal = 6.dp),
+                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom,
+             ) {
++                // AUTO DJ: o que ele vai fazer (próxima música, estilo, duração) ou o que está fazendo agora
++                val adjState by vm.autoDj.state.collectAsStateWithLifecycle()
++                val adjPlan by vm.autoDj.plan.collectAsStateWithLifecycle()
++                if (adjState.active) {
++                    val nx = adjPlan.next
++                    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
++                        Text(
++                            if (adjState.mixing) "MIXANDO · ${adjPlan.style} · ${adjPlan.beats} bat" else "AUTO DJ · PRÓXIMA",
++                            color = Metal.DeckA, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, maxLines = 1,
++                        )
++                        if (nx != null) Text(
++                            "${nx.row.title} · ${nx.compat}% · ${adjPlan.style} · ${adjPlan.beats} bat",
++                            color = InoxMuted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
++                        )
++                    }
++                }
+                 // equalizador (graves, médios, agudos e filtro), volume e medidor de cada deck
+                 Row(Modifier.fillMaxWidth().weight(1f).padding(bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                     for (d in intArrayOf(la, lb)) {
