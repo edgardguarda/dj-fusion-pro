@@ -1,0 +1,134 @@
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+index 845d1a6..188a23c 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -665,9 +665,10 @@ class MidiHub(
+ 
+     fun learn(target: String) { _wizard.value = false; _learning.value = target }
+     fun cancelLearn() { _learning.value = null; _wizard.value = false }
+-    fun startWizard(essentialOnly: Boolean = false) {
++    fun startWizard(essentialOnly: Boolean = false, preSkip: Collection<String> = emptyList()) {
+         wizardEssential = essentialOnly
+         skipped.clear()
++        skipped.addAll(preSkip)
+         val n = nextEmpty()
+         _wizard.value = n != null
+         _learning.value = n
+@@ -696,7 +697,7 @@ class MidiHub(
+     val presetName: StateFlow<String> = _preset.asStateFlow()
+ 
+     /** Aplica um mapa pronto (troca o mapa inteiro pelo da controladora escolhida). */
+-    fun applyPreset(p: MidiPresets.Preset) {
++    fun applyPreset(p: MidiPresets.Preset, guided: Boolean = false) {
+         map.clearAll()
+         for ((t, k) in p.map) map.assign(t, k)
+         for ((t, r) in p.rel) if (map.keyOf(t) != null) map.setRel(t, r)
+@@ -708,6 +709,14 @@ class MidiHub(
+         cancelLearn()
+         note("mapa pronto aplicado: ${p.name} (${p.map.size} controles)")
+         onPresetApplied(p.name, p.map.size)
++        // Party Mix Live: os botões giratórios e o BROWSE ainda não têm números conferidos; o app pede uma vez, passo a passo
++        if (p.name.contains("Party Mix Live")) {
++            map.clear("browse"); map.clear("browsepush"); save()
++            if (guided) {
++                startWizard(true, listOf("d0.eqmid", "d1.eqmid"))   // a Party Mix Live não tem botão de médios
++                note("assistente guiado da Party Mix Live iniciado")
++            }
++        }
+     }
+ 
+     /** Chamado quando um mapa pronto é aplicado (para avisar o DJ). */
+@@ -715,6 +724,14 @@ class MidiHub(
+     /** Nome da controladora ligada que ainda não tem mapa (vazio = nenhuma). A tela MAPEAR mostra um aviso com o assistente. */
+     val newDevice: StateFlow<String> = _newDevice.asStateFlow()
+     fun dismissNewDevice() { _newDevice.value = "" }
++    /** Abre o passo a passo sozinho na primeira vez que um aparelho sem mapa é ligado. Falso se já foi guiado antes. */
++    fun autoGuide(name: String): Boolean {
++        val k = "guided_dev_" + name
++        if (prefs.getBoolean(k, false)) return false
++        prefs.edit().putBoolean(k, true).apply()
++        startWizard(essentialOnly = true)
++        return true
++    }
+     var onUnknownDevice: (String) -> Unit = {}
+ 
+     /** Texto do mapa atual, para copiar e guardar ou enviar (uma linha de cabeçalho + as linhas do mapa). */
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+index ffa699f..4c12557 100644
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -358,7 +358,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+         say("Mapa de fábrica da Numark DJ2GO2 Touch aplicado: prato, play, cue, sync, pads e faders.")
+     }) { id, v -> onMidi(id, v) }.also { h ->
+         h.onConnected = { h.resetLeds() }
+-        h.onUnknownDevice = { n -> say("Controladora nova: $n. Abra CONTROLADORA › MAPEAR e toque em ASSISTENTE ESSENCIAL para ensinar os controles.") }
++        h.onUnknownDevice = { n ->
++            // controladora sem mapa pronto: abre o passo a passo sozinho, uma vez por aparelho
++            if (h.autoGuide(n)) { say("Controladora nova: $n. Vou te guiar: mexa cada controle quando o app pedir."); openMidiScreen() }
++            else say("Controladora nova: $n. Abra CONTROLADORA › MAPEAR e toque em ASSISTENTE ESSENCIAL para ensinar os controles.")
++        }
+         h.onPresetApplied = { n, c -> say("Mapa pronto aplicado: $n ($c controles). Ajuste o que precisar em CONTROLADORA › MAPEAR.") }
+     }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+index 252f3fa..2bb2a8c 100644
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -135,7 +135,7 @@ private fun ConnectedPanel(vm: AppViewModel) {
+         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(46.dp)) {
+             MetalButton(
+                 description = "Aplicar o mapa de fábrica da Numark Party Mix Live",
+-                onPress = { app.djfusion.midi.MidiPresets.match(ctx, "Party Mix Live")?.let { hub.applyPreset(it) } },
++                onPress = { app.djfusion.midi.MidiPresets.match(ctx, "Party Mix Live")?.let { hub.applyPreset(it, guided = true) } },
+                 led = Metal.Success, ledOn = presetNow.contains("Party Mix Live"),
+                 modifier = Modifier.weight(1f).fillMaxHeight(),
+             ) { Text("PARTY MIX LIVE", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+@@ -195,7 +195,7 @@ private fun PresetsPanel(vm: AppViewModel) {
+                 }
+                 MetalButton(
+                     description = "Usar o mapa pronto ${p.name}",
+-                    onPress = { vm.midi.applyPreset(p) },
++                    onPress = { vm.midi.applyPreset(p, guided = true) },
+                     led = Metal.Success, ledOn = current == p.name,
+                     modifier = Modifier.width(80.dp).fillMaxHeight().padding(vertical = 3.dp),
+                 ) { Text("USAR", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center)) }
+diff --git a/app/src/main/java/app/djfusion/ui/StatusUi.kt b/app/src/main/java/app/djfusion/ui/StatusUi.kt
+index e21e5da..ec397a5 100644
+--- a/app/src/main/java/app/djfusion/ui/StatusUi.kt
++++ b/app/src/main/java/app/djfusion/ui/StatusUi.kt
+@@ -212,15 +212,32 @@ fun shortLabel(id: String): String {
+ fun TargetPicker(onPick: (String) -> Unit, onClose: () -> Unit) {
+     var q by remember { mutableStateOf("") }
+     val list = remember(q) {
+-        val k = q.trim().lowercase()
+-        MidiTargets.all.filter { k.isEmpty() || it.label.lowercase().contains(k) }
++        // busca sem acento, com várias palavras e com nomes em inglês (browser, bass, treble, filter, gain…)
++        fun norm(x: String) = java.text.Normalizer.normalize(x.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
++        fun synonyms(id: String): String = when {
++            id.endsWith("eqhi") -> "treble high agudo agudos"
++            id.endsWith("eqmid") -> "mid medio medios"
++            id.endsWith("eqlo") -> "bass low grave graves"
++            id.endsWith("filter") -> "filter filtro"
++            id.endsWith("vol") -> "volume fader level nivel"
++            id.endsWith("gain") || id.endsWith("trim") -> "gain trim level ganho"
++            id.startsWith("browse") -> "browser browse navegar lista biblioteca"
++            id.endsWith("load") -> "load carregar"
++            id.endsWith("pfl") -> "pfl cue fone headphone"
++            else -> ""
++        }
++        val words = norm(q).split(' ', '-').filter { it.isNotBlank() }
++        MidiTargets.all.filter { t ->
++            val hay = norm(t.label) + " " + synonyms(t.id)
++            words.all { hay.contains(it) }
++        }
+     }
+     AlertDialog(
+         onDismissRequest = onClose,
+         title = { Text("O que este controle faz?") },
+         text = {
+             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+-                OutlinedTextField(value = q, onValueChange = { q = it }, singleLine = true, placeholder = { Text("Buscar (ex.: loop, volume, deck B)") })
++                OutlinedTextField(value = q, onValueChange = { q = it }, singleLine = true, placeholder = { Text("Buscar (ex.: filtro, bass, browse, loop, deck B)") })
+                 LazyColumn(Modifier.heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                     items(list, key = { it.id }) { t ->
+                         Text(
