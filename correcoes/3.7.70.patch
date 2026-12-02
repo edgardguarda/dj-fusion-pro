@@ -1,0 +1,12 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+index f402af3..6cdafe1 100644
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1343,6 +1343,7 @@ class E2ETest {
+         }
+         step("TELA: cor das ondas (vermelho, cinza, espectro)") {
+             tap("Seção de ajustes TELA", substring = true); SystemClock.sleep(300); rule.waitForIdle()
++            node("Ondas em tons de cinza", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()   // a lista da direita pode ter ficado rolada pela seção anterior
+             tap("Ondas em tons de cinza", substring = true)
+             waitFor(2000, "cinza") { DisplayPrefs.waveStyle == 1 }
+             tap("Ondas coloridas pelo espectro", substring = true)
