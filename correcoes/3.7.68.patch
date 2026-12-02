@@ -1,0 +1,80 @@
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+index d75eea7..0cd1883 100644
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -231,7 +231,7 @@ fun LibraryScreen(vm: AppViewModel) {
+                     } else if (libFilter == 2) {
+                         "Nenhuma música duplicada encontrada."
+                     } else if (search.isBlank()) {
+-                        "Sua biblioteca está vazia.\nToque em IMPORTAR e escolha músicas do aparelho (MP3, WAV, FLAC, AAC, OGG)."
++                        "Sua biblioteca está vazia.\n1) Toque em IMPORTAR e escolha músicas ou uma pasta do aparelho.\n2) Toque numa música para carregar no deck e aperte PLAY.\n(MP3, WAV, FLAC, AAC, OGG)"
+                     } else {
+                         "Nenhuma faixa encontrada para \"$search\"."
+                     },
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+index 2bb2a8c..5269f24 100644
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -107,7 +107,7 @@ private fun ConnectedPanel(vm: AppViewModel) {
+         } else if (devices.isEmpty()) {
+             Text("Nenhuma controladora detectada", color = Metal.Warning, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+             Text(
+-                "Ligue pelo cabo USB (com adaptador OTG, se precisar). Pode tirar e colocar com o app aberto: ele reconecta sozinho.",
++                "Sem controladora você toca normalmente pela tela. Para usar uma: ligue pelo cabo USB (com adaptador OTG, se precisar) ou por Bluetooth, e ligue a controladora. Pode tirar e colocar com o app aberto: ele reconecta sozinho, reconhece o modelo e, se não conhecer, guia você passo a passo.",
+                 color = Metal.TextMuted, fontSize = 13.sp,
+             )
+         } else {
+@@ -131,6 +131,25 @@ private fun ConnectedPanel(vm: AppViewModel) {
+                 )
+             }
+         }
++        if (devices.isNotEmpty()) {
++            val outsNow by vm.outputs.collectAsStateWithLifecycle()
++            val usbSound = outsNow.any { it.isUsb }
++            Column(
++                Modifier.fillMaxWidth().background(Color(0xFF22262B), RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
++                verticalArrangement = Arrangement.spacedBy(4.dp),
++            ) {
++                Text(
++                    if (usbSound) "SOM: a controladora também é placa de som ✓" else "SOM: o áudio sai pelo celular (ou fone/caixa Bluetooth)",
++                    color = if (usbSound) Metal.Success else Metal.Warning, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
++                )
++                Text(
++                    if (usbSound) "Escolha em SAÍDA DE ÁUDIO (aba AJUSTES › SOM) por onde sai o som geral e o fone."
++                    else "Esta controladora manda só os comandos (MIDI) pelo cabo; o Android não a enxerga como placa de som. Por isso as saídas de som e de fone da própria controladora ficam mudas. " +
++                        "Para ouvir: use o alto-falante do celular, ou ligue um fone/caixa por Bluetooth ou cabo no celular. O fone de pré-escuta no app usa a opção FONE em AJUSTES › SOM.",
++                    color = Metal.TextMuted, fontSize = 12.sp,
++                )
++            }
++        }
+         Text("MAPAS DE FÁBRICA", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(46.dp)) {
+             MetalButton(
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+index 207bb3b..238d600 100644
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -623,6 +623,23 @@ private fun AboutPanel(vm: AppViewModel) {
+         EgFullLogo(Modifier.fillMaxWidth().height(150.dp))
+         Text("$APP_NAME · versão $ver", color = Metal.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
+     }
++    var showLegal by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
++    Panel("PRIVACIDADE E LICENÇAS") {
++        Text(
++            "O app não tem conta, anúncios nem rastreadores e não envia suas músicas, gravações ou ajustes a ninguém. " +
++                "O microfone só é usado se você ligar a entrada MIC. A internet só é usada para baixar os modelos de IA (quando você pede) e para checar atualização.",
++            color = Metal.Text, fontSize = 13.sp,
++        )
++        ChoiceRow(listOf((if (showLegal) "ESCONDER LICENÇAS" else "VER LICENÇAS DE TERCEIROS") to "Mostrar ou esconder os avisos de licença"), -1) { showLegal = !showLegal }
++        if (showLegal) {
++            Text(
++                "Oboe (Google), AndroidX, Jetpack Compose e Play App Update: Apache License 2.0. ONNX Runtime (Microsoft): MIT. " +
++                    "dr_libs (David Reid): domínio público / MIT-0. Modelos de IA baixados sob pedido: Spleeter (Deezer, MIT) e Beat This! (MIT). " +
++                    "Numark, Pioneer DJ, Denon e outras marcas são de seus donos e aparecem só para dizer com qual equipamento o app conversa; sem vínculo com elas.",
++                color = Metal.TextMuted, fontSize = 12.sp,
++            )
++        }
++    }
+     val upd by vm.updateStatus.collectAsStateWithLifecycle()
+     val ready by vm.updateReady.collectAsStateWithLifecycle()
+     Panel("ATUALIZAÇÕES") {
