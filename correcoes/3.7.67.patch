@@ -1,0 +1,73 @@
+diff --git a/app/src/main/assets/controladoras-extra.json b/app/src/main/assets/controladoras-extra.json
+index c7cd620..bab377b 100644
+--- a/app/src/main/assets/controladoras-extra.json
++++ b/app/src/main/assets/controladoras-extra.json
+@@ -53,7 +53,7 @@
+     "hpvol": 11538188,
+     "hpmix": 11538189,
+     "browse": 11538176,
+-    "browsepush": 9441030
++    "browsepush": 9441031
+    },
+    "r": {
+     "d0.jog": 0,
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+index 188a23c..9806c93 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -142,11 +142,19 @@ class MidiHub(
+                         for (d in 0..1) if (map.relMode("d$d.tempo") != 2) map.setRel("d$d.tempo", 2)
+                         prefs.edit().putBoolean("pml_inv_v1_$devKey", true).apply()
+                     }
++                    // 3.7.67: o mapa guardado da Party Mix Live tinha fone, MAIN e HEADPHONE com números errados: apaga uma única vez e pede de novo
++                    var redoPml = false
++                    if (pn.contains("Party Mix Live") && !prefs.getBoolean("pml_fix2_$devKey", false)) {
++                        for (t in PML_UNCONFIRMED) map.clear(t)
++                        prefs.edit().putBoolean("pml_fix2_$devKey", true).apply()
++                        redoPml = true
++                    }
+                     _preset.value = pn
+                     prefs.edit().putString("preset", pn).apply()
+                     save(); cancelLearn()
+                     note("mapa guardado de ${name(info)} restaurado (${map.count()} controles)")
+                     onPresetApplied(pn.ifEmpty { name(info) }, map.count())
++                    if (redoPml) { _newDevice.value = name(info); onUnknownDevice(name(info)) }
+                 } else {
+                     MidiPresets.match(context, name(info))?.let { p -> applyPreset(p) }
+                         ?: run {
+@@ -697,6 +705,13 @@ class MidiHub(
+     val presetName: StateFlow<String> = _preset.asStateFlow()
+ 
+     /** Aplica um mapa pronto (troca o mapa inteiro pelo da controladora escolhida). */
++    private companion object {
++        /** Party Mix Live: controles do mapa antigo sem número conferido na controladora real (fone, geral, volume do fone). O app reaprende. */
++        val PML_UNCONFIRMED = listOf("d0.pfl", "d1.pfl", "master", "hpvol", "hpmix")
++        /** Controles que a Party Mix Live não tem. */
++        val PML_NO_SUCH_KNOB = listOf("d0.eqmid", "d1.eqmid", "hpmix")
++    }
++
+     fun applyPreset(p: MidiPresets.Preset, guided: Boolean = false) {
+         map.clearAll()
+         for ((t, k) in p.map) map.assign(t, k)
+@@ -711,9 +726,10 @@ class MidiHub(
+         onPresetApplied(p.name, p.map.size)
+         // Party Mix Live: os botões giratórios e o BROWSE ainda não têm números conferidos; o app pede uma vez, passo a passo
+         if (p.name.contains("Party Mix Live")) {
+-            map.clear("browse"); map.clear("browsepush"); save()
++            for (t in PML_UNCONFIRMED) map.clear(t)
++            save()
+             if (guided) {
+-                startWizard(true, listOf("d0.eqmid", "d1.eqmid"))   // a Party Mix Live não tem botão de médios
++                startWizard(true, PML_NO_SUCH_KNOB)   // a Party Mix Live não tem médios nem mix de fone
+                 note("assistente guiado da Party Mix Live iniciado")
+             }
+         }
+@@ -729,7 +745,7 @@ class MidiHub(
+         val k = "guided_dev_" + name
+         if (prefs.getBoolean(k, false)) return false
+         prefs.edit().putBoolean(k, true).apply()
+-        startWizard(essentialOnly = true)
++        startWizard(essentialOnly = true, preSkip = if (name.contains("Party Mix Live", ignoreCase = true)) PML_NO_SUCH_KNOB else emptyList())
+         return true
+     }
+     var onUnknownDevice: (String) -> Unit = {}
