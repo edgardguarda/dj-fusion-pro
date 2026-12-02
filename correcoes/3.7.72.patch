@@ -1,0 +1,103 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+index 6cdafe1..fd7eeb2 100644
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1489,6 +1489,8 @@ class E2ETest {
+             check(app.djfusion.midi.MidiPresets.match(ctx, "XYZ desconhecida") == null, "reconheceu aparelho inexistente")
+             val pml = app.djfusion.midi.MidiPresets.match(ctx, "Party Mix Live")
+             check(pml != null && pml.name.contains("Live"), "Party Mix Live não reconhecida (achou ${pml?.name})")
++            val dj2go = app.djfusion.midi.MidiPresets.match(ctx, "Numark DJ2Go")
++            check(dj2go != null && dj2go.name == "Numark DJ2Go" && dj2go.map["d0.jog"] == 0xB00019 && dj2go.map["d1.jog"] == 0xB00018, "DJ2Go não reconhecida (achou ${dj2go?.name})")
+         }
+         step("MAPEAR: assistente essencial pede só o que falta") {
+             rule.runOnUiThread { vm.midi.startWizard(essentialOnly = true) }
+diff --git a/app/src/main/assets/controladoras-extra.json b/app/src/main/assets/controladoras-extra.json
+index bab377b..79b7eff 100644
+--- a/app/src/main/assets/controladoras-extra.json
++++ b/app/src/main/assets/controladoras-extra.json
+@@ -1,6 +1,6 @@
+ {
+  "v": 1,
+- "fonte": "Edgard Guarda DJ Studio: conferidos nos relatórios de diagnóstico das controladoras reais",
++ "fonte": "Edgard Guarda DJ Studio: conferidos nos relatórios de diagnóstico das controladoras reais e na especificação MIDI publicada pelo fabricante (Numark DJ2Go)",
+  "presets": [
+   {
+    "n": "Numark Party Mix Live / Party Mix II",
+@@ -60,6 +60,44 @@
+     "d1.jog": 0,
+     "browse": 0
+    }
++  },
++  {
++   "n": "Numark DJ2Go",
++   "f": "Numark-DJ2Go",
++   "m": {
++    "d0.play": 9437243,
++    "d0.cue": 9437235,
++    "d0.sync": 9437248,
++    "d0.pfl": 9437285,
++    "d0.load": 9437259,
++    "d0.tempo": 11534349,
++    "d0.vol": 11534344,
++    "d0.jog": 11534361,
++    "d0.bendup": 9437251,
++    "d0.benddown": 9437252,
++    "d1.play": 9437250,
++    "d1.cue": 9437244,
++    "d1.sync": 9437255,
++    "d1.pfl": 9437286,
++    "d1.load": 9437236,
++    "d1.tempo": 11534350,
++    "d1.vol": 11534345,
++    "d1.jog": 11534360,
++    "d1.bendup": 9437253,
++    "d1.benddown": 9437254,
++    "xfade": 11534346,
++    "master": 11534359,
++    "hpvol": 11534347,
++    "browse": 11534362,
++    "browsepush": 9437274
++   },
++   "r": {
++    "d0.jog": 0,
++    "d1.jog": 0,
++    "browse": 0,
++    "d0.tempo": 2,
++    "d1.tempo": 2
++   }
+   }
+  ]
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+index 1edb2ca..96f0e79 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -131,7 +131,13 @@ class MidiHub(
+             val devKey = name(info).lowercase().filter { it.isLetterOrDigit() }
+             activeDev = if (isDj2go2) "" else devKey
+             if (!isDj2go2) {
+-                val saved = prefs.getString("devmap3_$devKey", null)
++                var saved = prefs.getString("devmap3_$devKey", null)
++                // 3.7.72: a Numark DJ2Go chegou a receber, por engano, o mapa da Party Mix Live (números de outro aparelho): descarta e usa o mapa próprio dela
++                if (saved != null && devKey.contains("dj2go") && !devKey.contains("dj2go2") &&
++                    (prefs.getString("devpreset3_$devKey", "") ?: "").contains("Party Mix Live")) {
++                    prefs.edit().remove("devmap3_$devKey").remove("devpreset3_$devKey").apply()
++                    saved = null
++                }
+                 if (saved != null) {
+                     map.clearAll(); map.load(saved)
+                     autoRel.clear(); autoSeen.clear()
+diff --git a/app/src/main/java/app/djfusion/midi/MidiPresets.kt b/app/src/main/java/app/djfusion/midi/MidiPresets.kt
+index 4e857c4..3f9a098 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiPresets.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiPresets.kt
+@@ -53,8 +53,6 @@ object MidiPresets {
+             fun note(n: Int) = (0x90 shl 16) or n
+             for (d in 0..1) map.setRel("d$d.tempo", 2)   // o fader de tempo da DJ2Go chegava ao contrário (em cima acelerava)
+             map.assign("browse", cc(26)); map.setRel("browse", 0)   // CC 26: 1 = gira para frente, 127 = para trás
+-            map.assign("d0.benddown", note(67)); map.assign("d0.bendup", note(68))
+-            map.assign("d1.benddown", note(69)); map.assign("d1.bendup", note(70))
+         }
+     }
+ 
