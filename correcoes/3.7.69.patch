@@ -1,0 +1,100 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+index 4c12557..bdbae0b 100644
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -594,6 +594,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+         }
+         val free = runCatching { getApplication<Application>().filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+         if (free < 300L * 1024 * 1024) out.add(Problem("Pouco espaço no celular", "Livre: ${free / (1024 * 1024)} MB. Gravações e stems podem falhar."))
++        if (!_neural.value.ready && _neural.value.on && decks.any { it.stemsOpen || it.stemsReady }) {
++            out.add(Problem("Stems com qualidade fraca", "Os stems (voz, bateria, baixo, melodia) estão usando o separador comum. Baixe o modelo de IA uma vez (80 MB, precisa de internet) e recarregue a música para separar com qualidade de estúdio.", if (_neural.value.busy) null else "BAIXAR A IA") { downloadNeural() })
++        }
+         protectionProblem()?.let { out.add(it) }
+         return out
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+index 19cd1d5..4c91992 100644
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -568,13 +568,13 @@ private fun PadsPanel(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modifie
+             PAD_MODES.forEachIndexed { i, m ->
+                 val on = ui.padMode == i
+                 Box(
+-                    Modifier.weight(PAD_TABS[i].length + 1.5f).fillMaxHeight().clip(RoundedCornerShape(6.dp))
++                    Modifier.weight(PAD_TABS[i].length + 2.5f).fillMaxHeight().clip(RoundedCornerShape(6.dp))
+                         .background(if (on) color else Color(0xFF2A2F35))
+                         .semantics { role = Role.Tab; contentDescription = "Modo dos pads $m do deck $name"; onClick { vm.setPadMode(deck, i); true } }
+                         .pointerInput(Unit) { detectTapGestures(onTap = { vm.setPadMode(deck, i) }) },
+                     contentAlignment = Alignment.Center,
+                 ) {
+-                    Text(PAD_TABS[i], color = if (on) onDeckColor(deck) else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
++                    Text(PAD_TABS[i], color = if (on) onDeckColor(deck) else Metal.Text, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                 }
+             }
+         }
+@@ -591,7 +591,7 @@ private fun PadsPanel(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modifier) {
+ 
+         when (ui.padMode) {
+             0 -> {
+-                PadRowLabel("HOT CUES 1–8 · segure para dar nome ou apagar")
++                PadRowLabel("HOT CUES · segure p/ nomear ou apagar")
+                 for (row in 0..1) {
+                     padRow {
+                         for (slot in row * 4 until row * 4 + 4) {
+@@ -857,7 +857,7 @@ private fun StemsPanel(vm: AppViewModel, deck: Int, ui: DeckUi, modifier: Modifi
+ 
+ @Composable
+ private fun PadRowLabel(text: String) {
+-    Text(text, color = Engraving, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, maxLines = 1)
++    Text(text, color = Engraving, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp, maxLines = 1)
+ }
+ 
+ @Composable
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+index 5269f24..a3f91fd 100644
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -43,10 +43,10 @@ import app.djfusion.midi.midiHowTo
+ import app.djfusion.ui.theme.Metal
+ 
+ private val MIDI_SECTIONS = listOf(
+-    "CONECTADA" to "Controladora ligada, mapa pronto e monitor",
+-    "MAPEAR" to "Ensinar os botões de qualquer controladora",
+-    "PRATOS" to "Calibrar, codificação, empurrão e BUSCA",
+-    "OPÇÕES" to "LEVEL, pads performance e diagnóstico",
++    "CONECTADA" to "Ligada, mapa e monitor",
++    "MAPEAR" to "Ensinar qualquer controladora",
++    "PRATOS" to "Calibrar e ajustar o prato",
++    "OPÇÕES" to "Pads, opções e diagnóstico",
+ )
+ 
+ /**
+diff --git a/app/src/main/java/app/djfusion/ui/SamplerScreen.kt b/app/src/main/java/app/djfusion/ui/SamplerScreen.kt
+index 232c301..884bee6 100644
+--- a/app/src/main/java/app/djfusion/ui/SamplerScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SamplerScreen.kt
+@@ -88,7 +88,7 @@ fun SamplerScreen(vm: AppViewModel) {
+                 modifier = Modifier.weight(1f).fillMaxWidth(),
+             ) { Text("GERAR\nSAMPLERS", color = Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center)) }
+             Spacer(Modifier.height(8.dp))
+-            Row(Modifier.fillMaxWidth().weight(0.6f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++            Row(Modifier.fillMaxWidth().weight(0.95f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                 for (dk in 0..1) {
+                     MetalButton(
+                         description = "Copiar um compasso da música do deck ${if (dk == 0) "A" else "B"} para o pad que você tocar (ligado: ${capDeck == dk})",
+@@ -103,13 +103,13 @@ fun SamplerScreen(vm: AppViewModel) {
+             MetalButton(
+                 description = "Sons prontos de DJ nos pads",
+                 onPress = { vm.loadBuiltinPads() },
+-                modifier = Modifier.weight(0.6f).fillMaxWidth(),
++                modifier = Modifier.weight(0.95f).fillMaxWidth(),
+             ) { Text("SONS\nPRONTOS", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center)) }
+             Spacer(Modifier.height(8.dp))
+             MetalButton(
+                 description = "Limpar os pads",
+                 onPress = { vm.clearSamples() },
+-                modifier = Modifier.weight(0.6f).fillMaxWidth(),
++                modifier = Modifier.weight(0.95f).fillMaxWidth(),
+             ) { Text("LIMPAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center)) }
+             Spacer(Modifier.height(8.dp))
+             Text("VOLUME", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
