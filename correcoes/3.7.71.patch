@@ -1,0 +1,20 @@
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+index 9806c93..1edb2ca 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -677,6 +677,15 @@ class MidiHub(
+         wizardEssential = essentialOnly
+         skipped.clear()
+         skipped.addAll(preSkip)
++        // Numark DJ2Go (a primeira, sem equalizador, filtro, pads nem efeitos): o assistente só pergunta o que ela tem
++        if (preSkip.isEmpty() && activeDev.contains("dj2go", ignoreCase = true) && !activeDev.contains("dj2go2", ignoreCase = true)) {
++            val has = setOf("play", "cue", "sync", "jog", "jogtouch", "tempo", "vol", "pfl", "load")
++            skipped.addAll(MidiTargets.all.map { it.id }.filter { id ->
++                val k = id.substringAfter('.')
++                if (id.startsWith("d") && id.getOrNull(1)?.isDigit() == true) k !in has
++                else id !in setOf("xfade", "master", "hpvol", "browse", "browsepush")
++            })
++        }
+         val n = nextEmpty()
+         _wizard.value = n != null
+         _learning.value = n
