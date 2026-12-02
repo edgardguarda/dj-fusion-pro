@@ -1,0 +1,159 @@
+diff --git a/app/src/main/java/app/djfusion/midi/MidiCore.kt b/app/src/main/java/app/djfusion/midi/MidiCore.kt
+index ba4426c..0be42d2 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiCore.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiCore.kt
+@@ -285,3 +285,14 @@ object Dj2go2Touch {
+         }
+     }
+ }
++
++
++/** Instrução curta, em português simples, de como mexer na controladora para ensinar este controle. */
++fun midiHowTo(t: MidiTarget): String = when {
++    t.id.endsWith(".jogtouch") -> "Encoste o dedo no topo do prato e solte. Não gire."
++    t.relative -> "Gire o prato (ou o botão sem fim) devagar para a DIREITA, por uns 2 segundos."
++    t.id.endsWith(".tempo") -> "Empurre o fader de pitch devagar até o FIM do lado + (mais rápido)."
++    t.hold -> "Aperte e SEGURE o botão por 1 segundo, depois solte."
++    t.continuous -> "Mexa só este controle (fader ou botão giratório), de um lado ao outro."
++    else -> "Aperte e solte o botão uma vez."
++}
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+index c5a4368..845d1a6 100644
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -47,6 +47,15 @@ class MidiHub(
+     val mapped: StateFlow<Map<String, Int>> = _mapped.asStateFlow()
+     /** Assistente: aprende todos os controles ainda vazios, um depois do outro. */
+     private val _wizard = MutableStateFlow(false)
++    private val _wizDone = MutableStateFlow(0)
++    private val _wizTotal = MutableStateFlow(0)
++    private val _caught = MutableStateFlow("")
++    /** Quantos controles do assistente já foram ensinados ou pulados. */
++    val wizDone: StateFlow<Int> = _wizDone.asStateFlow()
++    /** Quantos controles o assistente em andamento vai pedir no total. */
++    val wizTotal: StateFlow<Int> = _wizTotal.asStateFlow()
++    /** Última confirmação ("✓ Play do deck A = ..."), para o DJ ver que o app entendeu. */
++    val caught: StateFlow<String> = _caught.asStateFlow()
+     val wizard: StateFlow<Boolean> = _wizard.asStateFlow()
+ 
+     val supported: Boolean get() = manager != null
+@@ -428,6 +437,7 @@ class MidiHub(
+                 if (ok) {
+                     map.assign(learn, msg.key)
+                     lastLearnedKey = msg.key; lastLearnedAt = nowMs
++                    _caught.value = "✓ ${t.label}: ${MidiMap.describeKey(msg.key)}"
+                     if (learn.endsWith(".tempo")) { calKey = msg.key; calTarget = learn; calUntil = nowMs + 5000 }
+                     ignored.remove(msg.key)
+                     // jog: valores perto de 64 = centrado em 64; perto de 0 e 127 = complemento de dois
+@@ -435,6 +445,7 @@ class MidiHub(
+                     save()
+                     _learning.value = if (_wizard.value) nextEmpty() else null
+                     if (_learning.value == null) _wizard.value = false
++                    refreshProgress()
+                 }
+             }
+             return
+@@ -635,6 +646,23 @@ class MidiHub(
+     private val skipped = HashSet<String>()
+     private fun nextEmpty(): String? = wizardList().firstOrNull { map.keyOf(it) == null && it !in skipped }
+ 
++    private fun refreshProgress() {
++        val l = wizardList()
++        _wizTotal.value = l.size
++        _wizDone.value = l.count { map.keyOf(it) != null || it in skipped }
++    }
++    /** Volta um passo no assistente: pede de novo o controle anterior. */
++    fun backLearn() {
++        val list = wizardList()
++        val cur = _learning.value ?: return
++        val idx = list.indexOf(cur)
++        if (idx <= 0) return
++        val prev = list[idx - 1]
++        skipped.remove(prev); map.clear(prev); save()
++        _wizard.value = true; _learning.value = prev
++        refreshProgress()
++    }
++
+     fun learn(target: String) { _wizard.value = false; _learning.value = target }
+     fun cancelLearn() { _learning.value = null; _wizard.value = false }
+     fun startWizard(essentialOnly: Boolean = false) {
+@@ -643,10 +671,13 @@ class MidiHub(
+         val n = nextEmpty()
+         _wizard.value = n != null
+         _learning.value = n
++        _caught.value = ""
++        refreshProgress()
+     }
+     fun skipLearn() {
+         val cur = _learning.value ?: return
+         skipped.add(cur)
++        refreshProgress()
+         if (_wizard.value) {
+             val n = nextEmpty()
+             _learning.value = n
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+index a795bd8..252f3fa 100644
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import app.djfusion.midi.MidiMap
+ import app.djfusion.midi.MidiTargets
++import app.djfusion.midi.midiHowTo
+ import app.djfusion.ui.theme.Metal
+ 
+ private val MIDI_SECTIONS = listOf(
+@@ -300,14 +301,26 @@ private fun MapSection(vm: AppViewModel, modifier: Modifier) {
+     val learning by hub.learning.collectAsStateWithLifecycle()
+     val mapped by hub.mapped.collectAsStateWithLifecycle()
+     val wizard by hub.wizard.collectAsStateWithLifecycle()
++    val wizDone by hub.wizDone.collectAsStateWithLifecycle()
++    val wizTotal by hub.wizTotal.collectAsStateWithLifecycle()
++    val caught by hub.caught.collectAsStateWithLifecycle()
+     var group by remember { mutableStateOf(0) }
+     Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+         Column(Modifier.weight(0.85f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+             Panel("MAPEAR QUALQUER CONTROLADORA") {
+                 val cur = learning?.let { MidiTargets.get(it) }
+                 if (cur != null) {
+-                    Text("Agora: aperte ou gire na controladora", color = Metal.TextMuted, fontSize = 12.sp)
++                    if (wizard && wizTotal > 0) {
++                        Text("Passo ${(wizDone + 1).coerceAtMost(wizTotal)} de $wizTotal", color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++                        androidx.compose.material3.LinearProgressIndicator(
++                            progress = { (wizDone.toFloat() / wizTotal).coerceIn(0f, 1f) },
++                            modifier = Modifier.fillMaxWidth(),
++                        )
++                    }
++                    Text("Agora, na controladora:", color = Metal.TextMuted, fontSize = 12.sp)
+                     Text(cur.label, color = Metal.Warning, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
++                    Text(midiHowTo(cur), color = Metal.Text, fontSize = 13.sp)
++                    Text("Esta controladora não tem esse controle? Toque em PULAR.", color = Metal.TextMuted, fontSize = 11.sp)
+                     if (cur.id.endsWith(".tempo")) {
+                         Text(
+                             "Empurre o pitch devagar até o FIM do lado + (mais rápido). O app descobre sozinho o sentido do seu fader.",
+@@ -322,6 +335,13 @@ private fun MapSection(vm: AppViewModel, modifier: Modifier) {
+                         color = Metal.TextMuted, fontSize = 12.sp,
+                     )
+                 }
++                if (caught.isNotEmpty()) Text(caught, color = Metal.Success, fontSize = 13.sp, fontWeight = FontWeight.Bold)
++                if (!wizard && learning == null && wizTotal > 0 && wizDone >= wizTotal) {
++                    Text(
++                        "Pronto! Toque em COPIAR MAPA para guardar (ou me enviar). Se algum botão não responder, toque em ENSINAR só nele, na lista ao lado.",
++                        color = Metal.Text, fontSize = 12.sp,
++                    )
++                }
+                 val newDev by hub.newDevice.collectAsStateWithLifecycle()
+                 if (newDev.isNotEmpty() && !wizard) {
+                     Column(Modifier.fillMaxWidth().background(Metal.Warning.copy(alpha = 0.18f), RoundedCornerShape(8.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+@@ -354,6 +374,11 @@ private fun MapSection(vm: AppViewModel, modifier: Modifier) {
+                         onPress = { hub.skipLearn() }, enabled = learning != null,
+                         modifier = Modifier.weight(1f).fillMaxHeight(),
+                     ) { Text("PULAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold) }
++                    MetalButton(
++                        description = "Voltar ao controle anterior",
++                        onPress = { hub.backLearn() }, enabled = wizard && learning != null,
++                        modifier = Modifier.weight(1f).fillMaxHeight(),
++                    ) { Text("VOLTAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold) }
+                     MetalButton(
+                         description = "Apagar tudo que foi ensinado",
+                         onPress = { hub.clearAll() }, enabled = mapped.isNotEmpty(),
