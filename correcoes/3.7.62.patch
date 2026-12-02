@@ -1,0 +1,257 @@
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+index 80e077b..66c128f 100644
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -19,6 +19,9 @@ inline float softLimit(float x) {
+ }  // namespace
+ 
+ Engine::Engine(int sampleRate, int maxBlockFrames) : sr_(sampleRate), maxBlock_(maxBlockFrames) {
++  kickA1_ = 1.0f - std::exp(-6.28318530717958648f * 150.0f / static_cast<float>(sr_));
++  kickA2_ = 1.0f - std::exp(-1.0f / (0.003f * static_cast<float>(sr_)));
++  kickStep_ = std::max(1, sr_ / 1000);
+   rampStep_ = 1.0f / (0.004f * static_cast<float>(sr_));
+   smoothCoef_ = 1.0f - std::exp(-1.0f / (0.010f * static_cast<float>(sr_)));
+   peakDecayPerFrame_ = 1.0f / (0.8f * static_cast<float>(sr_));
+@@ -892,6 +895,20 @@ void Engine::renderBlock(float* out, float* hp, int n) {
+         r *= g;
+       }
+ 
++      // Ouvido: envelope dos graves do que o deck realmente toca (antes do equalizador e dos faders), 1 valor por ms
++      {
++        const float x = 0.5f * (l + r);
++        D.kickLp1 += kickA1_ * (x - D.kickLp1);
++        D.kickLp2 += kickA1_ * (D.kickLp1 - D.kickLp2);
++        D.kickEnv += kickA2_ * (std::fabs(D.kickLp2) - D.kickEnv);
++        if (++D.kickCnt >= kickStep_) {
++          D.kickCnt = 0;
++          const uint32_t w = kickW_[d].load(std::memory_order_relaxed);
++          kickRing_[d][w & (kKickRing - 1)] = D.kickEnv;
++          kickW_[d].store(w + 1, std::memory_order_release);
++        }
++      }
++
+       // Equalizador: prateleira grave, pico médio e prateleira aguda em série. Neutro = identidade exata.
+       {
+         float* ch[2] = {&l, &r};
+@@ -1016,4 +1033,16 @@ void Engine::renderBlock(float* out, float* hp, int n) {
+   masterPeak_.store(masterPeakLocal_, std::memory_order_relaxed);
+ }
+ 
++bool Engine::listenKick(int a, int b, float* outA, float* outB, int n) const {
++  if (a < 0 || a >= kDecks || b < 0 || b >= kDecks || n <= 0 || n > kKickRing - 64) return false;
++  const uint32_t wa = kickW_[a].load(std::memory_order_acquire);
++  const uint32_t wb = kickW_[b].load(std::memory_order_acquire);
++  if (wa < static_cast<uint32_t>(n) + 64 || wb < static_cast<uint32_t>(n) + 64) return false;
++  for (int i = 0; i < n; ++i) {
++    outA[i] = kickRing_[a][(wa - n + i - 32) & (kKickRing - 1)];
++    outB[i] = kickRing_[b][(wb - n + i - 32) & (kKickRing - 1)];
++  }
++  return true;
++}
++
+ }  // namespace djf
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+index 39ad8be..daba630 100644
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -66,6 +66,12 @@ class Engine {
+   void scratchMove(int deck, double frames);
+   /** Empurrão do prato com a música tocando: adianta (+) ou atrasa (-) [frames] quadros, suave (~15 ms). */
+   void nudge(int deck, double frames);
++  /**
++   * OUVIDO: ritmo real (graves) que cada deck está tocando agora, antes do equalizador e dos faders, 1 valor por ms.
++   * Copia os últimos n valores (o mais antigo primeiro) dos decks a e b ao mesmo tempo. n <= kKickRing.
++   */
++  bool listenKick(int a, int b, float* outA, float* outB, int n) const;
++  static constexpr int kKickRing = 8192;
+   /** Curva do crossfader: 0 suave, 1 mixagem, 2 corte. */
+   void setCrossfaderCurve(int curve);
+   void setFx(int deck, int type, float amount, double beatSeconds, int slot = 0);
+@@ -180,6 +186,8 @@ class Engine {
+     double scratchTarget = 0;
+     // empurrão do prato (ajuste fino): quadros a avançar (+) ou atrasar (-), distribuídos em ~15 ms
+     double nudgeLeft = 0;
++    float kickLp1 = 0.f, kickLp2 = 0.f, kickEnv = 0.f;   // ouvido: graves e envelope
++    int kickCnt = 0;
+     // key-lock
+     bool keyLock = false;
+     bool stretchReset = true;
+@@ -272,6 +280,10 @@ class Engine {
+ 
+   // publicado para a interface
+   DeckPub pub_[kDecks];
++  float kickRing_[kDecks][kKickRing] = {};
++  std::atomic<uint32_t> kickW_[kDecks] = {};
++  float kickA1_ = 0.f, kickA2_ = 0.f;
++  int kickStep_ = 48;
+   std::atomic<uint32_t> sampSeq_[kSamples];
+   std::atomic<uint32_t> sampMask_{0};
+   SampSlot s_[kSamples];
+diff --git a/app/src/main/cpp/core/listen.h b/app/src/main/cpp/core/listen.h
+new file mode 100644
+index 0000000..b69d221
+--- /dev/null
++++ b/app/src/main/cpp/core/listen.h
+@@ -0,0 +1,50 @@
++// "Ouvido" do app: compara o ritmo real (bumbo) de duas músicas tocando juntas e diz quantos milissegundos
++// a segunda está atrasada (+) ou adiantada (-) em relação à primeira. Puro C++, testado no Linux.
++#pragma once
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++namespace djf {
++
++// a, b: envelopes de graves a 1 valor por ms (as últimas n amostras, a mais antiga primeiro).
++// Devolve true se achou um desvio confiável. lagMs > 0: b toca DEPOIS de a (b precisa adiantar).
++inline bool kickLag(const float* a, const float* b, int n, int maxLag, double& lagMs, double& conf) {
++  lagMs = 0; conf = 0;
++  if (n < 1200 || maxLag < 10) return false;
++  const int g = 6;  // janela da subida (ms)
++  std::vector<float> da(n, 0.f), db(n, 0.f);
++  double ea = 0, eb = 0;
++  for (int i = g; i < n; ++i) {
++    da[i] = std::max(0.f, a[i] - a[i - g]);
++    db[i] = std::max(0.f, b[i] - b[i - g]);
++    ea += static_cast<double>(da[i]) * da[i];
++    eb += static_cast<double>(db[i]) * db[i];
++  }
++  if (ea < 1e-9 || eb < 1e-9) return false;   // um dos lados sem bumbo: não há o que comparar
++  const double norm = std::sqrt(ea * eb);
++  const int L = 2 * maxLag + 1;
++  std::vector<double> c(L, 0.0);
++  for (int l = -maxLag; l <= maxLag; ++l) {
++    double s = 0;
++    const int i0 = std::max(g, g - l), i1 = std::min(n, n - l);
++    for (int i = i0; i < i1; ++i) s += static_cast<double>(da[i]) * db[i + l];
++    c[l + maxLag] = s / norm;
++  }
++  int bi = 0;
++  for (int i = 1; i < L; ++i) if (c[i] > c[bi]) bi = i;
++  double mean = 0;
++  for (double v : c) mean += v;
++  mean /= L;
++  double ti = bi;
++  if (bi > 0 && bi + 1 < L) {
++    const double y0 = c[bi - 1], y1 = c[bi], y2 = c[bi + 1], d = y0 - 2 * y1 + y2;
++    if (std::fabs(d) > 1e-12) ti += 0.5 * (y0 - y2) / d;
++  }
++  lagMs = ti - maxLag;
++  // confiança: quanto o pico se destaca do resto e quão parecido é o ritmo (0 a 1)
++  conf = std::min(1.0, c[bi]) * (c[bi] > 1e-6 ? std::min(1.0, (c[bi] - mean) / c[bi] * 1.5) : 0.0);
++  return true;
++}
++
++}  // namespace djf
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+index ec59258..e7eccad 100644
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -19,6 +19,7 @@
+ #include "core/energy.h"
+ #include "core/file_decoder.h"
+ #include "core/key.h"
++#include "core/listen.h"
+ #include "core/samples.h"
+ #include "core/stems.h"
+ #include "core/track.h"
+@@ -576,6 +577,17 @@ JNI(void, nativeDeckState)(JNIEnv* env, jclass, jint deck, jlongArray out) {
+                 info.lengthFrames};
+   env->SetLongArrayRegion(out, 0, 4, v);
+ }
++// OUVIDO: compara o ritmo real dos decks a e b (últimos n ms). out: [atraso de b em ms (+ = b atrasada), confiança 0..1]
++JNI(jboolean, nativeListen)(JNIEnv* env, jclass, jint a, jint b, jint n, jdoubleArray out) {
++  if (n < 1200 || n > djf::Engine::kKickRing - 64) return JNI_FALSE;
++  std::vector<float> ea(n), eb(n);
++  if (!engine().listenKick(a, b, ea.data(), eb.data(), n)) return JNI_FALSE;
++  double lag = 0, conf = 0;
++  const bool ok = djf::kickLag(ea.data(), eb.data(), n, 150, lag, conf);
++  jdouble v[2] = {lag, conf};
++  env->SetDoubleArrayRegion(out, 0, 2, v);
++  return ok ? JNI_TRUE : JNI_FALSE;
++}
+ JNI(jfloat, nativeDeckPeak)(JNIEnv*, jclass, jint deck) { return engine().deckInfo(deck).peak; }
+ JNI(jfloat, nativeMasterPeak)(JNIEnv*, jclass) { return engine().masterPeak(); }
+ JNI(void, nativeCollectGarbage)(JNIEnv*, jclass) { engine().collectGarbage(); }
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+index a7f1b97..c926471 100644
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -157,6 +157,8 @@ object NativeEngine {
+ 
+     /** [bit0 carregada | bit1 tocando, posição, cue, tamanho], em quadros. */
+     @JvmStatic external fun nativeDeckState(deck: Int, out: LongArray)
++    /** OUVIDO: atraso do ritmo (graves) do deck b em relação ao a nos últimos n ms: out = [ms, confiança]. */
++    @JvmStatic external fun nativeListen(a: Int, b: Int, n: Int, out: DoubleArray): Boolean
+     @JvmStatic external fun nativeDeckPeak(deck: Int): Float
+     @JvmStatic external fun nativeMasterPeak(): Float
+     @JvmStatic external fun nativeCollectGarbage()
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+index 4ec0475..ffa699f 100644
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2837,6 +2837,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+     // ------------------------------------------------------------------ SYNC travado (trava de fase)
+ 
+     private val lockSent = FloatArray(DECKS)
++    /** OUVIDO: correção de fase (ms) que o AUTO DJ mede no som real e soma ao SYNC; positivo = o deck adianta. */
++    val phaseTrimMs = DoubleArray(DECKS)
+ 
+     /** MESTRE do SYNC: o deck que os outros seguem (-1 = automático: cada deck segue o do outro lado). */
+     private val _syncMaster = MutableStateFlow(-1)
+@@ -2888,6 +2890,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+             var err = (beatsO - Math.floor(beatsO)) - (beatsMe - Math.floor(beatsMe))
+             if (err > 0.5) err -= 1.0 else if (err < -0.5) err += 1.0
+             val beatSec = 60.0 / o.playedBpm
++            if (phaseTrimMs[d] != 0.0) {
++                err += phaseTrimMs[d] / 1000.0 / beatSec
++                if (err > 0.5) err -= 1.0 else if (err < -0.5) err += 1.0
++            }
+             // ganho 1,2 por segundo (constante de tempo ~0,8 s); até 3,5% de empurrão para desvios grandes, como no Serato
+             val adj = if (kotlin.math.abs(err) < 0.004) 0.0 else (err * beatSec * 1.2).coerceIn(-0.035, 0.035)
+             val send = (target * (1.0 + adj)).toFloat()
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+index 6fb4aa7..b1875a6 100644
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -790,6 +790,12 @@ class AutoDj(
+         if (style == Style.REVERB) NativeEngine.nativeSetFx(cur, 3, 0.3f, (60.0 / dc.playedBpm).toFloat())
+         // medidor de alinhamento: erro de fase (em batidas) entre as duas músicas, registrado no relatório
+         var phSum = 0.0; var phMax = 0.0; var phN = 0; var phLastNs = 0L
++        // OUVIDO: a cada ~3 s mede, no som que está saindo, se os bumbos das duas músicas caem juntos e corrige
++        var listenNextNs = t0 + 3_600_000_000L
++        var listenTrim = 0.0
++        var listenLast = ""
++        val listenOut = DoubleArray(2)
++        vm.phaseTrimMs[other] = 0.0
+         while (true) {
+             val tClock = ((System.nanoTime() - t0) / 1e9 / sec).coerceIn(0.0, 1.0)
+             val inPos = vm.live.value.decks[other].positionFrames
+@@ -801,6 +807,19 @@ class AutoDj(
+                 if (e > 0.5) e -= 1.0 else if (e < -0.5) e += 1.0
+                 phSum += kotlin.math.abs(e); phN++; if (kotlin.math.abs(e) > phMax) phMax = kotlin.math.abs(e)
+             }
++            if (k != null && System.nanoTime() >= listenNextNs && tClock < 0.93 && vm.decks.value[other].playing && vm.decks.value[cur].playing) {
++                listenNextNs = System.nanoTime() + 3_200_000_000L
++                if (NativeEngine.nativeListen(cur, other, 2400, listenOut)) {
++                    val lag = listenOut[0]; val conf = listenOut[1]
++                    val sure = conf >= 0.25
++                    val step = if (sure && kotlin.math.abs(lag) > 3.0) (lag * 0.8).coerceIn(-40.0, 40.0) else 0.0
++                    listenTrim = (listenTrim + step).coerceIn(-120.0, 120.0)
++                    vm.phaseTrimMs[other] = listenTrim
++                    listenLast = String.format(java.util.Locale.ROOT, "%+.0f ms (certeza %.2f)", lag, conf)
++                    trace(String.format(java.util.Locale.ROOT, "ouvido: a que entra está %+.0f ms %s (certeza %.2f) → %s", lag, if (lag > 0) "atrasada" else "adiantada", conf,
++                        if (!sure) "sem certeza, não mexe" else if (step == 0.0) "já está colada" else String.format(java.util.Locale.ROOT, "corrige %+.0f ms (total %+.0f)", step, listenTrim)))
++                }
++            }
+             if (inStart < 0 && System.nanoTime() - t0 > 60_000_000L && vm.decks.value[other].playing) inStart = inPos
+             // a que entra parou de andar (acabou — música mais curta que a mixagem —, foi pausada ou deu erro)?
+             val nowNs = System.nanoTime()
+@@ -913,6 +932,7 @@ class AutoDj(
+         vm.setCrossfader(nextSide)
+         NativeEngine.nativePause(cur)
+         vm.setSyncLock(other, false)
++        vm.phaseTrimMs[other] = 0.0
+         if (style == Style.STEMS) vm.stemPreset(cur, 0)   // o deck que saiu volta com todos os stems
+         vm.setEq(cur, 0, 0.5f)
+         vm.setEq(cur, 1, 0.5f)
