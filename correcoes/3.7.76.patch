@@ -1,0 +1,35 @@
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -159,6 +159,12 @@
+                 modifier = Modifier.weight(1f).fillMaxHeight(),
+             ) { Text("PARTY MIX LIVE", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+             MetalButton(
++                description = "Aplicar o mapa de fábrica da Numark DJ2Go",
++                onPress = { app.djfusion.midi.MidiPresets.match(ctx, "Numark DJ2Go")?.let { hub.applyPreset(it) } },
++                led = Metal.Success, ledOn = presetNow.contains("DJ2Go") && !presetNow.contains("DJ2GO2", ignoreCase = true),
++                modifier = Modifier.weight(1f).fillMaxHeight(),
++            ) { Text("DJ2GO", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++            MetalButton(
+                 description = "Aplicar o mapa de fábrica da Numark DJ2GO2 Touch",
+                 onPress = { hub.applyDj2go2() },
+                 modifier = Modifier.weight(1f).fillMaxHeight(),
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -568,13 +568,13 @@
+             PAD_MODES.forEachIndexed { i, m ->
+                 val on = ui.padMode == i
+                 Box(
+-                    Modifier.weight(PAD_TABS[i].length + 2.5f).fillMaxHeight().clip(RoundedCornerShape(6.dp))
++                    Modifier.weight(PAD_TABS[i].length + 3.6f).fillMaxHeight().clip(RoundedCornerShape(6.dp))
+                         .background(if (on) color else Color(0xFF2A2F35))
+                         .semantics { role = Role.Tab; contentDescription = "Modo dos pads $m do deck $name"; onClick { vm.setPadMode(deck, i); true } }
+                         .pointerInput(Unit) { detectTapGestures(onTap = { vm.setPadMode(deck, i) }) },
+                     contentAlignment = Alignment.Center,
+                 ) {
+-                    Text(PAD_TABS[i], color = if (on) onDeckColor(deck) else Metal.Text, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
++                    Text(PAD_TABS[i], color = if (on) onDeckColor(deck) else Metal.Text, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                 }
+             }
+         }
