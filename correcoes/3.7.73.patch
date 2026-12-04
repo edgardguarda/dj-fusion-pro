@@ -1,0 +1,16 @@
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+index a8bd367..30ccc2b 100644
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -882,8 +882,9 @@ fun ScrollingWave(
+ data class GhostBeats(val periodFrames: Double, val nextFrames: Double, val nextIndex: Long, val color: Color)
+ 
+ internal val HOT_COLORS = listOf(
+-    Color(0xFFFF5A5F), Color(0xFFFF9F43), Color(0xFFFFD166), Color(0xFF4CD08A),
+-    Color(0xFF2ED1C4), Color(0xFF4F8BFF), Color(0xFFB57BFF), Color(0xFFFF6FD8),
++    // convenção dos DJs: sempre as mesmas cores, para ler os cues no escuro (1 amarelo = início, 2 laranja = antes da voz, 3 branco = drop, 4 azul = saída)
++    Color(0xFFFFD83D), Color(0xFFFF9F43), Color(0xFFF2F4F7), Color(0xFF2FB4FF),
++    Color(0xFF4CD08A), Color(0xFFFF5A5F), Color(0xFFB57BFF), Color(0xFFFF6FD8),
+ )
+ 
+ /** Visão geral da faixa inteira. Toque ou arraste para ir a outro ponto. */
