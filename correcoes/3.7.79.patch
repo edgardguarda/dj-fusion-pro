@@ -1,0 +1,46 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -548,6 +548,10 @@
+ 
+     private var bassClashSince = 0L
+     private var voiceClashSince = 0L
++    private var bassWarned = false
++    private var voiceWarned = false
++    private var bassWarns = 0
++    private var voiceWarns = 0
+ 
+     /** Confere o que pode estar errado agora (som, controladora, músicas, aparelho). */
+     fun checkProblems(): List<Problem> {
+@@ -584,9 +588,10 @@
+             val gb = _volumes.value[1] * kotlin.math.min(1f, 2f * xf)
+             val clash = da.playing && db2.playing && ga > 0.3f && gb > 0.3f && da.eq[0] >= 0.45f && db2.eq[0] >= 0.45f && !autoDj.state.value.active
+             val now = android.os.SystemClock.elapsedRealtime()
+-            if (!clash) bassClashSince = 0L else {
++            if (!clash) { bassClashSince = 0L; bassWarned = false } else {
+                 if (bassClashSince == 0L) bassClashSince = now
+                 if (now - bassClashSince > 6000L) {
++                    if (!bassWarned) { bassWarned = true; bassWarns++ }
+                     val cut = if (ga <= gb) 0 else 1
+                     out.add(Problem("Dois graves ao mesmo tempo", "Os dois decks estão com o grave cheio: o som fica embolado e pode distorcer. Troque os graves: abaixe o grave de um deck e, na frase seguinte, passe para o outro.", "TIRAR GRAVE DO ${deckName(cut)}") { setEq(cut, 0, 0.1f) })
+                 }
+@@ -606,9 +611,10 @@
+                 da.stemGains[0] > 0.5f && db2.stemGains[0] > 0.5f && !autoDj.state.value.active
+             val clash = both && voice(da, 0) > 90 && voice(db2, 1) > 90
+             val now = android.os.SystemClock.elapsedRealtime()
+-            if (!clash) voiceClashSince = 0L else {
++            if (!clash) { voiceClashSince = 0L; voiceWarned = false } else {
+                 if (voiceClashSince == 0L) voiceClashSince = now
+                 if (now - voiceClashSince > 5000L) {
++                    if (!voiceWarned) { voiceWarned = true; voiceWarns++ }
+                     val cut = if (ga <= gb) 0 else 1
+                     out.add(Problem("Duas vozes ao mesmo tempo", "Os dois decks estão com voz cantando: as letras brigam e a pista perde o fio. Tire a voz de um deles até o fim da frase.", "TIRAR VOZ DO ${deckName(cut)}") { setStemGain(cut, 0, 0f) })
+                 }
+@@ -897,6 +903,7 @@
+             val probs = checkProblems()
+             if (probs.isEmpty()) appendLine("  nenhum")
+             for (p in probs) appendLine("  • ${p.title}: ${p.detail}" + (p.fixLabel?.let { " [correção: $it]" } ?: ""))
++            appendLine("AVISOS DE MIXAGEM nesta sessão: graves duplos $bassWarns · vozes duplas $voiceWarns")
+             appendLine("CONTROLES DA CONTROLADORA SEM FUNÇÃO (vezes usados):")
+             val unk = midi.unknownStats()
+             if (unk.isEmpty()) appendLine("  nenhum")
