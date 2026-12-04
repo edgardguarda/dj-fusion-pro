@@ -1,0 +1,40 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -547,6 +547,7 @@
+     }
+ 
+     private var bassClashSince = 0L
++    private var voiceClashSince = 0L
+ 
+     /** Confere o que pode estar errado agora (som, controladora, músicas, aparelho). */
+     fun checkProblems(): List<Problem> {
+@@ -591,6 +592,28 @@
+                 }
+             }
+         }
++        // duas vozes cantando juntas (só com stems prontos): o clássico "choque de vocais". Avisa depois de 5 s seguidos.
++        run {
++            val da = decks[0]; val db2 = decks[1]
++            val ga = _volumes.value[0] * kotlin.math.min(1f, 2f * (1f - xf))
++            val gb = _volumes.value[1] * kotlin.math.min(1f, 2f * xf)
++            fun voice(u: DeckUi, deck: Int): Int {
++                val v = u.vocal ?: return 0
++                val i = (posOf(deck) / app.djfusion.harmony.TrackShape.FRAMES_PER_BIN).toInt()
++                return if (i in v.indices) (v[i].toInt() and 0xFF) else 0
++            }
++            val both = da.playing && db2.playing && da.stemsReady && db2.stemsReady && ga > 0.3f && gb > 0.3f &&
++                da.stemGains[0] > 0.5f && db2.stemGains[0] > 0.5f && !autoDj.state.value.active
++            val clash = both && voice(da, 0) > 90 && voice(db2, 1) > 90
++            val now = android.os.SystemClock.elapsedRealtime()
++            if (!clash) voiceClashSince = 0L else {
++                if (voiceClashSince == 0L) voiceClashSince = now
++                if (now - voiceClashSince > 5000L) {
++                    val cut = if (ga <= gb) 0 else 1
++                    out.add(Problem("Duas vozes ao mesmo tempo", "Os dois decks estão com voz cantando: as letras brigam e a pista perde o fio. Tire a voz de um deles até o fim da frase.", "TIRAR VOZ DO ${deckName(cut)}") { setStemGain(cut, 0, 0f) })
++                }
++            }
++        }
+         if (anyPlaying && _master.value < 0.05f) out.add(Problem("Volume geral no zero", "O MASTER está em ${Math.round(_master.value * 100)}%.", "SUBIR O MASTER") { setMaster(0.8f); hwOwned.remove("master") })
+         if (splitOnSpeaker) out.add(Problem("Pré-escuta sem fone", "Você escolheu pré-escuta separada, mas só há o alto-falante do celular: o app toca normal até você ligar fone, caixa ou controladora."))
+         midi.suggestPreset.value?.let { (name, why) ->
