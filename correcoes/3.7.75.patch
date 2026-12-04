@@ -1,0 +1,47 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2742,9 +2742,14 @@
+         // saída grudada no fim da música não serve para mixar: fica sem a cue 4
+         val outro = shape.outroBeat(d.wave, d.firstBeatFrame, beat, totalBeats).let { if (it >= totalBeats - 16) -1 else it }
+         val drop = shape.dropBeat(d.wave, d.firstBeatFrame, beat, groove + 32, if (outro > 0) outro - 16 else totalBeats - 32)
+-        val picks = listOf(startBeat to "INÍCIO", groove to "GROOVE", drop to "DROP", outro to "SAÍDA")
+-        val frames = MutableList(8) { if (force && it < 4) -1L else d.hotcues[it] }
+-        val names = MutableList(8) { if (force && it < 4) "" else d.hotcueNames[it] }
++        // só no botão (force): 5 QUEBRA (começo do primeiro break) e 6 BUILD-UP (a subida antes do drop), pelas partes estimadas da música
++        val secs = if (force) shape.sections(d.wave, d.firstBeatFrame, beat) else emptyList()
++        val breakBeat = secs.firstOrNull { it.kind == 2 && it.startBeat > groove }?.startBeat ?: -1
++        val buildBeat = secs.firstOrNull { it.kind == 3 && it.startBeat > groove }?.startBeat ?: -1
++        val picks = listOf(startBeat to "INÍCIO", groove to "GROOVE", drop to "DROP", outro to "SAÍDA", breakBeat to "QUEBRA", buildBeat to "BUILD-UP")
++        val lastSlot = if (force) 5 else 3
++        val frames = MutableList(8) { if (force && it <= lastSlot) -1L else d.hotcues[it] }
++        val names = MutableList(8) { if (force && it <= lastSlot) "" else d.hotcueNames[it] }
+         val used = HashSet<Int>()
+         for ((slot, p) in picks.withIndex()) {
+             val (b, n) = p
+@@ -2756,9 +2761,9 @@
+         setDeck(deck) { if (it.trackId != d.trackId) it else it.copy(hotcues = frames, hotcueNames = names) }
+         val id = d.trackId
+         viewModelScope.launch(Dispatchers.IO) {
+-            for (slot in 0..3) if (frames[slot] >= 0) db.setHotcue(id, slot, frames[slot], names[slot]) else if (force) db.deleteHotcue(id, slot)
++            for (slot in 0..lastSlot) if (frames[slot] >= 0) db.setHotcue(id, slot, frames[slot], names[slot]) else if (force) db.deleteHotcue(id, slot)
+         }
+-        say("Cues automáticas no deck ${deckName(deck)}: " + (0..3).filter { frames[it] >= 0 }.joinToString(" · ") { "${it + 1} ${names[it]}" })
++        say("Cues automáticas no deck ${deckName(deck)}: " + (0..lastSlot).filter { frames[it] >= 0 }.joinToString(" · ") { "${it + 1} ${names[it]}" })
+     }
+ 
+     fun pitchBend(deck: Int, dir: Int, on: Boolean) {
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1409,8 +1409,8 @@
+             tap("Nome DROP para a hot cue ${slot + 1} do deck A", substring = true)
+             waitFor(2000, "nome") { vm.decks.value[0].hotcueNames[slot] == "DROP" }
+             check(vm.cueEdit.value == null, "menu não fechou")
+-            rule.runOnUiThread { for (sl in 0..3) vm.clearHotcue(0, sl) }
+-            check((0..3).all { vm.decks.value[0].hotcues[it] < 0 }, "limpar cues")
++            rule.runOnUiThread { for (sl in 0..5) vm.clearHotcue(0, sl) }
++            check((0..5).all { vm.decks.value[0].hotcues[it] < 0 }, "limpar cues")
+         }
+         step("PROTEÇÃO contra silêncio: o final entra em loop") {
+             val nE = app.djfusion.audio.NativeEngine
