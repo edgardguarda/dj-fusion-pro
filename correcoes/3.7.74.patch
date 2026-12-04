@@ -1,0 +1,12 @@
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -829,7 +829,7 @@
+             val toPhrase = 16 - idx.mod(16L).toInt()
+             infoPaint.textSize = 10.dp.toPx()
+             val sec = secs.firstOrNull { idx >= it.startBeat && idx < it.endBeat }
+-            val txt = (if (sec != null) TrackShape.SECTION_NAMES[sec.kind] + "  " else "") + "${idx / 4 + 1}.${idx.mod(4L) + 1}  FRASE em $toPhrase"
++            val txt = (if (sec != null) TrackShape.SECTION_NAMES[sec.kind] + "  " else "") + "${idx / 4 + 1}.${idx.mod(4L) + 1}  FRASE em $toPhrase  ·  32 em ${32 - idx.mod(32L).toInt()}"
+             infoPaint.textSize = 11.dp.toPx()
+             infoPaint.isFakeBoldText = true
+             val tw = infoPaint.measureText(txt)
