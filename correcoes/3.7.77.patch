@@ -1,0 +1,34 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -546,6 +546,8 @@
+         if (list.map { it.title } != _problems.value.map { it.title }) _problems.value = list
+     }
+ 
++    private var bassClashSince = 0L
++
+     /** Confere o que pode estar errado agora (som, controladora, músicas, aparelho). */
+     fun checkProblems(): List<Problem> {
+         val out = ArrayList<Problem>()
+@@ -574,6 +576,21 @@
+                 out.add(Problem("Batida incerta no deck $n", "${ui.title}: o app não tem certeza da grade (${Math.round(ui.bpmConfidence * 100)}%). O AUTO DJ usa transição segura com eco; para mixar à mão, confira a grade com TAP."))
+             }
+         }
++        // regra de ouro do DJ: nunca dois graves cheios ao mesmo tempo (vira lama e distorce). Só avisa depois de 6 s seguidos.
++        run {
++            val da = decks[0]; val db2 = decks[1]
++            val ga = _volumes.value[0] * kotlin.math.min(1f, 2f * (1f - xf))
++            val gb = _volumes.value[1] * kotlin.math.min(1f, 2f * xf)
++            val clash = da.playing && db2.playing && ga > 0.3f && gb > 0.3f && da.eq[0] >= 0.45f && db2.eq[0] >= 0.45f && !autoDj.state.value.active
++            val now = android.os.SystemClock.elapsedRealtime()
++            if (!clash) bassClashSince = 0L else {
++                if (bassClashSince == 0L) bassClashSince = now
++                if (now - bassClashSince > 6000L) {
++                    val cut = if (ga <= gb) 0 else 1
++                    out.add(Problem("Dois graves ao mesmo tempo", "Os dois decks estão com o grave cheio: o som fica embolado e pode distorcer. Troque os graves: abaixe o grave de um deck e, na frase seguinte, passe para o outro.", "TIRAR GRAVE DO ${deckName(cut)}") { setEq(cut, 0, 0.1f) })
++                }
++            }
++        }
+         if (anyPlaying && _master.value < 0.05f) out.add(Problem("Volume geral no zero", "O MASTER está em ${Math.round(_master.value * 100)}%.", "SUBIR O MASTER") { setMaster(0.8f); hwOwned.remove("master") })
+         if (splitOnSpeaker) out.add(Problem("Pré-escuta sem fone", "Você escolheu pré-escuta separada, mas só há o alto-falante do celular: o app toca normal até você ligar fone, caixa ou controladora."))
+         midi.suggestPreset.value?.let { (name, why) ->
