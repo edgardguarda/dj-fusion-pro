@@ -455,3 +455,4 @@ new file mode 100644
 +        assertTrue(TrackShape.sections(wave(40, { 200 }), 0, beatFrames).isEmpty())
 +    }
 +}
+
