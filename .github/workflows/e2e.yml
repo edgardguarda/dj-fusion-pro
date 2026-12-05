@@ -2,7 +2,7 @@ name: Teste no emulador
 on:
   workflow_dispatch:
   push:
-    paths: ['projeto.zip', 'correcoes/**']
+    paths: ['projeto.zip', 'correcoes/**', 'icones/**']
 permissions:
   contents: write
 jobs:
@@ -29,6 +29,8 @@ jobs:
           fi
           # mapas prontos de controladoras (gerados dos mapas públicos do Mixxx) entram no app
           mkdir -p fonte/app/src/main/assets && cp dados/*.json fonte/app/src/main/assets/ 2>/dev/null || true
+          # ícones do app (imagens PNG não cabem em .patch): a pasta icones/res é copiada por cima de res
+          [ -d icones/res ] && cp -r icones/res/. fonte/app/src/main/res/ || true
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

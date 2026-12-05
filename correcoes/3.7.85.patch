@@ -1,0 +1,10 @@
+diff --git a/app/src/main/res/drawable/ic_launcher_bg.xml b/app/src/main/res/drawable/ic_launcher_bg.xml
+--- a/app/src/main/res/drawable/ic_launcher_bg.xml
++++ b/app/src/main/res/drawable/ic_launcher_bg.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<!-- Fundo do ícone: grafite com leve degradê (claro em cima), sem bordas. -->
++<!-- Fundo do ícone: grafite com leve degradê (claro em cima), sem bordas. A logo (pasta icones/res) ocupa 60% do quadro do ícone adaptativo, dentro da zona segura de 66%, para não ser cortada nem ficar pequena. -->
+ <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+     <gradient android:angle="270" android:startColor="#FF262A30" android:endColor="#FF0D0E11" />
+ </shape>
