@@ -1,0 +1,457 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -123,6 +123,9 @@
+     // atualização dentro do app quando instalado pela Play Store
+     implementation("com.google.android.play:app-update-ktx:2.1.0")
+ 
++    // testes unitários (JUnit 4): rodam em segundos, sem emulador
++    testImplementation("junit:junit:4.13.2")
++
+     // teste de ponta a ponta no emulador (toques reais, seletor de arquivos do Android)
+     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+     androidTestImplementation("androidx.test:runner:1.6.2")
+diff --git a/ci/e2e.sh b/ci/e2e.sh
+--- a/ci/e2e.sh
++++ b/ci/e2e.sh
+@@ -2,6 +2,9 @@
+ # Roda no emulador do GitHub Actions: instala o app e o teste, usa o app de ponta a ponta e junta fotos e relatório.
+ set -x
+ mkdir -p e2e
++# testes unitários (JUnit 4): lógica de tom, MIDI e análise da música, em segundos e sem emulador
++( cd fonte && bash gradlew testDebugUnitTest --console=plain ) > e2e/unit-gradle.txt 2>&1 && UNIT=ok || UNIT=falhou
++UNIT_N=$(cat fonte/app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -o '<testsuite [^>]*' | grep -o ' tests="[0-9]*"' | tr -dc '0-9\n' | awk '{s+=$1} END{print s+0}')
+ adb shell settings put global hide_error_dialogs 1
+ # densidade e fonte maiores que o padrão, como no celular do Edgard ("tamanho da exibição" grande):
+ # o console tem que caber inteiro, sem botões cortados
+@@ -51,6 +54,12 @@
+ else
+   echo "FALHA APK FINAL (R8): não foi compilado (ver release.txt)" >> e2e/relatorio.txt
+ fi
++# resultado dos testes unitários
++if [ "$UNIT" = ok ] && [ "$UNIT_N" -gt 0 ]; then
++  echo "OK    TESTES UNITÁRIOS (JUnit 4): $UNIT_N testes, 0 falhas" >> e2e/relatorio.txt
++else
++  echo "FALHA TESTES UNITÁRIOS (JUnit 4): $UNIT_N testes rodaram :: $(grep -E ' FAILED|AssertionError|e: |error:' e2e/unit-gradle.txt | head -8 | tr '\n' ' ' | cut -c1-700)" >> e2e/relatorio.txt
++fi
+ # pacote da Play Store (.aab) junto com o resultado
+ cp fonte/app/build/outputs/bundle/release/*.aab e2e/ 2>/dev/null || true
+ set +x
+diff --git a/app/src/test/java/app/djfusion/HarmonyTest.kt b/app/src/test/java/app/djfusion/HarmonyTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/HarmonyTest.kt
+@@ -0,0 +1,76 @@
++package app.djfusion
++
++import app.djfusion.harmony.Camelot
++import app.djfusion.harmony.MusicalKey
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/** Tonalidades e roda de Camelot: a base da mixagem harmônica. */
++class HarmonyTest {
++    private fun k(tonic: Int, minor: Boolean) = MusicalKey(tonic, minor)
++
++    @Test fun codigosDeCamelot() {
++        assertEquals("8B", k(0, false).code)    // Dó maior
++        assertEquals("8A", k(9, true).code)     // Lá menor, relativa de Dó maior
++        assertEquals("9B", k(7, false).code)    // Sol maior
++        assertEquals("7B", k(5, false).code)    // Fá maior
++        assertEquals("1B", k(11, false).code)   // Si maior
++    }
++
++    @Test fun openKey() {
++        assertEquals("1d", k(0, false).openKey)
++        assertEquals("1m", k(9, true).openKey)
++    }
++
++    @Test fun letraENome() {
++        assertEquals("C", k(0, false).letter)
++        assertEquals("Am", k(9, true).letter)
++        assertEquals("F#", k(6, false).letter)
++    }
++
++    @Test fun deslocarTom() {
++        assertEquals(2, k(0, false).shifted(2).tonic)
++        assertEquals(11, k(0, false).shifted(-1).tonic)
++        assertEquals(0, k(11, false).shifted(1).tonic)
++        assertEquals(true, k(9, true).shifted(3).minor)
++    }
++
++    @Test fun criarLimitaANota() {
++        assertEquals(11, MusicalKey.of(15, false).tonic)
++        assertEquals(0, MusicalKey.of(-3, true).tonic)
++    }
++
++    @Test fun distanciaHarmonica() {
++        val c = k(0, false)                         // 8B
++        assertEquals(0, Camelot.distance(c, c))
++        assertEquals(0, Camelot.distance(c, k(9, true)))     // 8B e 8A
++        assertEquals(1, Camelot.distance(c, k(7, false)))    // 8B e 9B
++        assertEquals(1, Camelot.distance(c, k(5, false)))    // 8B e 7B
++        assertEquals(2, Camelot.distance(c, k(2, false)))    // 8B e 10B
++        assertEquals(2, Camelot.distance(c, k(4, true)))     // 8B e 9A: vizinho com a outra letra
++        assertTrue("tons distantes devem chocar", Camelot.distance(c, k(6, false)) >= 3)   // 8B e 2B
++    }
++
++    @Test fun descricaoDaDistancia() {
++        assertEquals("perfeita", Camelot.describe(0))
++        assertEquals("boa", Camelot.describe(1))
++        assertEquals("aceitável", Camelot.describe(2))
++        assertEquals("choca", Camelot.describe(5))
++    }
++
++    @Test fun meiosTonsDaVelocidade() {
++        assertEquals(0, Camelot.semitonesFor(1.0f))
++        assertEquals(12, Camelot.semitonesFor(2.0f))
++        assertEquals(-12, Camelot.semitonesFor(0.5f))
++        assertEquals(1, Camelot.semitonesFor(1.0595f))
++        assertEquals(0, Camelot.semitonesFor(0f))
++        assertEquals(0, Camelot.semitonesFor(-1f))
++    }
++
++    @Test fun matizDaRoda() {
++        assertEquals(0f, Camelot.hue(1), 0.001f)
++        assertEquals(30f, Camelot.hue(2), 0.001f)
++        assertEquals(330f, Camelot.hue(12), 0.001f)
++    }
++}
+diff --git a/app/src/test/java/app/djfusion/MidiTest.kt b/app/src/test/java/app/djfusion/MidiTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/MidiTest.kt
+@@ -0,0 +1,207 @@
++package app.djfusion
++
++import app.djfusion.midi.Dj2go2Touch
++import app.djfusion.midi.MidiMap
++import app.djfusion.midi.MidiMsg
++import app.djfusion.midi.MidiParser
++import app.djfusion.midi.MidiTargets
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/** Leitura de bytes MIDI, tabela de controles e o mapa de fábrica da DJ2GO2. */
++class MidiTest {
++    private fun bytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
++    private fun parse(vararg v: Int): List<MidiMsg> {
++        val out = ArrayList<MidiMsg>()
++        val data = bytes(*v)
++        MidiParser { out.add(it) }.feed(data, 0, data.size)
++        return out
++    }
++
++    @Test fun notaApertada() {
++        val m = parse(0x90, 60, 100)
++        assertEquals(1, m.size)
++        assertEquals(MidiMsg(0x90, 0, 60, 100, 127), m[0])
++        assertTrue(m[0].pressed)
++    }
++
++    @Test fun notaSoltaViraForcaZero() {
++        val m = parse(0x80, 60, 64)
++        assertEquals(1, m.size)
++        assertEquals(0x90, m[0].type)
++        assertEquals(0, m[0].value)
++        assertFalse(m[0].pressed)
++    }
++
++    @Test fun notaComForcaZeroTambemESolta() {
++        val m = parse(0x91, 10, 0)
++        assertEquals(1, m[0].channel)
++        assertFalse(m[0].pressed)
++    }
++
++    @Test fun controleNoCanalDois() {
++        val m = parse(0xB1, 7, 127)
++        assertEquals(MidiMsg(0xB0, 1, 7, 127, 127), m[0])
++    }
++
++    @Test fun runningStatus() {
++        val m = parse(0x90, 60, 100, 62, 90)
++        assertEquals(2, m.size)
++        assertEquals(60, m[0].number)
++        assertEquals(62, m[1].number)
++        assertEquals(90, m[1].value)
++    }
++
++    @Test fun pitchBend() {
++        val m = parse(0xE0, 0x00, 0x40)
++        assertEquals(1, m.size)
++        assertEquals(0xE0, m[0].type)
++        assertEquals(8192, m[0].value)
++        assertEquals(16383, m[0].max)
++        assertEquals(0.5f, m[0].fraction, 0.001f)
++    }
++
++    @Test fun relogioEIgnorado() {
++        val m = parse(0xF8, 0x90, 60, 100, 0xF8)
++        assertEquals(1, m.size)
++    }
++
++    @Test fun mensagemCortadaNaoGeraNada() {
++        assertEquals(0, parse(0x90, 60).size)
++    }
++
++    @Test fun sysexEIgnoradoENotaDepoisFunciona() {
++        val m = parse(0xF0, 0x00, 0x01, 0x3F, 0xF7, 0x90, 0x3C, 0x64)
++        assertEquals(1, m.size)
++        assertEquals(0x3C, m[0].number)
++    }
++
++    @Test fun lixoSemStatusEIgnorado() {
++        assertEquals(0, parse(0x10, 0x20, 0x30).size)
++    }
++
++    @Test fun botaoDeControleApertadoPeloValor() {
++        assertTrue(MidiMsg(0xB0, 0, 1, 127, 127).pressed)
++        assertFalse(MidiMsg(0xB0, 0, 1, 0, 127).pressed)
++    }
++
++    @Test fun chaveDistingueTipoCanalENumero() {
++        val a = MidiMsg(0x90, 0, 5, 1, 127).key
++        val b = MidiMsg(0xB0, 0, 5, 1, 127).key
++        val c = MidiMsg(0x90, 1, 5, 1, 127).key
++        assertEquals(3, setOf(a, b, c).size)
++    }
++
++    // ---------- tabela de controles ----------
++
++    @Test fun mapaUmaChaveUmControle() {
++        val map = MidiMap()
++        map.assign("d0.play", 100)
++        map.assign("d0.cue", 100)     // mesma chave: o controle antigo perde
++        assertNull(map.keyOf("d0.play"))
++        assertEquals(100, map.keyOf("d0.cue"))
++        assertEquals("d0.cue", map.targetOf(100))
++        map.assign("d0.cue", 200)     // mesmo controle, chave nova: a antiga some
++        assertNull(map.targetOf(100))
++        assertEquals(1, map.count())
++    }
++
++    @Test fun mapaSalvaECarrega() {
++        val a = MidiMap()
++        a.assign("d0.play", 1000)
++        a.assign("d0.jog", 2000)
++        a.setRel("d0.jog", 1)
++        val b = MidiMap()
++        b.load(a.serialize())
++        assertEquals(1000, b.keyOf("d0.play"))
++        assertEquals(2000, b.keyOf("d0.jog"))
++        assertEquals(1, b.relMode("d0.jog"))
++        assertEquals(0, b.relMode("d0.play"))
++    }
++
++    @Test fun mapaIgnoraControleDesconhecidoELinhaRuim() {
++        val map = MidiMap()
++        map.load("d0.play=10\nnaoexiste=5\nlinha sem igual\nd1.play=abc\nd1.cue=20,2")
++        assertEquals(10, map.keyOf("d0.play"))
++        assertNull(map.keyOf("naoexiste"))
++        assertNull(map.keyOf("d1.play"))
++        assertEquals(20, map.keyOf("d1.cue"))
++        assertEquals(2, map.relMode("d1.cue"))
++        assertEquals(2, map.count())
++    }
++
++    @Test fun limparChaveETudo() {
++        val map = MidiMap()
++        map.assign("d0.play", 1); map.assign("d1.play", 2)
++        map.clearKey(1)
++        assertNull(map.keyOf("d0.play"))
++        map.clearAll()
++        assertEquals(0, map.count())
++    }
++
++    @Test fun controlesDoAppSemRepeticao() {
++        val ids = MidiTargets.all.map { it.id }
++        assertEquals("há controle repetido", ids.size, ids.toSet().size)
++        for (id in MidiTargets.essentialOrder) assertNotNull("essencial inexistente: $id", MidiTargets.get(id))
++        assertTrue(MidiTargets.get("d0.jog")!!.relative)
++        assertTrue(MidiTargets.get("d1.cue")!!.hold)
++    }
++
++    // ---------- DJ2GO2 ----------
++
++    @Test fun dj2go2ReconheceONome() {
++        assertTrue(Dj2go2Touch.matches("Numark DJ2GO2 Touch"))
++        assertTrue(Dj2go2Touch.matches("dj2go2"))
++        assertFalse(Dj2go2Touch.matches("Numark DJ2Go"))
++        assertFalse(Dj2go2Touch.matches("airTubeStack"))
++    }
++
++    @Test fun dj2go2TodosOsControlesExistemNoApp() {
++        for ((target, _, _) in Dj2go2Touch.entries)
++            assertNotNull("controle da DJ2GO2 que o app não tem: $target", MidiTargets.get(target))
++    }
++
++    @Test fun dj2go2SemTeclaRepetida() {
++        val keys = Dj2go2Touch.entries.map { it.second }
++        assertEquals("duas funções na mesma tecla", keys.size, keys.toSet().size)
++        val targets = Dj2go2Touch.entries.map { it.first }
++        assertEquals(targets.size, targets.toSet().size)
++    }
++
++    @Test fun dj2go2CanaisDosDecksEPads() {
++        val e = Dj2go2Touch.entries.associate { it.first to it.second }
++        assertEquals(Dj2go2Touch.note(0, 0x00), e["d0.play"])
++        assertEquals(Dj2go2Touch.note(1, 0x00), e["d1.play"])
++        assertEquals(Dj2go2Touch.note(4, 1), e["d0.hot1"])     // pads do deck A: canal 5
++        assertEquals(Dj2go2Touch.note(5, 1), e["d1.hot1"])     // pads do deck B: canal 6
++        assertEquals(Dj2go2Touch.cc(15, 0x08), e["xfade"])
++        assertEquals(Dj2go2Touch.note(0, 0x06), e["d0.jogtouch"])
++    }
++
++    @Test fun dj2go2PratoEmComplementoDeDois() {
++        val jog = Dj2go2Touch.entries.filter { it.first.endsWith(".jog") }
++        assertEquals(2, jog.size)
++        for (j in jog) assertEquals(0, j.third ?: -1)
++        assertEquals(236, Dj2go2Touch.TICKS_PER_REV)
++    }
++
++    @Test fun dj2go2MensagemDeInicio() {
++        val s = Dj2go2Touch.INIT_SYSEX
++        assertEquals(0xF0, s.first().toInt() and 0xFF)
++        assertEquals(0xF7, s.last().toInt() and 0xFF)
++    }
++
++    @Test fun dj2go2AplicaTudoNoMapa() {
++        val map = MidiMap()
++        Dj2go2Touch.applyTo(map)
++        assertEquals(Dj2go2Touch.entries.size, map.count())
++        assertEquals("d0.play", map.targetOf(Dj2go2Touch.note(0, 0)))
++        assertEquals(0, map.relMode("d0.jog"))
++        // as notas de estado dos pads nunca viram botão
++        for (k in Dj2go2Touch.STATUS_KEYS) assertNull(map.targetOf(k))
++    }
++}
+diff --git a/app/src/test/java/app/djfusion/TrackShapeTest.kt b/app/src/test/java/app/djfusion/TrackShapeTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/TrackShapeTest.kt
+@@ -0,0 +1,120 @@
++package app.djfusion
++
++import app.djfusion.harmony.TrackShape
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/**
++ * Análise da forma de onda com música sintética a 120 BPM (48000 Hz): uma batida = 24000 quadros = 75 picos de 3 bandas
++ * (graves, médios, agudos).
++ */
++class TrackShapeTest {
++    private val beatFrames = 24000.0
++    private val binsPerBeat = 75
++
++    private fun wave(beats: Int, low: (Int) -> Int, mid: (Int) -> Int = { 30 }, high: (Int) -> Int = { 10 }): ByteArray {
++        val w = ByteArray(beats * binsPerBeat * 3)
++        for (b in 0 until beats) for (i in 0 until binsPerBeat) {
++            val p = (b * binsPerBeat + i) * 3
++            w[p] = low(b).toByte(); w[p + 1] = mid(b).toByte(); w[p + 2] = high(b).toByte()
++        }
++        return w
++    }
++
++    /** Onda plana: cada pico igual a [v], por [seconds] segundos (150 picos por segundo). */
++    private fun flat(seconds: Int, v: (Int) -> Int): ByteArray {
++        val bins = seconds * 150
++        val w = ByteArray(bins * 3)
++        for (b in 0 until bins) { val x = v(b / 150).toByte(); w[b * 3] = x; w[b * 3 + 1] = x; w[b * 3 + 2] = x }
++        return w
++    }
++
++    @Test fun semOndaDevolveValoresSeguros() {
++        assertEquals(1234L, TrackShape.musicalEnd(null, 1234L))
++        assertEquals(0L, TrackShape.musicalStart(null))
++        assertEquals(0, TrackShape.bandPerBeat(null, 0, beatFrames, 0).size)
++        assertEquals(0, TrackShape.grooveBeat(null, 0, beatFrames))
++        assertEquals(-1, TrackShape.dropBeat(null, 0, beatFrames, 16, 100))
++        assertEquals(0, TrackShape.downbeatOffset(null, 0, beatFrames))
++        assertTrue(TrackShape.sections(null, 0, beatFrames).isEmpty())
++        assertTrue(TrackShape.sections(wave(128, { 200 }), 0, 0.0).isEmpty())
++    }
++
++    @Test fun fimMusicalPulaOSilencioFinal() {
++        val w = flat(60) { if (it < 40) 200 else 0 }     // 40 s de música e 20 s de silêncio
++        val length = 60L * 48000
++        assertEquals(40L * 48000, TrackShape.musicalEnd(w, length))
++    }
++
++    @Test fun inicioMusicalPulaOSilencioInicial() {
++        val w = flat(60) { if (it < 10) 0 else 200 }
++        assertEquals(10L * 48000, TrackShape.musicalStart(w))
++    }
++
++    @Test fun musicaCheiaComecaEmZero() {
++        val w = flat(60) { 200 }
++        assertEquals(0L, TrackShape.musicalStart(w))
++        assertEquals(60L * 48000, TrackShape.musicalEnd(w, 60L * 48000))
++    }
++
++    @Test fun bandasPorBatida() {
++        val w = wave(120, { 100 }, { 50 }, { 10 })
++        val low = TrackShape.bandPerBeat(w, 0, beatFrames, 0)
++        assertEquals(120, low.size)
++        assertEquals(100f, low[0], 0.01f)
++        assertEquals(100f, low[119], 0.01f)
++        assertEquals(50f, TrackShape.bandPerBeat(w, 0, beatFrames, 1)[10], 0.01f)
++        assertEquals(10f, TrackShape.bandPerBeat(w, 0, beatFrames, 2)[10], 0.01f)
++    }
++
++    @Test fun grooveComecaOndeOsGravesEntram() {
++        val w = wave(128, { if (it < 32) 20 else 200 })
++        assertEquals(32, TrackShape.grooveBeat(w, 0, beatFrames))
++    }
++
++    @Test fun musicaCheiaDesdeOInicioNaoTemEspera() {
++        val w = wave(128, { 200 })
++        assertEquals(0, TrackShape.grooveBeat(w, 0, beatFrames))
++    }
++
++    @Test fun primeiroTempoDoCompasso() {
++        val w = wave(128, { if (it % 4 == 2) 220 else 60 })
++        assertEquals(2, TrackShape.downbeatOffset(w, 0, beatFrames))
++    }
++
++    @Test fun batidaRetaMantemAGrade() {
++        val w = wave(128, { 150 })
++        assertEquals(0, TrackShape.downbeatOffset(w, 0, beatFrames))
++    }
++
++    @Test fun dropDepoisDoBreak() {
++        // graves cheios, um break vazio de 32 batidas (48 a 79) e a volta na batida 80
++        val w = wave(128, { if (it in 48..79) 0 else 200 })
++        assertEquals(80, TrackShape.dropBeat(w, 0, beatFrames, 16, 120))
++    }
++
++    @Test fun semBreakNaoHaDrop() {
++        val w = wave(128, { 200 })
++        assertEquals(-1, TrackShape.dropBeat(w, 0, beatFrames, 16, 120))
++    }
++
++    @Test fun partesDaMusica() {
++        // frases de 16 batidas: 0 fraca (intro), 1-2 cheias, 3 break, 4-5 cheias, 6-7 fracas (saída)
++        val w = wave(128,
++            low = { val p = it / 16; when { p == 0 || p >= 6 -> 20; p == 3 -> 20; else -> 200 } },
++            mid = { val p = it / 16; when { p == 0 || p >= 6 -> 10; p == 3 -> 100; else -> 100 } },
++            high = { val p = it / 16; when { p == 0 || p >= 6 -> 5; else -> 50 } })
++        val s = TrackShape.sections(w, 0, beatFrames)
++        assertEquals(listOf(0, 1, 2, 1, 5), s.map { it.kind })
++        assertEquals(listOf(0, 16, 48, 64, 96), s.map { it.startBeat })
++        assertEquals(listOf(16, 48, 64, 96, 128), s.map { it.endBeat })
++        assertEquals("INTRO", TrackShape.SECTION_NAMES[s[0].kind])
++        assertEquals("BREAK", TrackShape.SECTION_NAMES[s[2].kind])
++        assertEquals("SAÍDA", TrackShape.SECTION_NAMES[s[4].kind])
++    }
++
++    @Test fun musicaCurtaNaoGeraPartes() {
++        assertTrue(TrackShape.sections(wave(40, { 200 }), 0, beatFrames).isEmpty())
++    }
++}
