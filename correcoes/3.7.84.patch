@@ -1,0 +1,169 @@
+diff --git a/app/src/test/java/app/djfusion/MixTest.kt b/app/src/test/java/app/djfusion/MixTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/MixTest.kt
+@@ -0,0 +1,164 @@
++package app.djfusion
++
++import app.djfusion.harmony.Harmonizer
++import app.djfusion.harmony.MixAdvisor
++import app.djfusion.harmony.MusicalKey
++import app.djfusion.harmony.SetTrack
++import app.djfusion.ui.formatTime
++import app.djfusion.ui.formatTimeTenths
++import app.djfusion.ui.framesToMs
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/** Assistente de mixagem, HARMONIZAR (ordem do set) e formatação de tempo. */
++class MixTest {
++    private val c8b = MusicalKey(0, false)    // 8B
++    private val a8a = MusicalKey(9, true)     // 8A
++    private val g9b = MusicalKey(7, false)    // 9B
++    private val f7b = MusicalKey(5, false)    // 7B
++    private val e9a = MusicalKey(4, true)     // 9A
++    private val d10b = MusicalKey(2, false)   // 10B
++    private val cs3b = MusicalKey(1, false)   // 3B
++    private val fs2b = MusicalKey(6, false)   // 2B
++
++    @Test fun relacoesDeTom() {
++        assertEquals("mesmo tom", MixAdvisor.keyRelation(c8b, c8b).name)
++        assertEquals(0.0, MixAdvisor.keyRelation(c8b, c8b).keyScore, 0.0001)
++        assertEquals("relativa menor (fica mais sombrio)", MixAdvisor.keyRelation(c8b, a8a).name)
++        assertEquals("relativa maior (fica mais alegre)", MixAdvisor.keyRelation(a8a, c8b).name)
++        assertEquals("quinta acima (+1)", MixAdvisor.keyRelation(c8b, g9b).name)
++        assertTrue(MixAdvisor.keyRelation(c8b, f7b).name.startsWith("quinta abaixo"))
++        assertEquals("diagonal (clima + energia)", MixAdvisor.keyRelation(c8b, e9a).name)
++        assertEquals("energy boost (+2)", MixAdvisor.keyRelation(c8b, d10b).name)
++        assertTrue(MixAdvisor.keyRelation(c8b, cs3b).name.startsWith("semitom acima"))
++        assertEquals("choque de tom", MixAdvisor.keyRelation(c8b, fs2b).name)
++        assertEquals(5.0, MixAdvisor.keyRelation(c8b, fs2b).keyScore, 0.0001)
++    }
++
++    @Test fun tomDesconhecidoNaoQuebra() {
++        assertEquals("tom desconhecido", MixAdvisor.keyRelation(null, c8b).name)
++        assertEquals(2.5, MixAdvisor.keyRelation(c8b, null).keyScore, 0.0001)
++    }
++
++    @Test fun combinacaoBoaPontuaMelhorQueChoque() {
++        val bom = MixAdvisor.keyRelation(c8b, g9b).keyScore
++        val ruim = MixAdvisor.keyRelation(c8b, fs2b).keyScore
++        assertTrue(bom < ruim)
++    }
++
++    @Test fun andamentoIgual() {
++        val f = MixAdvisor.bpmFit(120.0, 120.0)
++        assertEquals(1.0, f.ratio, 0.0001)
++        assertEquals(0.0, f.score, 0.0001)
++        assertEquals("mesmo andamento", f.label)
++    }
++
++    @Test fun andamentoComAjustePequeno() {
++        val f = MixAdvisor.bpmFit(120.0, 124.0)
++        assertEquals(3.2, f.errPct, 0.1)
++        assertTrue(f.label.contains("de ajuste"))
++        assertTrue(f.score > 0.0 && f.score < 1.0)
++    }
++
++    @Test fun andamentoDobroEMetade() {
++        val dobro = MixAdvisor.bpmFit(120.0, 60.0)
++        assertEquals(2.0, dobro.ratio, 0.0001)
++        assertEquals("mesmo andamento (dobro)", dobro.label)
++        val metade = MixAdvisor.bpmFit(60.0, 120.0)
++        assertEquals(0.5, metade.ratio, 0.0001)
++        assertEquals("mesmo andamento (metade)", metade.label)
++    }
++
++    @Test fun andamentoLongeEDesconhecido() {
++        val longe = MixAdvisor.bpmFit(120.0, 100.0)
++        assertTrue(longe.label.startsWith("20%"))
++        assertEquals(4.0, longe.score, 0.0001)
++        val sem = MixAdvisor.bpmFit(120.0, 0.0)
++        assertEquals(3.0, sem.score, 0.0001)
++        assertEquals("sem andamento", sem.label)
++    }
++
++    @Test fun sugestoesPoemAMelhorPrimeiraEIgnoramAPropria() {
++        val ref = SetTrack(1, 120.0, c8b, 0.5f)
++        val boa = SetTrack(2, 120.0, c8b, 0.58f)
++        val ruim = SetTrack(3, 140.0, fs2b, 0.5f)
++        val s = MixAdvisor.suggest(ref, listOf(ref, ruim, boa))
++        assertEquals(2, s.size)
++        assertEquals(2L, s[0].track.id)
++        assertEquals(3L, s[1].track.id)
++        assertTrue(s[0].score < s[1].score)
++        assertTrue(s[0].energyText.startsWith("energia"))
++    }
++
++    @Test fun sugestoesRespeitamOLimiteESemEnergia() {
++        val ref = SetTrack(1, 120.0, c8b, -1f)
++        val todas = (2L..20L).map { SetTrack(it, 120.0 + it, c8b, -1f) }
++        val s = MixAdvisor.suggest(ref, todas, limit = 5)
++        assertEquals(5, s.size)
++        assertEquals("", s[0].energyText)
++    }
++
++    // ---------- HARMONIZAR ----------
++
++    @Test fun custoDeTransicao() {
++        val a = SetTrack(1, 120.0, c8b, 0.5f)
++        assertEquals(0.0, Harmonizer.transitionCost(a, SetTrack(2, 120.0, c8b, 0.5f)), 0.0001)
++        assertEquals(2.0, Harmonizer.transitionCost(a, SetTrack(3, 120.0, g9b, 0.5f)), 0.0001)
++        assertEquals(2.5, Harmonizer.transitionCost(a, SetTrack(4, 120.0, null, 0.5f)), 0.0001)
++        val perto = Harmonizer.transitionCost(a, SetTrack(5, 124.0, c8b, 0.5f))
++        val longe = Harmonizer.transitionCost(a, SetTrack(6, 100.0, c8b, 0.5f))
++        assertTrue(perto < longe)
++        assertEquals(0.0, Harmonizer.transitionCost(a, SetTrack(7, 60.0, c8b, 0.5f)), 0.0001)   // metade do andamento serve
++    }
++
++    @Test fun curvaDeEnergia() {
++        assertEquals(0.25, Harmonizer.targetEnergy(0.0), 0.0001)
++        assertEquals(0.6, Harmonizer.targetEnergy(0.35), 0.0001)
++        assertEquals(0.95, Harmonizer.targetEnergy(0.7), 0.0001)
++        assertEquals(0.6, Harmonizer.targetEnergy(1.0), 0.0001)
++    }
++
++    @Test fun ordemDoSetUsaTodasAsFaixasUmaVez() {
++        val tracks = listOf(
++            SetTrack(1, 124.0, c8b, 0.9f), SetTrack(2, 122.0, g9b, 0.3f), SetTrack(3, 126.0, a8a, 0.6f),
++            SetTrack(4, 128.0, d10b, 0.1f), SetTrack(5, 125.0, f7b, 0.7f), SetTrack(6, 123.0, e9a, 0.5f))
++        val out = Harmonizer.order(tracks)
++        assertEquals(tracks.map { it.id }.sorted(), out.map { it.id }.sorted())
++        assertEquals(4L, out.first().id)      // começa pela mais calma
++    }
++
++    @Test fun ordemRespeitaAFaixaInicialEscolhida() {
++        val tracks = (1L..8L).map { SetTrack(it, 120.0 + it, c8b, it / 10f) }
++        assertEquals(5L, Harmonizer.order(tracks, startId = 5L).first().id)
++    }
++
++    @Test fun ordemComPoucasFaixas() {
++        assertTrue(Harmonizer.order(emptyList()).isEmpty())
++        val one = listOf(SetTrack(1, 120.0, c8b, 0.5f))
++        assertEquals(one, Harmonizer.order(one))
++    }
++
++    @Test fun ordemJuntaTonsCompativeisQuandoHaEscolha() {
++        // duas faixas no mesmo tom e andamento, e uma em choque de tom: a que choca não pode ficar no meio das duas
++        val a = SetTrack(1, 120.0, c8b, 0.2f)
++        val b = SetTrack(2, 120.0, c8b, 0.6f)
++        val choque = SetTrack(3, 120.0, fs2b, 0.9f)
++        val ids = Harmonizer.order(listOf(a, choque, b), startId = 1L).map { it.id }
++        assertEquals(listOf(1L, 2L, 3L), ids)
++        assertNotEquals(2L, ids.last())
++    }
++
++    // ---------- tempo ----------
++
++    @Test fun formatoDoTempo() {
++        assertEquals("3:07", formatTime(187000))
++        assertEquals("0:59", formatTime(59999))
++        assertEquals("0:00", formatTime(-5))
++        assertEquals("3:07.4", formatTimeTenths(187450))
++        assertEquals("0:00.0", formatTimeTenths(-1))
++        assertEquals(1000L, framesToMs(48000))
++        assertEquals(500L, framesToMs(24000))
++    }
++}
