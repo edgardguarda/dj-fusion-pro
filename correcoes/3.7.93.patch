@@ -1,0 +1,27 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -1069,6 +1069,15 @@
+             if (sameArtist) score *= 0.7
+             val rejected = "${dc.trackId}>${c.id}" in rejections
+             if (rejected) score *= 0.5
++            // volume: o auto-gain iguala quase tudo; só pesa o que ele não alcança (música muito baixa) ou, com ele desligado, a diferença bruta
++            var volNote = ""
++            if (c.loudness < -1f) {
++                if (vm.autoGain.value) {
++                    if (c.loudness < AppViewModel.TARGET_DB.toFloat() - 9f) { score *= 0.6; volNote = " · volume muito baixo" }
++                } else if (dc.loudness < -1f && abs(c.loudness - dc.loudness) > 4f) {
++                    score *= 0.8; volNote = String.format(java.util.Locale.ROOT, " · volume %+.0f dB", c.loudness - dc.loudness)
++                }
++            }
+             val compat = (score * 100).toInt().coerceIn(0, 100)
+             val why = buildString {
+                 append(if (k == null) "andamento longe" else String.format(java.util.Locale.ROOT, "BPM %+.1f%%", (dc.playedBpm / (c.bpm * k) - 1.0) * 100))
+@@ -1077,6 +1086,7 @@
+                 if (prof.wGenre > 0.0 && c.genre.isNotEmpty()) append(" · ").append(c.genre).append(if (genreFit >= 1.0) " (mesmo gênero)" else "")
+                 if (sameArtist) append(" · mesmo artista")
+                 if (rejected) append(" · você já trocou")
++                append(volNote)
+             }
+             out.add(Ranked(c, compat, why))
+         }
