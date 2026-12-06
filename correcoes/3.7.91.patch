@@ -1,0 +1,165 @@
+diff --git a/app/src/main/cpp/core/energy.h b/app/src/main/cpp/core/energy.h
+--- a/app/src/main/cpp/core/energy.h
++++ b/app/src/main/cpp/core/energy.h
+@@ -50,32 +50,57 @@
+   return static_cast<float>(0.55 * L + 0.25 * D + 0.20 * B);
+ }
+ 
+-// Volume médio da faixa em dBFS (RMS em blocos de 400 ms, ignorando silêncio e trechos bem mais baixos que a
+-// média, como no LUFS). Devolve 0 se não deu para medir (curta ou silenciosa).
++// Volume da faixa em LUFS (norma ITU-R BS.1770): filtro "K" (realça agudos e corta graves muito baixos, como o
++// ouvido), blocos de 400 ms, porta absoluta de -45 e relativa de -10 dB. Assim uma faixa cheia de grave não parece
++// mais baixa do que é, e todas ficam no mesmo volume de verdade. Devolve 0 se não deu para medir.
+ inline float analyzeLoudness(const Track& t) {
+   const int sr = t.sampleRate > 0 ? t.sampleRate : 48000;
+   const int64_t win = sr * 2 / 5;
+   if (t.frames < win * 4) return 0.f;
+-  const float k = 1.f / 32768.f;
++  const double pi = 3.14159265358979323846;
++  // estágio 1: prateleira de agudos (+4 dB em 1,7 kHz); estágio 2: passa-altas em 38 Hz
++  struct Bq { double b0, b1, b2, a1, a2, x1[2], x2[2], y1[2], y2[2]; };
++  Bq s1{}, s2{};
++  {
++    const double G = 3.999843853973347, Q = 0.7071752369554196, fc = 1681.9744509555319;
++    const double K = std::tan(pi * fc / sr), Vh = std::pow(10.0, G / 20.0), Vb = std::pow(Vh, 0.4996667741545416);
++    const double a0 = 1.0 + K / Q + K * K;
++    s1.b0 = (Vh + Vb * K / Q + K * K) / a0; s1.b1 = 2.0 * (K * K - Vh) / a0; s1.b2 = (Vh - Vb * K / Q + K * K) / a0;
++    s1.a1 = 2.0 * (K * K - 1.0) / a0; s1.a2 = (1.0 - K / Q + K * K) / a0;
++  }
++  {
++    const double Q = 0.5003270373253953, fc = 38.13547087613982;
++    const double K = std::tan(pi * fc / sr);
++    const double a0 = 1.0 + K / Q + K * K;
++    s2.b0 = 1.0; s2.b1 = -2.0; s2.b2 = 1.0;
++    s2.a1 = 2.0 * (K * K - 1.0) / a0; s2.a2 = (1.0 - K / Q + K * K) / a0;
++  }
++  auto run = [](Bq& f, int c, double x) {
++    const double y = f.b0 * x + f.b1 * f.x1[c] + f.b2 * f.x2[c] - f.a1 * f.y1[c] - f.a2 * f.y2[c];
++    f.x2[c] = f.x1[c]; f.x1[c] = x; f.y2[c] = f.y1[c]; f.y1[c] = y;
++    return y;
++  };
++  const double k = 1.0 / 32768.0;
+   std::vector<double> blocks;
+   blocks.reserve(static_cast<size_t>(t.frames / win));
+   for (int64_t s = 0; s + win <= t.frames; s += win) {
+     double e = 0;
+     for (int64_t i = s; i < s + win; ++i) {
+-      const float l = t.pcm[static_cast<size_t>(2 * i)] * k, r = t.pcm[static_cast<size_t>(2 * i + 1)] * k;
+-      e += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
++      const double l = run(s2, 0, run(s1, 0, t.pcm[static_cast<size_t>(2 * i)] * k));
++      const double r = run(s2, 1, run(s1, 1, t.pcm[static_cast<size_t>(2 * i + 1)] * k));
++      e += l * l + r * r;                               // BS.1770 soma os canais
+     }
+     e /= static_cast<double>(win);
+-    if (e > 3.2e-5) blocks.push_back(e);               // > -45 dBFS
++    if (e > 1e-4) blocks.push_back(e);                  // > -40 LUFS
+   }
+   if (blocks.empty()) return 0.f;
+   double m = 0;
+   for (double e : blocks) m += e;
+   m /= static_cast<double>(blocks.size());
+   double g = 0; int n = 0;
+-  for (double e : blocks) if (e > m * 0.1) { g += e; ++n; }   // portão relativo de -10 dB
++  for (double e : blocks) if (e > m * 0.1) { g += e; ++n; }   // porta relativa de -10 dB
+   if (n == 0) return 0.f;
+-  return static_cast<float>(10.0 * std::log10(g / n));
++  return static_cast<float>(-0.691 + 10.0 * std::log10(g / n));
+ }
+ 
+ }  // namespace djf
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -271,6 +271,12 @@
+   std::atomic<float> micPeak_{0.f};
+   int xCurve_ = 0;  // 0 suave (potência constante), 1 mixagem (cheio no meio), 2 corte (scratch)
+   float masterTarget_ = 0.9f, masterSm_ = 0.9f;
++  // limitador do master com antecipação de ~1,3 ms: baixa o ganho ANTES do pico em vez de deformar a onda
++  static constexpr int kLimLook = 64;
++  float limBufL_[kLimLook] = {}, limBufR_[kLimLook] = {};
++  int limPos_ = 0;
++  float limGain_ = 1.f;
++  float limAtk_ = 0.1f, limRel_ = 0.0001f;
+   float masterPeakLocal_ = 0.f;
+   float hpTarget_ = 0.7f, hpSm_ = 0.7f, hpMixTarget_ = 0.f, hpMixSm_ = 0.f;
+   float scratchCoef_ = 0.f;
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -22,6 +22,8 @@
+   kickA1_ = 1.0f - std::exp(-6.28318530717958648f * 150.0f / static_cast<float>(sr_));
+   kickA2_ = 1.0f - std::exp(-1.0f / (0.003f * static_cast<float>(sr_)));
+   kickStep_ = std::max(1, sr_ / 1000);
++  limAtk_ = 1.0f - std::exp(-1.0f / (0.0004f * static_cast<float>(sr_)));
++  limRel_ = 1.0f - std::exp(-1.0f / (0.15f * static_cast<float>(sr_)));
+   rampStep_ = 1.0f / (0.004f * static_cast<float>(sr_));
+   smoothCoef_ = 1.0f - std::exp(-1.0f / (0.010f * static_cast<float>(sr_)));
+   peakDecayPerFrame_ = 1.0f / (0.8f * static_cast<float>(sr_));
+@@ -992,8 +994,20 @@
+     const float micDuck = 1.f - talkAmt_ * std::min(1.f, micEnv_ * 12.f);
+     mic *= micGainSm_;
+     micBlockPeak = std::max(micBlockPeak, std::fabs(mic));
+-    mixL = softLimit((mixL * duck * micDuck + sL + mic) * masterSm_);
+-    mixR = softLimit((mixR * duck * micDuck + sR + mic) * masterSm_);
++    {
++      // limitador: teto de -2 dBFS; ataque dentro da janela de antecipação, soltura de ~150 ms
++      const float inL = (mixL * duck * micDuck + sL + mic) * masterSm_;
++      const float inR = (mixR * duck * micDuck + sR + mic) * masterSm_;
++      const float pk = std::max(std::fabs(inL), std::fabs(inR));
++      const float want = pk > 0.79f ? 0.79f / pk : 1.f;
++      if (want < limGain_) limGain_ += (want - limGain_) * limAtk_;
++      else limGain_ += (want - limGain_) * limRel_;
++      const float dL = limBufL_[limPos_], dR = limBufR_[limPos_];
++      limBufL_[limPos_] = inL; limBufR_[limPos_] = inR;
++      if (++limPos_ >= kLimLook) limPos_ = 0;
++      mixL = softLimit(dL * limGain_);
++      mixR = softLimit(dR * limGain_);
++    }
+     // teste de saída: tom separado para a principal ou para o fone (não vaza para o outro lado)
+     float toneM = 0.f, toneH = 0.f;
+     const int tb = testBus_.load(std::memory_order_relaxed);
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2201,7 +2201,7 @@
+ 
+     private fun applyTrim(deck: Int) {
+         val d = _decks.value[deck]
+-        val t = if (_autoGain.value && d.loudness < -1f) Math.pow(10.0, (TARGET_DB - d.loudness) / 20.0).toFloat().coerceIn(0.25f, 2.5f) else 1f
++        val t = if (_autoGain.value && d.loudness < -1f) Math.pow(10.0, (TARGET_DB - d.loudness) / 20.0).toFloat().coerceIn(0.125f, 2.8f) else 1f
+         NativeEngine.nativeSetTrim(deck, t)
+         setDeck(deck) { it.copy(trim = t) }
+     }
+@@ -2307,7 +2307,7 @@
+                     lives.add(DeckLive(buf[1], buf[2], NativeEngine.nativeDeckPeak(d)))
+                 }
+                 val mp = NativeEngine.nativeMasterPeak()
+-                if (mp >= 0.99f) { clipHits++; lastClipAt = android.os.SystemClock.elapsedRealtime() }
++                if (mp >= 0.78f) { clipHits++; lastClipAt = android.os.SystemClock.elapsedRealtime() }
+                 _live.value = LiveUi(lives, mp, if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f)
+                 _decks.update { list ->
+                     list.mapIndexed { i, d ->
+@@ -4534,7 +4534,7 @@
+         /** Stems só para músicas até este tamanho (memória). */
+         const val STEM_MAX_MINUTES = 30
+         /** Volume alvo do auto-gain (dBFS RMS). */
+-        const val TARGET_DB = -12.0
++        const val TARGET_DB = -14.0   // LUFS por deck; o limitador do master segura os picos da soma dos dois
+         /** Faixas do fader de pitch (em %). */
+         val PITCH_RANGES = listOf(8, 10, 12, 16, 25, 50, 100)
+         val WAVE_ZOOMS = listOf(3f, 5f, 8f, 12f, 20f)
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1015,9 +1015,9 @@
+         }
+         step("AUTO-GAIN iguala o volume") {
+             val d = vm.decks.value[0]
+-            log("info  volume medido ${d.loudness} dBFS, ganho ${d.trim}")
++            log("info  volume medido ${d.loudness} LUFS, ganho ${d.trim}")
+             check(d.loudness < -1f, "volume não medido")
+-            val exp = Math.pow(10.0, (AppViewModel.TARGET_DB - d.loudness) / 20.0).toFloat().coerceIn(0.25f, 2.5f)
++            val exp = Math.pow(10.0, (AppViewModel.TARGET_DB - d.loudness) / 20.0).toFloat().coerceIn(0.125f, 2.8f)
+             check(vm.autoGain.value && abs(d.trim - exp) < 0.01f, "ganho ${d.trim}, esperado $exp")
+             tap("Auto-gain", substring = true)
+             check(!vm.autoGain.value && vm.decks.value[0].trim == 1f, "auto-gain não desligou")
