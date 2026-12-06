@@ -1,0 +1,86 @@
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -296,6 +296,7 @@
+   float sampVol_ = 0.8f, sampVolSm_ = 0.8f;
+   // TESTE DE SAÍDA: tom de 440 Hz só na saída principal (1) ou só no fone (2); 0 = desligado
+   std::atomic<int> testBus_{0};
++  int64_t testSweepPos_ = 0;   // teste de qualidade (bus 3): posição em quadros
+   float testPhase_ = 0.f;
+   std::atomic<float> masterPeak_{0.f};
+ 
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -1009,16 +1009,34 @@
+       mixR = softLimit(dR * limGain_);
+     }
+     // teste de saída: tom separado para a principal ou para o fone (não vaza para o outro lado)
+-    float toneM = 0.f, toneH = 0.f;
++    float toneM = 0.f, toneH = 0.f, toneSL = 0.f, toneSR = 0.f;
+     const int tb = testBus_.load(std::memory_order_relaxed);
+-    if (tb != 0) {
++    if (tb == 3) {
++      // teste de qualidade: 100 Hz, 1 kHz, 10 kHz nos dois lados, depois 1 kHz só no esquerdo e só no direito (1,2 s cada, -12 dBFS)
++      const int64_t len = static_cast<int64_t>(sr_) * 6 / 5;
++      const int64_t p = testSweepPos_ % (len * 5);
++      const int step = static_cast<int>(p / len);
++      const int64_t q = p % len;
++      static const float kFreq[5] = {100.f, 1000.f, 10000.f, 1000.f, 1000.f};
++      testPhase_ += kFreq[step] / static_cast<float>(sr_);
++      if (testPhase_ >= 1.f) testPhase_ -= 1.f;
++      const float edge = 0.005f * static_cast<float>(sr_);
++      const float fade = std::min(1.f, std::min(static_cast<float>(q), static_cast<float>(len - q)) / edge);
++      const float t = 0.25f * fade * std::sin(6.2831853f * testPhase_);
++      toneSL = (step != 4) ? t : 0.f;
++      toneSR = (step != 3) ? t : 0.f;
++      ++testSweepPos_;
++    } else {
++      testSweepPos_ = 0;
++    }
++    if (tb == 1 || tb == 2) {
+       testPhase_ += 440.f / static_cast<float>(sr_);
+       if (testPhase_ >= 1.f) testPhase_ -= 1.f;
+       const float t = 0.25f * std::sin(6.2831853f * testPhase_);
+       if (tb == 1) toneM = t; else toneH = t;
+     }
+-    out[2 * i] = mixL + toneM;
+-    out[2 * i + 1] = mixR + toneM;
++    out[2 * i] = mixL + toneM + toneSL;
++    out[2 * i + 1] = mixR + toneM + toneSR;
+     if (hp) {
+       hp[2 * i] = softLimit((cueL * (1.f - hpMixSm_) + mixL * hpMixSm_) * hpSm_) + toneH;
+       hp[2 * i + 1] = softLimit((cueR * (1.f - hpMixSm_) + mixR * hpMixSm_) * hpSm_) + toneH;
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -1732,6 +1732,13 @@
+         viewModelScope.launch { kotlinx.coroutines.delay(2000); NativeEngine.nativeSetTestBus(0) }
+     }
+ 
++    /** Teste de qualidade da saída (6 s): 100 Hz, 1 kHz e 10 kHz, depois esquerdo e direito. Sai depois do master, então os botões do app não mudam o volume. */
++    fun testOutputQuality() {
++        NativeEngine.nativeSetTestBus(3)
++        say("Teste de qualidade (6 s): graves, médios, agudos, depois só esquerdo e só direito.")
++        viewModelScope.launch { kotlinx.coroutines.delay(6100); NativeEngine.nativeSetTestBus(0) }
++    }
++
+     private fun refreshAudioStatus() {
+         val info = IntArray(8)
+         NativeEngine.nativeStreamInfo(info)
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -137,6 +137,12 @@
+                 modifier = Modifier.weight(1f).fillMaxHeight(),
+             ) { Text("TOM SÓ NO FONE", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center)) }
+         }
++        MetalButton(
++            description = "Teste de qualidade da saída: 100 hertz, 1 quilo-hertz, 10 quilo-hertz, depois esquerdo e direito, por 6 segundos",
++            onPress = { vm.testOutputQuality() },
++            modifier = Modifier.fillMaxWidth().height(44.dp),
++        ) { Text("TESTE DE QUALIDADE (GRAVE · MÉDIO · AGUDO · E · D)", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center)) }
++        Text("O teste de qualidade toca 6 s: 100 Hz (grave), 1 kHz (médio), 10 kHz (agudo, um apito fino), depois 1 kHz só no lado esquerdo e só no direito. Tudo com o mesmo volume. Se o agudo sair bem mais fraco que o médio, o abafado vem do aparelho, do cabo ou do volume do celular, e não do app. Se o grave ou o agudo sumir, a saída está cortando. Se um lado faltar, o cabo ou a saída está invertido ou com defeito.", color = Metal.TextMuted, fontSize = 11.sp)
+         Text("Os tons de teste provam que cada saída vai para o lugar certo: o da principal não deve sair no fone, e o do fone não deve sair nas caixas. Precisa de fone de pré-escuta separado (modo dividido ou 4 canais).", color = Metal.TextMuted, fontSize = 11.sp)
+         Text("O som sai pela saída principal escolhida acima. Se não ouvir, confira o volume do celular, o cabo ou o Bluetooth e o MODO DE SAÍDA.", color = Metal.TextMuted, fontSize = 11.sp)
+     }
