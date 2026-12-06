@@ -1,0 +1,165 @@
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -155,6 +155,11 @@
+                         prefs.edit().putBoolean("pml_fix2_$devKey", true).apply()
+                         redoPml = true
+                     }
++                    // 3.7.96: o volume do fone da Party Mix Live é o Controle 10 do canal 16; mapas guardados antes não tinham: acrescenta, se estiver livre
++                    if (pn.contains("Party Mix Live") && !prefs.getBoolean("pml_hp_v1_$devKey", false)) {
++                        if (map.keyOf("hpvol") == null && map.targetOf(PML_HPVOL_KEY) == null) map.assign("hpvol", PML_HPVOL_KEY)
++                        prefs.edit().putBoolean("pml_hp_v1_$devKey", true).apply()
++                    }
+                     _preset.value = pn
+                     prefs.edit().putString("preset", pn).apply()
+                     save(); cancelLearn()
+@@ -722,7 +727,9 @@
+     /** Aplica um mapa pronto (troca o mapa inteiro pelo da controladora escolhida). */
+     private companion object {
+         /** Party Mix Live: controles do mapa antigo sem número conferido na controladora real (fone, geral, volume do fone). O app reaprende. */
+-        val PML_UNCONFIRMED = listOf("d0.pfl", "d1.pfl", "master", "hpvol", "hpmix")
++        val PML_UNCONFIRMED = listOf("d0.pfl", "d1.pfl", "master", "hpmix")
++        /** Party Mix Live: o botão HEADPHONE (volume do fone) manda Controle 10, canal 16 (conferido na controladora real, 3.7.96). */
++        const val PML_HPVOL_KEY = (0xB0 shl 16) or (15 shl 8) or 10
+         /** Controles que a Party Mix Live não tem. */
+         val PML_NO_SUCH_KNOB = listOf("d0.eqmid", "d1.eqmid", "hpmix")
+     }
+diff --git a/app/src/main/java/app/djfusion/midi/MidiPresets.kt b/app/src/main/java/app/djfusion/midi/MidiPresets.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiPresets.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiPresets.kt
+@@ -47,6 +47,7 @@
+     fun fix(presetName: String, map: MidiMap) {
+         if (presetName.contains("Party Mix Live")) {
+             for (d in 0..1) map.setRel("d$d.tempo", 2)   // o fader de pitch da Party Mix Live chegava ao contrário (3.7.53)
++            map.assign("hpvol", (0xB0 shl 16) or (15 shl 8) or 10)   // botão HEADPHONE: Controle 10, canal 16 (conferido no aparelho real)
+         }
+         if (presetName == "Numark DJ2Go") {
+             fun cc(n: Int) = (0xB0 shl 16) or n
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -9,11 +9,11 @@
+ constexpr float kHalfPi = 1.57079632679489662f;
+ // NaN vira 0: um NaN que chegasse ao áudio contaminaria o filtro e o eco para sempre.
+ inline float clamp01(float v) { return !(v >= 0.f) ? 0.f : (v > 1.f ? 1.f : v); }
+-// Limitador suave: abaixo de 0,8 não mexe no som; acima, curva suave que nunca passa de 1 (sem estalo de corte seco).
++// Rede de segurança do limitador: abaixo de 0,9 não mexe no som; acima, curva suave que nunca passa de 1 (sem estalo de corte seco).
+ inline float softLimit(float x) {
+   const float a = std::fabs(x);
+-  if (a <= 0.8f) return x;
+-  const float y = 0.8f + 0.2f * std::tanh((a - 0.8f) * 5.f);
++  if (a <= 0.9f) return x;
++  const float y = 0.9f + 0.1f * std::tanh((a - 0.9f) * 10.f);
+   return x < 0.f ? -y : y;
+ }
+ }  // namespace
+@@ -995,11 +995,11 @@
+     mic *= micGainSm_;
+     micBlockPeak = std::max(micBlockPeak, std::fabs(mic));
+     {
+-      // limitador: teto de -2 dBFS; ataque dentro da janela de antecipação, soltura de ~150 ms
++      // limitador: teto de -1 dBFS; ataque dentro da janela de antecipação, soltura de ~150 ms
+       const float inL = (mixL * duck * micDuck + sL + mic) * masterSm_;
+       const float inR = (mixR * duck * micDuck + sR + mic) * masterSm_;
+       const float pk = std::max(std::fabs(inL), std::fabs(inR));
+-      const float want = pk > 0.79f ? 0.79f / pk : 1.f;
++      const float want = pk > 0.89f ? 0.89f / pk : 1.f;
+       if (want < limGain_) limGain_ += (want - limGain_) * limAtk_;
+       else limGain_ += (want - limGain_) * limRel_;
+       const float dL = limBufL_[limPos_], dR = limBufR_[limPos_];
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -556,6 +556,7 @@
+     private var clipWarned = false
+     private var clipWarns = 0
+     private var tempoClashSince = 0L
++    private val muffledSince = LongArray(2)
+     private var tempoWarned = false
+     private var tempoWarns = 0
+     private var voiceWarns = 0
+@@ -661,6 +662,25 @@
+                 }
+             }
+         }
++        // som abafado: filtro para o lado LOW ou agudos quase fechados num deck audível, por 8 s (fora do AUTO DJ, que varre o filtro de propósito)
++        run {
++            val now = android.os.SystemClock.elapsedRealtime()
++            for (i in 0..1) {
++                val d = decks[i]
++                val g = _volumes.value[i] * kotlin.math.min(1f, 2f * (if (i == 0) 1f - xf else xf))
++                val lowFilter = d.filter < 0.3f
++                val noTreble = d.eq[2] < 0.25f
++                if (!(d.playing && g > 0.3f && (lowFilter || noTreble) && !autoDj.state.value.active)) { muffledSince[i] = 0L; continue }
++                if (muffledSince[i] == 0L) muffledSince[i] = now
++                if (now - muffledSince[i] > 8000L) {
++                    val why = if (lowFilter) "O FILTRO está no lado LOW e corta os agudos" else "O equalizador de AGUDOS está quase fechado"
++                    out.add(Problem("Som abafado no deck ${deckName(i)}", "$why. Deixe o botão no meio (ponteiro para cima) na controladora, ou toque em CENTRALIZAR.", "CENTRALIZAR") {
++                        if (lowFilter) setFilter(i, 0.5f)
++                        if (noTreble) setEq(i, 2, 0.5f)
++                    })
++                }
++            }
++        }
+         if (anyPlaying && _master.value < 0.05f) out.add(Problem("Volume geral no zero", "O MASTER está em ${Math.round(_master.value * 100)}%.", "SUBIR O MASTER") { setMaster(0.8f); hwOwned.remove("master") })
+         if (splitOnSpeaker) out.add(Problem("Pré-escuta sem fone", "Você escolheu pré-escuta separada, mas só há o alto-falante do celular: o app toca normal até você ligar fone, caixa ou controladora."))
+         midi.suggestPreset.value?.let { (name, why) ->
+@@ -2307,7 +2327,7 @@
+                     lives.add(DeckLive(buf[1], buf[2], NativeEngine.nativeDeckPeak(d)))
+                 }
+                 val mp = NativeEngine.nativeMasterPeak()
+-                if (mp >= 0.78f) { clipHits++; lastClipAt = android.os.SystemClock.elapsedRealtime() }
++                if (mp >= 0.88f) { clipHits++; lastClipAt = android.os.SystemClock.elapsedRealtime() }
+                 _live.value = LiveUi(lives, mp, if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f)
+                 _decks.update { list ->
+                     list.mapIndexed { i, d ->
+@@ -4541,7 +4561,7 @@
+         /** Stems só para músicas até este tamanho (memória). */
+         const val STEM_MAX_MINUTES = 30
+         /** Volume alvo do auto-gain (dBFS RMS). */
+-        const val TARGET_DB = -14.0   // LUFS por deck; o limitador do master segura os picos da soma dos dois
++        const val TARGET_DB = -12.0   // LUFS por deck; o limitador do master segura os picos da soma dos dois
+         /** Faixas do fader de pitch (em %). */
+         val PITCH_RANGES = listOf(8, 10, 12, 16, 25, 50, 100)
+         val WAVE_ZOOMS = listOf(3f, 5f, 8f, 12f, 20f)
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -241,7 +241,7 @@
+         androidx.compose.runtime.LaunchedEffect(action) { if (action.isNotEmpty() && action !in heard) heard.add(action) }
+         Text(
+             if (heard.isEmpty()) "TESTE RÁPIDO: mexa em cada botão, pad, fader e prato da controladora; aqui aparece a lista dos que o app reconheceu."
+-            else "TESTE RÁPIDO: ${heard.size} controles reconhecidos: " + heard.takeLast(24).joinToString(" · "),
++            else "TESTE RÁPIDO: ${heard.size} ${if (heard.size == 1) "controle reconhecido" else "controles reconhecidos"}: " + heard.takeLast(24).joinToString(" · "),
+             color = Metal.TextMuted, fontSize = 12.sp,
+         )
+         if (heard.isNotEmpty()) MetalButton(
+@@ -318,7 +318,7 @@
+ }
+ 
+ /** Grupos da lista de mapeamento. */
+-private val MAP_GROUPS = listOf("ESSENCIAIS", "DECK A", "DECK B", "MIXER E GERAL", "TODOS")
++private val MAP_GROUPS = listOf("ESSENCIAIS", "DECK A", "DECK B", "MIXER", "TODOS")
+ 
+ @Composable
+ private fun MapSection(vm: AppViewModel, modifier: Modifier) {
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -112,6 +112,7 @@
+                 verticalAlignment = Alignment.CenterVertically,
+             ) {
+                 BrandTitle()
++                Row(Modifier.weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                 Tab("DJ LIVE", selected = screen == Screen.LIVE, enabled = true) { screen = Screen.LIVE }
+                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
+@@ -119,7 +120,7 @@
+                 Tab("SAMPLERS", selected = screen == Screen.SAMPLER, enabled = true) { screen = Screen.SAMPLER }
+                 Tab("CONTROLADORA", selected = screen == Screen.MIDI, enabled = true) { screen = Screen.MIDI }
+                 Tab("AJUSTES", selected = screen == Screen.SETTINGS, enabled = true) { screen = Screen.SETTINGS }
+-                Box(Modifier.weight(1f))
++                }
+                 StatusChip(vm) { showProblems = true }
+                 Spacer(Modifier.width(6.dp))
+                 MetalButton(
