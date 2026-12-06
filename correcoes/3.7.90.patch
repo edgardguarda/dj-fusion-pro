@@ -1,0 +1,14 @@
+diff --git a/ci/e2e.sh b/ci/e2e.sh
+--- a/ci/e2e.sh
++++ b/ci/e2e.sh
+@@ -46,7 +46,9 @@
+     adb exec-out screencap -p > e2e/release-monkey.png || true
+     PID=$(adb shell pidof br.com.edgardguarda.djstudio | tr -d '\r')
+     adb logcat -d > e2e/release-logcat.txt
+-    R8ERR=$(grep -E "NoSuchMethodError|NoSuchFieldError|UnsatisfiedLinkError|AbstractMethodError|JNI DETECTED|ANR in" e2e/release-logcat.txt | head -3 | tr '\n' ' ' | cut -c1-400)
++    # só as linhas do processo do nosso app (apps do sistema do emulador, como o Google Docs, também escrevem erros no registro)
++    R8ERR=""
++    if [ -n "$PID" ]; then R8ERR=$(grep -E " +$PID +[0-9]+ " e2e/release-logcat.txt | grep -E "NoSuchMethodError|NoSuchFieldError|UnsatisfiedLinkError|AbstractMethodError|JNI DETECTED|ANR in" | head -3 | tr '\n' ' ' | cut -c1-400); fi
+     if [ -n "$R8ERR" ]; then echo "FALHA APK FINAL (R8): erro de método/JNI/travamento no uso :: $R8ERR" >> e2e/relatorio.txt; fi
+     if [ -n "$PID" ] && ! grep -q "FATAL EXCEPTION" e2e/release-logcat.txt; then
+       echo "OK    APK FINAL (R8): instala, abre, aguenta 400 toques aleatórios e não fecha" >> e2e/relatorio.txt
