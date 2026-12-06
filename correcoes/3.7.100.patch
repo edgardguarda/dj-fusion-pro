@@ -1,0 +1,66 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -25,6 +25,7 @@
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.State
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
+@@ -975,6 +976,29 @@
+ 
+ // ------------------------------------------------------------------------------------- mesa
+ 
++/**
++ * Volume do master (LUFS) e redução do limitador. Fica num composable à parte e só relê valores ARREDONDADOS:
++ * assim o painel do mixer inteiro não recompõe a cada leitura do medidor (30 vezes por segundo).
++ */
++@Composable
++private fun LoudnessLine(live: State<LiveUi>) {
++    val loud by remember(live) { derivedStateOf { val v = live.value.lufs; if (v > -60f) Math.round(v) else -99 } }
++    val lim by remember(live) { derivedStateOf { Math.round(live.value.limDb) } }
++    val shown = loud > -99
++    Row(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.SpaceBetween) {
++        Text(
++            if (shown) "$loud LUFS" else "— LUFS",
++            color = if (shown && loud > -9) Metal.DeckA else Metal.TextMuted, fontSize = 9.sp, maxLines = 1,
++            modifier = Modifier.semantics { contentDescription = "Volume do som geral: ${if (shown) "$loud" else "silêncio"} LUFS" },
++        )
++        Text(
++            if (lim >= 1) "LIMITADOR -$lim dB" else "LIMITADOR livre",
++            color = if (lim > 3) Metal.DeckA else if (lim >= 1) Metal.Warning else Metal.TextMuted, fontSize = 9.sp, maxLines = 1,
++            modifier = Modifier.semantics { contentDescription = "Limitador do som geral: ${if (lim >= 1) "baixando $lim dB" else "sem ação"}" },
++        )
++    }
++}
++
+ /** Texto colorido dentro de um AnnotatedString. */
+ private fun androidx.compose.ui.text.AnnotatedString.Builder.span(color: Color, text: String, bold: Boolean = false) {
+     pushStyle(androidx.compose.ui.text.SpanStyle(color = color, fontWeight = if (bold) FontWeight.ExtraBold else null))
+@@ -1039,23 +1063,7 @@
+             }
+         }
+         LevelMeter({ live.value.masterPeak }, Modifier.fillMaxWidth().height(5.dp).padding(top = 1.dp), vertical = false, segments = 24)
+-        run {
+-            val l = live.value
+-            val loud = l.lufs
+-            val shown = loud > -60f
+-            Row(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+-                Text(
+-                    if (shown) String.format(java.util.Locale.ROOT, "%.0f LUFS", loud) else "— LUFS",
+-                    color = if (shown && loud > -9f) Metal.DeckA else Metal.TextMuted, fontSize = 9.sp, maxLines = 1,
+-                    modifier = Modifier.semantics { contentDescription = "Volume do som geral: ${if (shown) String.format(java.util.Locale.ROOT, "%.0f", loud) else "silêncio"} LUFS" },
+-                )
+-                Text(
+-                    if (l.limDb > 0.5f) String.format(java.util.Locale.ROOT, "LIMITADOR -%.0f dB", l.limDb) else "LIMITADOR livre",
+-                    color = if (l.limDb > 3f) Metal.DeckA else if (l.limDb > 0.5f) Metal.Warning else Metal.TextMuted, fontSize = 9.sp, maxLines = 1,
+-                    modifier = Modifier.semantics { contentDescription = "Limitador do som geral: ${if (l.limDb > 0.5f) "baixando ${String.format(java.util.Locale.ROOT, "%.0f", l.limDb)} dB" else "sem ação"}" },
+-                )
+-            }
+-        }
++        LoudnessLine(live)
+         ReadyLine(vm)
+         PhaseMeter(decks, ly, live, Modifier.fillMaxWidth().height(13.dp).padding(top = 3.dp))
+         Row(
