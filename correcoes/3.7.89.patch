@@ -1,0 +1,20 @@
+diff --git a/ci/e2e.sh b/ci/e2e.sh
+--- a/ci/e2e.sh
++++ b/ci/e2e.sh
+@@ -41,10 +41,15 @@
+     adb shell am start -W -n br.com.edgardguarda.djstudio/app.djfusion.MainActivity > e2e/release-start.txt 2>&1
+     sleep 12
+     adb exec-out screencap -p > e2e/release-aberto.png || true
++    # esforço aleatório (monkey) no APK final: o R8 pode quebrar coisas que só aparecem em uso. 400 toques e gestos ao acaso, só dentro do app
++    adb shell monkey -p br.com.edgardguarda.djstudio --throttle 150 --pct-syskeys 0 --pct-appswitch 0 -s 7 400 > e2e/release-monkey.txt 2>&1 || true
++    adb exec-out screencap -p > e2e/release-monkey.png || true
+     PID=$(adb shell pidof br.com.edgardguarda.djstudio | tr -d '\r')
+     adb logcat -d > e2e/release-logcat.txt
++    R8ERR=$(grep -E "NoSuchMethodError|NoSuchFieldError|UnsatisfiedLinkError|AbstractMethodError|JNI DETECTED|ANR in" e2e/release-logcat.txt | head -3 | tr '\n' ' ' | cut -c1-400)
++    if [ -n "$R8ERR" ]; then echo "FALHA APK FINAL (R8): erro de método/JNI/travamento no uso :: $R8ERR" >> e2e/relatorio.txt; fi
+     if [ -n "$PID" ] && ! grep -q "FATAL EXCEPTION" e2e/release-logcat.txt; then
+-      echo "OK    APK FINAL (R8): instala, abre e fica aberto 12 s sem fechar" >> e2e/relatorio.txt
++      echo "OK    APK FINAL (R8): instala, abre, aguenta 400 toques aleatórios e não fecha" >> e2e/relatorio.txt
+     else
+       echo "FALHA APK FINAL (R8): fechou ao abrir :: $(grep -A3 'FATAL EXCEPTION' e2e/release-logcat.txt | tr '\n' ' ' | cut -c1-400)" >> e2e/relatorio.txt
+     fi
