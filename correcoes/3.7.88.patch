@@ -1,0 +1,73 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -551,6 +551,13 @@
+     private var bassWarned = false
+     private var voiceWarned = false
+     private var bassWarns = 0
++    private var clipHits = 0
++    private var lastClipAt = 0L
++    private var clipWarned = false
++    private var clipWarns = 0
++    private var tempoClashSince = 0L
++    private var tempoWarned = false
++    private var tempoWarns = 0
+     private var voiceWarns = 0
+ 
+     /** Confere o que pode estar errado agora (som, controladora, músicas, aparelho). */
+@@ -625,6 +632,35 @@
+                 }
+             }
+         }
++        // som estourando: o medidor do MASTER ficou no teto por um bom tempo (distorção digital). Zera a contagem depois de 4 s sem estourar.
++        run {
++            val now = android.os.SystemClock.elapsedRealtime()
++            if (now - lastClipAt > 4000L) { clipHits = 0; clipWarned = false }
++            if (anyPlaying && clipHits >= 40 && now - lastClipAt <= 4000L) {
++                if (!clipWarned) { clipWarned = true; clipWarns++ }
++                out.add(Problem("Som estourando no MASTER", "O volume geral bateu no teto várias vezes: o som distorce e pode machucar o ouvido e as caixas. Abaixe o MASTER ou os volumes dos decks.", "ABAIXAR O MASTER") { setMaster((_master.value * 0.8f).coerceAtLeast(0.1f)); hwOwned.remove("master"); clipHits = 0 })
++            }
++        }
++        // andamentos que não casam: os dois decks audíveis, sem relação de dobro/metade, por 10 s (fora do AUTO DJ)
++        run {
++            val da = decks[0]; val db2 = decks[1]
++            val ga = _volumes.value[0] * kotlin.math.min(1f, 2f * (1f - xf))
++            val gb = _volumes.value[1] * kotlin.math.min(1f, 2f * xf)
++            val ba = da.bpm * da.rate; val bb = db2.bpm * db2.rate
++            val ready = da.playing && db2.playing && da.hasBpm && db2.hasBpm && ba > 0 && bb > 0 && ga > 0.3f && gb > 0.3f && !autoDj.state.value.active
++            var err = Double.MAX_VALUE
++            if (ready) for (k in doubleArrayOf(1.0, 2.0, 0.5)) err = minOf(err, kotlin.math.abs(ba / (bb * k) - 1.0))
++            val clash = ready && err > 0.06
++            val now = android.os.SystemClock.elapsedRealtime()
++            if (!clash) { tempoClashSince = 0L; tempoWarned = false } else {
++                if (tempoClashSince == 0L) tempoClashSince = now
++                if (now - tempoClashSince > 10000L) {
++                    if (!tempoWarned) { tempoWarned = true; tempoWarns++ }
++                    val follow = if (ga <= gb) 0 else 1
++                    out.add(Problem("Andamentos diferentes nos dois decks", "O deck A toca a ${Math.round(ba)} BPM e o deck B a ${Math.round(bb)} BPM: as batidas vão se desencontrar. Use SYNC no deck que está entrando, ou mixe com corte/eco.", "SYNC DO ${deckName(follow)}") { sync(follow) })
++                }
++            }
++        }
+         if (anyPlaying && _master.value < 0.05f) out.add(Problem("Volume geral no zero", "O MASTER está em ${Math.round(_master.value * 100)}%.", "SUBIR O MASTER") { setMaster(0.8f); hwOwned.remove("master") })
+         if (splitOnSpeaker) out.add(Problem("Pré-escuta sem fone", "Você escolheu pré-escuta separada, mas só há o alto-falante do celular: o app toca normal até você ligar fone, caixa ou controladora."))
+         midi.suggestPreset.value?.let { (name, why) ->
+@@ -908,7 +944,7 @@
+             val probs = checkProblems()
+             if (probs.isEmpty()) appendLine("  nenhum")
+             for (p in probs) appendLine("  • ${p.title}: ${p.detail}" + (p.fixLabel?.let { " [correção: $it]" } ?: ""))
+-            appendLine("AVISOS DE MIXAGEM nesta sessão: graves duplos $bassWarns · vozes duplas $voiceWarns")
++            appendLine("AVISOS DE MIXAGEM nesta sessão: graves duplos $bassWarns · vozes duplas $voiceWarns · som estourando $clipWarns · andamentos diferentes $tempoWarns")
+             appendLine("CONTROLES DA CONTROLADORA SEM FUNÇÃO (vezes usados):")
+             val unk = midi.unknownStats()
+             if (unk.isEmpty()) appendLine("  nenhum")
+@@ -2270,7 +2306,9 @@
+                     states.add(buf.copyOf())
+                     lives.add(DeckLive(buf[1], buf[2], NativeEngine.nativeDeckPeak(d)))
+                 }
+-                _live.value = LiveUi(lives, NativeEngine.nativeMasterPeak(), if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f)
++                val mp = NativeEngine.nativeMasterPeak()
++                if (mp >= 0.99f) { clipHits++; lastClipAt = android.os.SystemClock.elapsedRealtime() }
++                _live.value = LiveUi(lives, mp, if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f)
+                 _decks.update { list ->
+                     list.mapIndexed { i, d ->
+                         val flags = states[i][0]
