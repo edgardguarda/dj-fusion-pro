@@ -1,0 +1,44 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -975,25 +975,30 @@
+ 
+ // ------------------------------------------------------------------------------------- mesa
+ 
++/** Texto colorido dentro de um AnnotatedString. */
++private fun androidx.compose.ui.text.AnnotatedString.Builder.span(color: Color, text: String, bold: Boolean = false) {
++    pushStyle(androidx.compose.ui.text.SpanStyle(color = color, fontWeight = if (bold) FontWeight.ExtraBold else null))
++    append(text)
++    pop()
++}
++
+ /** "Pronto para entrar": tom, andamento e fase do deck que vai entrar em relação ao que está tocando. */
+ @Composable
+ private fun ReadyLine(vm: AppViewModel) {
+     val r by vm.ready.collectAsStateWithLifecycle()
+     if (r.incoming < 0) return
+     val ok = Metal.Success; val no = Metal.Warning
+-    val text = if (r.all) {
+-        androidx.compose.ui.text.buildAnnotatedString {
+-            androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = ok, fontWeight = FontWeight.ExtraBold)) { append("PRONTO PARA ENTRAR · ${r.name}") }
+-        }
+-    } else {
+-        androidx.compose.ui.text.buildAnnotatedString {
++    val text = androidx.compose.ui.text.buildAnnotatedString {
++        if (r.all) {
++            span(ok, "PRONTO PARA ENTRAR · ${r.name}", bold = true)
++        } else {
+             append("ENTRA ${r.name}: ")
+-            androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = if (r.keyOk) ok else no)) { append("TOM ${r.keyText} ${if (r.keyOk) "✓" else "✗"}") }
++            span(if (r.keyOk) ok else no, "TOM ${r.keyText} ${if (r.keyOk) "✓" else "✗"}")
+             append(" · ")
+-            androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = if (r.bpmOk) ok else no)) { append("BPM ${r.bpmText} ${if (r.bpmOk) "✓" else "✗"}") }
++            span(if (r.bpmOk) ok else no, "BPM ${r.bpmText} ${if (r.bpmOk) "✓" else "✗"}")
+             append(" · ")
+-            if (!r.phaseKnown) androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = Metal.TextMuted)) { append("FASE: dê PLAY") }
+-            else androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = if (r.phaseOk) ok else no)) { append("FASE ${if (r.phaseMs >= 0) "+" else ""}${r.phaseMs} ms ${if (r.phaseOk) "✓" else "✗"}") }
++            if (!r.phaseKnown) span(Metal.TextMuted, "FASE: dê PLAY")
++            else span(if (r.phaseOk) ok else no, "FASE ${if (r.phaseMs >= 0) "+" else ""}${r.phaseMs} ms ${if (r.phaseOk) "✓" else "✗"}")
+         }
+     }
+     val say = if (r.all) "Pronto para entrar: deck ${r.name} combina em tom, andamento e fase."
