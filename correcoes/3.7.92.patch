@@ -1,0 +1,128 @@
+diff --git a/app/src/main/java/app/djfusion/data/LibraryDb.kt b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+--- a/app/src/main/java/app/djfusion/data/LibraryDb.kt
++++ b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+@@ -27,6 +27,8 @@
+     val genre: String = "",
+     /** Marcada como favorita (estrela). */
+     val favorite: Boolean = false,
++    /** Volume em LUFS (0 = ainda não medido). */
++    val loudness: Float = 0f,
+ ) {
+     /** Energia de 1 a 10, como no Mixed In Key (0 = não medida). */
+     val energyLevel: Int get() = if (energy < 0f) 0 else (1 + Math.round(energy * 9f)).coerceIn(1, 10)
+@@ -49,7 +51,7 @@
+  * Só guarda o endereço (content://) de arquivos que o usuário escolheu, nunca cópias dos arquivos.
+  * Guarda também o andamento detectado e as hot cues de cada faixa. Playlists e tom entram depois, com migração.
+  */
+-class LibraryDb(context: Context) : SQLiteOpenHelper(context, "library.db", null, 6) {
++class LibraryDb(context: Context) : SQLiteOpenHelper(context, "library.db", null, 7) {
+ 
+     override fun onCreate(db: SQLiteDatabase) {
+         db.execSQL(
+@@ -61,7 +63,7 @@
+                 "duration_ms INTEGER NOT NULL, " +
+                 "created_at INTEGER NOT NULL, " +
+                 "bpm REAL, first_beat INTEGER, bpm_conf REAL, " +
+-                "key_tonic INTEGER, key_minor INTEGER, key_conf REAL, energy REAL, genre TEXT, fav INTEGER NOT NULL DEFAULT 0)",
++                "key_tonic INTEGER, key_minor INTEGER, key_conf REAL, energy REAL, genre TEXT, fav INTEGER NOT NULL DEFAULT 0, loudness REAL)",
+         )
+         db.execSQL("CREATE INDEX idx_tracks_title ON tracks (title)")
+         db.execSQL("CREATE INDEX idx_tracks_artist ON tracks (artist)")
+@@ -96,6 +98,8 @@
+             db.execSQL("ALTER TABLE tracks ADD COLUMN genre TEXT")
+             db.execSQL("ALTER TABLE tracks ADD COLUMN fav INTEGER NOT NULL DEFAULT 0")
+         }
++        // volume medido em LUFS (v7): só acrescenta uma coluna
++        if (oldVersion < 7) db.execSQL("ALTER TABLE tracks ADD COLUMN loudness REAL")
+     }
+ 
+     /** Liga/desliga a estrela da faixa. */
+@@ -135,6 +139,19 @@
+         return null
+     }
+ 
++    /** Volume medido da faixa em LUFS (0 = nunca medido). */
++    fun loudness(trackId: Long): Float {
++        readableDatabase.query("tracks", arrayOf("loudness"), "id = ?", arrayOf(trackId.toString()), null, null, null).use { c ->
++            if (c.moveToFirst() && !c.isNull(0)) return c.getFloat(0)
++        }
++        return 0f
++    }
++
++    fun saveLoudness(trackId: Long, lufs: Float) {
++        val v = ContentValues().apply { put("loudness", lufs.toDouble()) }
++        writableDatabase.update("tracks", v, "id = ?", arrayOf(trackId.toString()))
++    }
++
+     fun saveAnalysis(trackId: Long, a: Analysis) {
+         val values = ContentValues().apply {
+             put("bpm", a.bpm)
+@@ -186,11 +203,12 @@
+             energy = if (c.isNull(10)) -1f else c.getFloat(10),
+             genre = if (c.isNull(11)) "" else c.getString(11),
+             favorite = !c.isNull(12) && c.getInt(12) == 1,
++            loudness = if (c.isNull(13)) 0f else c.getFloat(13),
+         )
+     }
+ 
+     private companion object {
+-        val ROW_COLS = arrayOf("id", "uri", "title", "artist", "duration_ms", "bpm", "bpm_conf", "key_tonic", "key_minor", "key_conf", "energy", "genre", "fav")
++        val ROW_COLS = arrayOf("id", "uri", "title", "artist", "duration_ms", "bpm", "bpm_conf", "key_tonic", "key_minor", "key_conf", "energy", "genre", "fav", "loudness")
+     }
+ 
+     /** Hot cues da faixa: posição em quadros de cada uma das 4 posições, -1 quando vazia. */
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -3488,6 +3488,12 @@
+                     val hot = withContext(Dispatchers.IO) { db.hotcues(row.id) }
+                     val hotNames = withContext(Dispatchers.IO) { db.hotcueNames(row.id) }
+                     val complete = cached != null && cached.keyTonic >= 0 && cached.energy >= 0f
++                    // volume: usa o guardado ou mede agora (leva uma fração de segundo), ANTES de liberar o deck,
++                    // para a faixa nunca tocar com volume cru por cima da outra
++                    val loud0 = withContext(Dispatchers.IO) { db.loudness(row.id) }.takeIf { it < -1f }
++                        ?: withContext(Dispatchers.Default) { NativeEngine.nativeAnalyzeLoudness(h) }.also { v ->
++                            if (v < -1f) withContext(Dispatchers.IO) { db.saveLoudness(row.id, v) }
++                        }
+                     val a0 = cached ?: Analysis(0.0, 0L, 0f)
+                     NativeEngine.nativeSetRate(deck, 1f)
+                     setDeck(deck) {
+@@ -3497,9 +3503,10 @@
+                             bpm = a0.bpm, firstBeatFrame = a0.firstBeatFrame,
+                             bpmConfidence = a0.confidence, rate = 1f, loopBeats = 0, hotcues = hot, hotcueNames = hotNames,
+                             keyTonic = a0.keyTonic, keyMinor = a0.keyMinor, keyConf = a0.keyConf,
+-                            energy = a0.energy, tempoSections = emptyList(), tempoIdx = -1,
++                            energy = a0.energy, tempoSections = emptyList(), tempoIdx = -1, loudness = loud0,
+                         )
+                     }
++                    applyTrim(deck)
+                     setKeyShift(deck, keyPrefs.getInt("t${row.id}", 0))
+                     say(if (complete) "${row.title} pronta no deck ${deckName(deck)}." else "${row.title} pronta no deck ${deckName(deck)} (analisando andamento e tom…).")
+                     // 2) o que falta (andamento, tom, energia, volume) em segundo plano, sem segurar o deck
+@@ -3520,7 +3527,7 @@
+                         val fin: Analysis = a
+                         if (!complete) db.saveAnalysis(row.id, fin)
+                         val tm = try { tempoMapOf(row.id, h, fin) } catch (_: Exception) { emptyList() }
+-                        Triple(fin, NativeEngine.nativeAnalyzeLoudness(h), tm)
++                        Triple(fin, loud0, tm)
+                     }
+                     val (a, loud, tempo) = result2
+                     setDeck(deck) {
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -286,7 +286,13 @@
+                             color = if (row.bpm > 0) Metal.Text else Metal.TextMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                             textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.width(54.dp),
+                         )
+-                        Text(formatTime(row.durationMs), color = Metal.TextMuted, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.width(50.dp), maxLines = 1)
++                        Column(Modifier.width(50.dp), horizontalAlignment = Alignment.CenterHorizontally) {
++                            Text(formatTime(row.durationMs), color = Metal.TextMuted, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1)
++                            if (row.loudness < -1f) Text(
++                                String.format(java.util.Locale.ROOT, "%.0f LU", row.loudness), color = Metal.TextMuted.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1,
++                                modifier = Modifier.semantics { contentDescription = "Volume ${String.format(java.util.Locale.ROOT, "%.1f", row.loudness)} LUFS" },
++                            )
++                        }
+                         val queued = queue.indexOf(row.id)
+                         Box(
+                             Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
