@@ -1,0 +1,341 @@
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -119,6 +119,10 @@
+ 
+   DeckInfo deckInfo(int deck) const;
+   float masterPeak() const { return masterPeak_.load(std::memory_order_relaxed); }
++  /** Volume momentâneo do master em LUFS (filtro K, janela de 0,4 s). */
++  float masterLufs() const { return masterLufs_.load(std::memory_order_relaxed); }
++  /** Quanto o limitador do master está baixando o som agora, em dB (0 = sem ação). */
++  float limiterDb() const { return limRedDb_.load(std::memory_order_relaxed); }
+   // Libera faixas antigas já substituídas pela thread de áudio.
+   void collectGarbage();
+   int sampleRate() const { return sr_; }
+@@ -276,6 +280,16 @@
+   float limBufL_[kLimLook] = {}, limBufR_[kLimLook] = {};
+   int limPos_ = 0;
+   float limGain_ = 1.f;
++  // medidor de volume: filtro K da norma BS.1770 (prateleira de agudos + passa-altas) e média em 0,4 s
++  struct KBq { double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, x1[2] = {0, 0}, x2[2] = {0, 0}, y1[2] = {0, 0}, y2[2] = {0, 0}; };
++  static double kStep(KBq& f, int c, double x) {
++    const double y = f.b0 * x + f.b1 * f.x1[c] + f.b2 * f.x2[c] - f.a1 * f.y1[c] - f.a2 * f.y2[c];
++    f.x2[c] = f.x1[c]; f.x1[c] = x; f.y2[c] = f.y1[c]; f.y1[c] = y;
++    return y;
++  }
++  KBq kw1_, kw2_;
++  double kwMs_ = 0.0, kwCoef_ = 0.0;
++  std::atomic<float> masterLufs_{-70.f}, limRedDb_{0.f};
+   float limAtk_ = 0.1f, limRel_ = 0.0001f;
+   float masterPeakLocal_ = 0.f;
+   float hpTarget_ = 0.7f, hpSm_ = 0.7f, hpMixTarget_ = 0.f, hpMixSm_ = 0.f;
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -22,6 +22,19 @@
+   kickA1_ = 1.0f - std::exp(-6.28318530717958648f * 150.0f / static_cast<float>(sr_));
+   kickA2_ = 1.0f - std::exp(-1.0f / (0.003f * static_cast<float>(sr_)));
+   kickStep_ = std::max(1, sr_ / 1000);
++  {
++    const double pi = 3.14159265358979323846;
++    const double G = 3.999843853973347, Q = 0.7071752369554196, fc = 1681.9744509555319;
++    const double K = std::tan(pi * fc / sr_), Vh = std::pow(10.0, G / 20.0), Vb = std::pow(Vh, 0.4996667741545416);
++    const double a0 = 1.0 + K / Q + K * K;
++    kw1_.b0 = (Vh + Vb * K / Q + K * K) / a0; kw1_.b1 = 2.0 * (K * K - Vh) / a0; kw1_.b2 = (Vh - Vb * K / Q + K * K) / a0;
++    kw1_.a1 = 2.0 * (K * K - 1.0) / a0; kw1_.a2 = (1.0 - K / Q + K * K) / a0;
++    const double Q2 = 0.5003270373253953, K2 = std::tan(pi * 38.13547087613982 / sr_);
++    const double c0 = 1.0 + K2 / Q2 + K2 * K2;
++    kw2_.b0 = 1.0; kw2_.b1 = -2.0; kw2_.b2 = 1.0;
++    kw2_.a1 = 2.0 * (K2 * K2 - 1.0) / c0; kw2_.a2 = (1.0 - K2 / Q2 + K2 * K2) / c0;
++    kwCoef_ = 1.0 - std::exp(-1.0 / (0.4 * static_cast<double>(sr_)));
++  }
+   limAtk_ = 1.0f - std::exp(-1.0f / (0.0004f * static_cast<float>(sr_)));
+   limRel_ = 1.0f - std::exp(-1.0f / (0.15f * static_cast<float>(sr_)));
+   rampStep_ = 1.0f / (0.004f * static_cast<float>(sr_));
+@@ -560,8 +573,13 @@
+ }
+ 
+ namespace {
+-// Curva do equalizador em dB: 0 corta (-40 dB), 0,5 neutro, 1 dá +6 dB.
+-inline float eqDb(float v) { return v < 0.5f ? -40.f * (1.f - 2.f * v) : 6.f * (2.f * v - 1.f); }
++// Curva do equalizador em dB: 0,5 neutro, 1 dá +6 dB; para baixo desce em linha reta até -33,6 dB em 8% do curso e
++// mergulha até -70 dB no fim, onde a faixa some de verdade (como o corte total de um mixer profissional).
++inline float eqDb(float v) {
++  if (v >= 0.5f) return 6.f * (2.f * v - 1.f);
++  if (v >= 0.08f) return -40.f * (1.f - 2.f * v);
++  return -33.6f - 36.4f * (1.f - v / 0.08f);
++}
+ 
+ // Interpolação cúbica (Hermite) entre y0 e y1, com vizinhos ym1 e y2.
+ inline float hermite(float ym1, float y0, float y1, float y2, float t) {
+@@ -645,7 +663,7 @@
+     // o centro do grão (fase kHop, lida na velocidade grainP) deve cair onde a música estará daqui a kHop quadros
+     s = static_cast<int64_t>(D.pos + static_cast<double>(kHop) * (static_cast<double>(D.rateSm) - D.grainP));
+     const int64_t target = D.prevStart + static_cast<int64_t>(kHop * D.grainP);
+-    constexpr int kLen = 512, kStride = 2, kWin = 384, kCoarse = 8;
++    constexpr int kLen = 1024, kStride = 2, kWin = 384, kCoarse = 8;   // 1024 quadros (21 ms) cobrem um ciclo inteiro de grave de 50 Hz
+     auto mid = [&](int64_t i) { return static_cast<float>(pcm[2 * i]) + static_cast<float>(pcm[2 * i + 1]); };
+     auto score = [&](int64_t cand) {
+       float dot = 0.f, en = 1e-3f;
+@@ -739,6 +757,7 @@
+ void Engine::renderBlock(float* out, float* hp, int n) {
+   float blockPeak[kDecks] = {};
+   float masterBlockPeak = 0.f;
++  float limMinBlock = 1.f;
+   float micBlockPeak = 0.f;
+   const float k16 = 1.0f / 32768.0f;
+ 
+@@ -1002,11 +1021,14 @@
+       const float want = pk > 0.89f ? 0.89f / pk : 1.f;
+       if (want < limGain_) limGain_ += (want - limGain_) * limAtk_;
+       else limGain_ += (want - limGain_) * limRel_;
++      limMinBlock = std::min(limMinBlock, limGain_);
+       const float dL = limBufL_[limPos_], dR = limBufR_[limPos_];
+       limBufL_[limPos_] = inL; limBufR_[limPos_] = inR;
+       if (++limPos_ >= kLimLook) limPos_ = 0;
+       mixL = softLimit(dL * limGain_);
+       mixR = softLimit(dR * limGain_);
++      const double kl = kStep(kw2_, 0, kStep(kw1_, 0, mixL)), kr = kStep(kw2_, 1, kStep(kw1_, 1, mixR));
++      kwMs_ += (kl * kl + kr * kr - kwMs_) * kwCoef_;
+     }
+     // teste de saída: tom separado para a principal ou para o fone (não vaza para o outro lado)
+     float toneM = 0.f, toneH = 0.f, toneSL = 0.f, toneSR = 0.f;
+@@ -1063,6 +1085,8 @@
+   }
+   masterPeakLocal_ = std::max(masterBlockPeak, masterPeakLocal_ - decay);
+   masterPeak_.store(masterPeakLocal_, std::memory_order_relaxed);
++  masterLufs_.store(static_cast<float>(-0.691 + 10.0 * std::log10(kwMs_ + 1e-10)), std::memory_order_relaxed);
++  limRedDb_.store(limMinBlock < 1.f ? -20.f * std::log10(std::max(limMinBlock, 0.001f)) : 0.f, std::memory_order_relaxed);
+ }
+ 
+ bool Engine::listenKick(int a, int b, float* outA, float* outB, int n) const {
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -591,6 +591,8 @@
+ }
+ JNI(jfloat, nativeDeckPeak)(JNIEnv*, jclass, jint deck) { return engine().deckInfo(deck).peak; }
+ JNI(jfloat, nativeMasterPeak)(JNIEnv*, jclass) { return engine().masterPeak(); }
++JNI(jfloat, nativeMasterLufs)(JNIEnv*, jclass) { return engine().masterLufs(); }
++JNI(jfloat, nativeLimiterDb)(JNIEnv*, jclass) { return engine().limiterDb(); }
+ JNI(void, nativeCollectGarbage)(JNIEnv*, jclass) { engine().collectGarbage(); }
+ 
+ }  // extern "C"
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -161,5 +161,7 @@
+     @JvmStatic external fun nativeListen(a: Int, b: Int, n: Int, maxLag: Int, out: DoubleArray): Boolean
+     @JvmStatic external fun nativeDeckPeak(deck: Int): Float
+     @JvmStatic external fun nativeMasterPeak(): Float
++    @JvmStatic external fun nativeMasterLufs(): Float
++    @JvmStatic external fun nativeLimiterDb(): Float
+     @JvmStatic external fun nativeCollectGarbage()
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -203,8 +203,24 @@
+     val decks: List<DeckLive> = List(AppViewModel.DECKS) { DeckLive() },
+     val masterPeak: Float = 0f,
+     val micPeak: Float = 0f,
++    /** Volume do master em LUFS (momentâneo) e quanto o limitador está baixando, em dB. */
++    val lufs: Float = -70f,
++    val limDb: Float = 0f,
+ )
+ 
++/**
++ * "Pronto para entrar": o deck que vai entrar (o outro toca) está compatível em tom, andamento e fase?
++ * [phaseKnown] só é verdadeiro quando os dois decks tocam (sem isso não dá para medir a fase).
++ */
++data class ReadyUi(
++    val incoming: Int = -1, val name: String = "",
++    val keyOk: Boolean = false, val keyText: String = "",
++    val bpmOk: Boolean = false, val bpmText: String = "",
++    val phaseKnown: Boolean = false, val phaseOk: Boolean = false, val phaseMs: Int = 0,
++) {
++    val all: Boolean get() = incoming >= 0 && keyOk && bpmOk && phaseKnown && phaseOk
++}
++
+ /** Microfone: ligado, volume (0 a 2) e talkover (a música abaixa quando você fala). */
+ data class MicUi(
+     val on: Boolean = false,
+@@ -273,6 +289,8 @@
+     }
+ 
+     private val _live = MutableStateFlow(LiveUi())
++    private val _ready = MutableStateFlow(ReadyUi())
++    val ready: StateFlow<ReadyUi> = _ready.asStateFlow()
+     val live: StateFlow<LiveUi> = _live.asStateFlow()
+ 
+     private val _volumes = MutableStateFlow(List(DECKS) { 1f })
+@@ -2335,7 +2353,7 @@
+                 }
+                 val mp = NativeEngine.nativeMasterPeak()
+                 if (mp >= 0.88f) { clipHits++; lastClipAt = android.os.SystemClock.elapsedRealtime() }
+-                _live.value = LiveUi(lives, mp, if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f)
++                _live.value = LiveUi(lives, mp, if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f, NativeEngine.nativeMasterLufs(), NativeEngine.nativeLimiterDb())
+                 _decks.update { list ->
+                     list.mapIndexed { i, d ->
+                         val flags = states[i][0]
+@@ -2353,6 +2371,7 @@
+                 if (tick > 2) smartGridTick()
+                 if (tick % 60 == 23) refreshProblems()   // depois do 1º ciclo: o polling começa ainda dentro do construtor
+                 phaseLock()
++                if (tick % 3 == 0) readyTick(states)
+                 if (tick % 15 == 7) checkOnAir()
+                 if (tick % 6 == 3) silenceGuardTick()
+                 if (tick % 30 == 11) audioWatchdog()
+@@ -2991,6 +3010,51 @@
+         }
+     }
+ 
++    /** Calcula o aviso "pronto para entrar" entre os decks A e B (some durante o AUTO DJ, que cuida da entrada sozinho). */
++    private fun readyTick(states: List<LongArray>) {
++        val ds = _decks.value
++        var r = ReadyUi()
++        if (!autoDj.state.value.active && ds.size >= 2 && states.size >= 2) run {
++            val a = ds[0]; val b = ds[1]
++            if (!a.loaded || !b.loaded || !a.hasBpm || !b.hasBpm) return@run
++            val xf = _crossfader.value
++            val ga = _volumes.value[0] * kotlin.math.min(1f, 2f * (1f - xf))
++            val gb = _volumes.value[1] * kotlin.math.min(1f, 2f * xf)
++            val out = when {
++                a.playing && !b.playing -> 0
++                b.playing && !a.playing -> 1
++                a.playing && b.playing -> if (ga >= gb) 0 else 1
++                else -> return@run
++            }
++            val inc = out xor 1
++            val o = ds[out]; val i = ds[inc]
++            val ko = o.shownKey; val ki = i.shownKey
++            val keyOk = ko != null && ki != null && Camelot.distance(ko, ki) <= 1
++            val keyText = if (ko != null && ki != null) "${ko.code}>${ki.code}" else "tom ?"
++            var kBest = 1.0; var err = Double.MAX_VALUE
++            for (k in doubleArrayOf(1.0, 2.0, 0.5)) {
++                val e = kotlin.math.abs(o.playedBpm / (i.playedBpm * k) - 1.0)
++                if (e < err) { err = e; kBest = k }
++            }
++            val bpmOk = err < 0.015
++            val bpmText = String.format(java.util.Locale.ROOT, "%.1f/%.1f", o.playedBpm, i.playedBpm)
++            var known = false; var ok = false; var ms = 0
++            if (i.playing && o.playing) {
++                val uo = 60.0 * NativeEngine.SAMPLE_RATE / o.bpm
++                val ui = 60.0 * NativeEngine.SAMPLE_RATE / i.bpm / kBest
++                val po = posMod(states[out][1] - o.firstBeatFrame.toDouble(), uo) / uo
++                val pi = posMod(states[inc][1] - i.firstBeatFrame.toDouble(), ui) / ui
++                var d = pi - po
++                if (d >= 0.5) d -= 1.0 else if (d < -0.5) d += 1.0
++                ms = Math.round(d * 60000.0 / o.playedBpm).toInt()
++                known = true
++                ok = kotlin.math.abs(ms) <= 20
++            }
++            r = ReadyUi(inc, deckName(inc), keyOk, keyText, bpmOk, bpmText, known, ok, ms)
++        }
++        if (_ready.value != r) _ready.value = r
++    }
++
+     /** Mantém os decks com SYNC travado no andamento e na fase do outro (chamado ~30 vezes por segundo). */
+     private fun phaseLock() {
+         val ds = _decks.value
+@@ -3326,12 +3390,12 @@
+         // mudança grande de velocidade: liga o KEY-LOCK para o tom não subir/descer junto (some com o efeito "esquilo")
+         if (need > 3f && !me.keyLock) setKeyLock(deck, true)
+         var aligned = false
+-        if (factor == 1.0 && other.playing) {
++        if (other.playing) {
+             val a = LongArray(4); val b = LongArray(4)
+             NativeEngine.nativeDeckState(deck, a); NativeEngine.nativeDeckState(ref, b)
+             val sr = NativeEngine.SAMPLE_RATE.toDouble()
+             val otherBeat = 60.0 * sr / other.bpm
+-            val myBeat = 60.0 * sr / me.bpm
++            val myBeat = 60.0 * sr / me.bpm / factor   // em dobro/metade: alinha na grade de meia batida (ou de 2 batidas) do deck
+             val phase = posMod(b[1] - other.firstBeatFrame.toDouble(), otherBeat) / otherBeat
+             val cur = posMod(a[1] - me.firstBeatFrame.toDouble(), myBeat)
+             var delta = phase * myBeat - cur
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -975,6 +975,34 @@
+ 
+ // ------------------------------------------------------------------------------------- mesa
+ 
++/** "Pronto para entrar": tom, andamento e fase do deck que vai entrar em relação ao que está tocando. */
++@Composable
++private fun ReadyLine(vm: AppViewModel) {
++    val r by vm.ready.collectAsStateWithLifecycle()
++    if (r.incoming < 0) return
++    val ok = Metal.Success; val no = Metal.Warning
++    val text = if (r.all) {
++        androidx.compose.ui.text.buildAnnotatedString {
++            androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = ok, fontWeight = FontWeight.ExtraBold)) { append("PRONTO PARA ENTRAR · ${r.name}") }
++        }
++    } else {
++        androidx.compose.ui.text.buildAnnotatedString {
++            append("ENTRA ${r.name}: ")
++            androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = if (r.keyOk) ok else no)) { append("TOM ${r.keyText} ${if (r.keyOk) "✓" else "✗"}") }
++            append(" · ")
++            androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = if (r.bpmOk) ok else no)) { append("BPM ${r.bpmText} ${if (r.bpmOk) "✓" else "✗"}") }
++            append(" · ")
++            if (!r.phaseKnown) androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = Metal.TextMuted)) { append("FASE: dê PLAY") }
++            else androidx.compose.ui.text.withStyle(androidx.compose.ui.text.SpanStyle(color = if (r.phaseOk) ok else no)) { append("FASE ${if (r.phaseMs >= 0) "+" else ""}${r.phaseMs} ms ${if (r.phaseOk) "✓" else "✗"}") }
++        }
++    }
++    val say = if (r.all) "Pronto para entrar: deck ${r.name} combina em tom, andamento e fase."
++    else "Deck ${r.name}: tom ${if (r.keyOk) "combina" else "não combina"}, andamento ${if (r.bpmOk) "igual" else "diferente"}, fase ${if (!r.phaseKnown) "ainda sem medir" else if (r.phaseOk) "alinhada" else "fora, ${r.phaseMs} milissegundos"}."
++    Text(
++        text, color = Metal.TextMuted, fontSize = 9.sp, maxLines = 1, modifier = Modifier.fillMaxWidth().padding(top = 1.dp).semantics { contentDescription = say },
++    )
++}
++
+ @Composable
+ private fun MixerPanel(vm: AppViewModel, live: State<LiveUi>, modifier: Modifier) {
+     val volumes by vm.volumes.collectAsStateWithLifecycle()
+@@ -1006,6 +1034,24 @@
+             }
+         }
+         LevelMeter({ live.value.masterPeak }, Modifier.fillMaxWidth().height(5.dp).padding(top = 1.dp), vertical = false, segments = 24)
++        run {
++            val l = live.value
++            val loud = l.lufs
++            val shown = loud > -60f
++            Row(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.SpaceBetween) {
++                Text(
++                    if (shown) String.format(java.util.Locale.ROOT, "%.0f LUFS", loud) else "— LUFS",
++                    color = if (shown && loud > -9f) Metal.DeckA else Metal.TextMuted, fontSize = 9.sp, maxLines = 1,
++                    modifier = Modifier.semantics { contentDescription = "Volume do som geral: ${if (shown) String.format(java.util.Locale.ROOT, "%.0f", loud) else "silêncio"} LUFS" },
++                )
++                Text(
++                    if (l.limDb > 0.5f) String.format(java.util.Locale.ROOT, "LIMITADOR -%.0f dB", l.limDb) else "LIMITADOR livre",
++                    color = if (l.limDb > 3f) Metal.DeckA else if (l.limDb > 0.5f) Metal.Warning else Metal.TextMuted, fontSize = 9.sp, maxLines = 1,
++                    modifier = Modifier.semantics { contentDescription = "Limitador do som geral: ${if (l.limDb > 0.5f) "baixando ${String.format(java.util.Locale.ROOT, "%.0f", l.limDb)} dB" else "sem ação"}" },
++                )
++            }
++        }
++        ReadyLine(vm)
+         PhaseMeter(decks, ly, live, Modifier.fillMaxWidth().height(13.dp).padding(top = 3.dp))
+         Row(
+             Modifier.fillMaxWidth().padding(top = 4.dp),
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -536,6 +536,19 @@
+                     else -> Style.EQ
+                 }
+             }.let { st -> if (k == null && st != Style.CUT && st != Style.FADE && st != Style.NONE) Style.ECHO else st }
++                .let { st ->
++                    // estilo automático: a energia das duas músicas decide. Subida forte pede o DROP (a música nova entra com tudo na virada);
++                    // queda forte pede o FILTRO (a que sai vai abafando, sem corte seco). Só quando nada foi escolhido à mão.
++                    val auto = pairOv.second == 0 && styleNow == 0 && prof.styles.isEmpty()
++                    if (auto && k != null && dist <= 2 && !shaky && dn.energy >= 0f && dc.energy >= 0f) {
++                        val dE = dn.energy - dc.energy
++                        when {
++                            dE > 0.25f && st != Style.STEMS && dropOf(dn, k) > 0 -> Style.DROP
++                            dE < -0.25f && st == Style.EQ -> Style.FILTER
++                            else -> st
++                        }
++                    } else st
++                }
+             // o que vai acontecer, com o porquê (tela AUTO DJ)
+             val nextRow: TrackRow = next
+             val ranked = rank(cur, library)
