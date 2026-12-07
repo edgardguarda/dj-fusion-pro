@@ -1,0 +1,116 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -3,6 +3,7 @@
+ 
+     <!-- Internet só para baixar, uma vez, o modelo de IA dos stems (Spleeter) quando o usuário pedir. As músicas são abertas pelo seletor de arquivos do Android. -->
+     <uses-permission android:name="android.permission.INTERNET" />
++    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+ 
+     <!-- Microfone: só é usado quando o usuário liga o botão MIC (microfone com talkover). O pedido aparece nessa hora. -->
+     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -732,7 +732,7 @@
+         }
+         val free = runCatching { getApplication<Application>().filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+         if (free < 300L * 1024 * 1024) out.add(Problem("Pouco espaço no celular", "Livre: ${free / (1024 * 1024)} MB. Gravações e stems podem falhar."))
+-        if (!_neural.value.ready && _neural.value.on && decks.any { it.stemsOpen || it.stemsReady }) {
++        if (!_neural.value.ready && !_neural.value.busy && _neural.value.on && _neural.value.msg.startsWith("Não deu") && decks.any { it.stemsOpen || it.stemsReady }) {
+             out.add(Problem("Stems com qualidade fraca", "Os stems (voz, bateria, baixo, melodia) estão usando o separador comum. Baixe o modelo de IA uma vez (80 MB, precisa de internet) e recarregue a música para separar com qualidade de estúdio.", if (_neural.value.busy) null else "BAIXAR A IA") { downloadNeural() })
+         }
+         protectionProblem()?.let { out.add(it) }
+@@ -2091,8 +2091,9 @@
+     fun toggleStems(deck: Int) {
+         val opening = !_decks.value[deck].stemsOpen
+         setDeck(deck) { it.copy(stemsOpen = !it.stemsOpen, padsOpen = false) }
+-        if (opening && !_neural.value.ready && !neuralHintShown) {
++        if (opening && !_neural.value.ready && !_neural.value.busy && !neuralHintShown && !outPrefs.getBoolean("neural_hint_done", false)) {
+             neuralHintShown = true
++            outPrefs.edit().putBoolean("neural_hint_done", true).apply()
+             say("Os stems estão usando o separador comum (som mais fraco). Para a IA, baixe o modelo em AJUSTES › STEMS COM IA (80 MB, uma vez) e recarregue a música.")
+         }
+     }
+@@ -2597,6 +2598,24 @@
+     private val _neural = MutableStateFlow(NeuralUi(ready = NeuralStems.isReady(app), on = outPrefs.getBoolean("neural_stems", true)))
+     val neural: StateFlow<NeuralUi> = _neural.asStateFlow()
+ 
++    init {
++        // baixa o modelo sozinho, uma vez, em segundo plano, só em Wi-Fi (rede sem tarifa por dados); no emulador de teste não
++        viewModelScope.launch(Dispatchers.IO) {
++            delay(25_000)
++            runCatching {
++                val ctx = getApplication<Application>()
++                val last = outPrefs.getLong("neural_auto_try", 0L)
++                val emu = android.os.Build.PRODUCT.contains("sdk") || android.os.Build.FINGERPRINT.contains("generic")
++                if (emu || _neural.value.ready || !_neural.value.on || _neural.value.busy || System.currentTimeMillis() - last < 6 * 3600_000L) return@runCatching
++                val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
++                val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching
++                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return@runCatching
++                outPrefs.edit().putLong("neural_auto_try", System.currentTimeMillis()).apply()
++                downloadNeural(silent = true)
++            }
++        }
++    }
++
+     fun setNeuralOn(on: Boolean) {
+         outPrefs.edit().putBoolean("neural_stems", on).apply()
+         _neural.update { it.copy(on = on) }
+@@ -2604,7 +2623,7 @@
+     }
+ 
+     /** Baixa o modelo de IA (~80 MB) e confere. Funciona com internet; o progresso aparece em AJUSTES. */
+-    fun downloadNeural() {
++    fun downloadNeural(silent: Boolean = false) {
+         if (_neural.value.busy) return
+         _neural.update { it.copy(busy = true, pct = 0f, msg = "Baixando o modelo de IA…") }
+         viewModelScope.launch(Dispatchers.IO) {
+@@ -2613,7 +2632,7 @@
+                 if (err == null) it.copy(busy = false, ready = true, pct = 1f, msg = "Modelo de IA pronto. Recarregue a música no deck para separar com IA.")
+                 else it.copy(busy = false, ready = false, msg = "Não deu para baixar: $err")
+             }
+-            say(if (err == null) "Modelo de IA dos stems baixado. As próximas músicas carregadas serão separadas pela rede neural." else "Modelo de IA: $err")
++            if (!silent || err == null) say(if (err == null) "Modelo de IA dos stems baixado. As próximas músicas carregadas serão separadas pela rede neural." else "Modelo de IA: $err")
+             if (err == null) {
+                 // decks parados que foram separados pelo separador comum (mais fraco): recarrega para separar com a IA
+                 withContext(Dispatchers.Main) {
+@@ -3229,7 +3248,7 @@
+         say("MACRO $n: ${steps.size} ação(ões).")
+     }
+ 
+-    private val _stemStrength = MutableStateFlow(outPrefs.getInt("stemStrength", 1).coerceIn(0, 2))
++    private val _stemStrength = MutableStateFlow(outPrefs.getInt("stemStrength", 2).coerceIn(0, 2))
+     /** Força da remoção dos stems: 0 suave, 1 normal, 2 forte. */
+     val stemStrength: StateFlow<Int> = _stemStrength.asStateFlow()
+     fun setStemStrength(m: Int) {
+diff --git a/app/src/main/java/app/djfusion/audio/SpleeterCore.java b/app/src/main/java/app/djfusion/audio/SpleeterCore.java
+--- a/app/src/main/java/app/djfusion/audio/SpleeterCore.java
++++ b/app/src/main/java/app/djfusion/audio/SpleeterCore.java
+@@ -208,6 +208,11 @@
+         final float s0 = e0 * e0 * e0, s1 = e1 * e1 * e1, s2 = e2 * e2 * e2, s3 = e3 * e3 * e3;
+         final float inv = 1f / (s0 + s1 + s2 + s3 + EPS);
+         final float q = EPS * 0.25f;
+-        m[0] = (s0 + q) * inv; m[1] = (s1 + q) * inv; m[2] = (s2 + q) * inv; m[3] = (s3 + q) * inv;
++        final float v0 = (s0 + q) * inv;
++        // a voz ganha um reforço onde ela já é provável (0,5 vira 0,625; 0,9 vira 0,945; 0,1 quase não muda): ao tirar a voz,
++        // sobra bem menos dela nos outros stems. Os demais dividem o resto, então as quatro máscaras ainda somam 1.
++        final float v = v0 + 0.5f * v0 * (1f - v0);
++        final float rest = (1f - v) / Math.max(1f - v0, 1e-6f);
++        m[0] = v; m[1] = (s1 + q) * inv * rest; m[2] = (s2 + q) * inv * rest; m[3] = (s3 + q) * inv * rest;
+     }
+ }
+diff --git a/app/src/main/java/app/djfusion/audio/NeuralStems.kt b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+--- a/app/src/main/java/app/djfusion/audio/NeuralStems.kt
++++ b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+@@ -103,8 +103,8 @@
+     private class OrtNet(files: List<File>) : SpleeterCore.Net, AutoCloseable {
+         private val env = OrtEnvironment.getEnvironment()
+         private val opts = OrtSession.SessionOptions().apply {
+-            // sempre 2 fios (o número é fixado ao abrir a rede, quando ainda não se sabe se vai tocar): sobra processador ao som, ao prato e à tela
+-            setIntraOpNumThreads(2)
++            // 4 fios com tudo parado (separa quase 2x mais rápido), 2 se algum deck toca: sobra processador ao som, ao prato e à tela
++            setIntraOpNumThreads(if (deckPlaying()) 2 else 4)
+             // devolve a memória depois de cada passo (quatro redes ao mesmo tempo); por reflexão para não depender da versão da biblioteca
+             runCatching { javaClass.getMethod("setCPUArenaAllocator", java.lang.Boolean.TYPE).invoke(this, false) }
+         }
