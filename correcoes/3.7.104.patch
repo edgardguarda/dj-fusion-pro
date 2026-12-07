@@ -1,0 +1,232 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1332,13 +1332,12 @@
+                 check(back == vm.midi.mapped.value.size && back > 0) { "importar o mapa exportado mudou a contagem: $back" }
+             }
+         }
+-        step("SOBRE: compatibilidade, site e e-mail/Pix aparecem") {
++        step("SOBRE: site e e-mail/Pix aparecem") {
+             // com 8 seções a lista da esquerda rola: leva o botão SOBRE para a vista antes de tocar
+             node("Seção de ajustes SOBRE", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()
+             tap("Seção de ajustes SOBRE", substring = true); SystemClock.sleep(300); rule.waitForIdle()
+             check(rule.onAllNodesWithText("edgardguarda@gmail.com", substring = true).fetchSemanticsNodes().isNotEmpty()) { "e-mail/Pix não aparece em SOBRE" }
+             check(rule.onAllNodesWithText("www.edgardguarda.com.br", substring = true).fetchSemanticsNodes().isNotEmpty()) { "site não aparece em SOBRE" }
+-            check(rule.onAllNodesWithText("controladoras DJ", substring = true).fetchSemanticsNodes().isNotEmpty()) { "texto de compatibilidade não aparece" }
+             shot("ajustes_sobre")
+         }
+         step("TELA: cor das ondas (vermelho, cinza, espectro)") {
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -487,15 +487,21 @@
+         D.loopOn = false;
+         break;
+       case CmdType::KeyLock:
+-        D.keyLock = c.i != 0;
+-        D.stretchReset = true;
++        {
++          const bool was = D.keyLock || D.keyShift != 0.f;
++          D.keyLock = c.i != 0;
++          if (!was && D.keyLock) D.stretchReset = true;   // só recomeça os grãos ao ligar; já ligado, mudar não dá salto
++        }
+         break;
+       case CmdType::StemGain:
+         D.stemTarget[c.i & 3] = c.f;
+         break;
+       case CmdType::KeyShift:
+-        D.keyShift = c.f;
+-        D.stretchReset = true;
++        {
++          const bool was = D.keyLock || D.keyShift != 0.f;
++          D.keyShift = c.f;
++          if (!was && D.keyShift != 0.f) D.stretchReset = true;
++        }
+         break;
+       case CmdType::Scratch:
+         if (c.i != 0) {
+@@ -561,7 +567,9 @@
+   drain();
+   micCur_ = mic;
+   while (frames > 0) {
+-    const int n = std::min(frames, maxBlock_);
++    // blocos curtos (32 quadros = 0,7 ms): equalizador e filtro recalculam os coeficientes mais vezes, então o botão
++    // girando rápido não deixa degraus audíveis (estalos) no som
++    const int n = std::min(frames, std::min(maxBlock_, 32));
+     renderBlock(out, hp, n);
+     if (recOn_.load(std::memory_order_acquire)) recordPush(out, n);
+     out += 2 * n;
+@@ -698,6 +706,7 @@
+   if (s < 0) s = 0;
+   D.prevStart = s;
+   D.gStart[D.nextVoice] = s;
++  D.gPos[D.nextVoice] = static_cast<double>(s);
+   D.gPhase[D.nextVoice] = 0;
+   D.nextVoice ^= 1;
+ }
+@@ -711,6 +720,7 @@
+     D.stretchReset = false;
+     D.stretchSkipSearch = true;
+     D.gStart[0] = static_cast<int64_t>(D.pos);
++    D.gPos[0] = static_cast<double>(D.gStart[0]);
+     D.gPhase[0] = kHop;    // começa no pico da janela: sem fade-in audível
+     D.gPhase[1] = -1;
+     D.prevStart = D.gStart[0];
+@@ -727,26 +737,22 @@
+   for (int v = 0; v < 2; ++v) {
+     if (D.gPhase[v] < 0) continue;
+     const float w = win_[D.gPhase[v]];
+-    if (D.grainP == 1.f) {
+-      const int64_t idx = D.gStart[v] + D.gPhase[v];
+-      if (idx >= 0 && idx < frames) {
+-        float a, b;
+-        frameAt(D, idx, a, b);
+-        sl += w * a;
+-        sr += w * b;
+-      }
+-    } else {
+-      // tom mudado: o grão é lido mais rápido/devagar (interpolação linear)
+-      const double fpos = static_cast<double>(D.gStart[v]) + static_cast<double>(D.gPhase[v]) * D.grainP;
+-      const int64_t i0 = static_cast<int64_t>(fpos);
+-      if (i0 >= 0 && i0 + 1 < frames) {
+-        const float fr = static_cast<float>(fpos - static_cast<double>(i0));
+-        float a0, b0, a1, b1;
+-        frameAt(D, i0, a0, b0);
++    // leitura incremental: a posição soma grainP a cada quadro (mudar o tom no meio do grão não faz a agulha pular)
++    const double fpos = D.gPos[v];
++    D.gPos[v] += static_cast<double>(D.grainP);
++    const int64_t i0 = static_cast<int64_t>(fpos);
++    if (i0 >= 0 && i0 + 1 < frames) {
++      const float fr = static_cast<float>(fpos - static_cast<double>(i0));
++      float a0, b0;
++      frameAt(D, i0, a0, b0);
++      if (fr > 0.f) {
++        float a1, b1;
+         frameAt(D, i0 + 1, a1, b1);
+-        sl += w * (a0 + (a1 - a0) * fr);
+-        sr += w * (b0 + (b1 - b0) * fr);
++        a0 += (a1 - a0) * fr;
++        b0 += (b1 - b0) * fr;
+       }
++      sl += w * a0;
++      sr += w * b0;
+     }
+     if (++D.gPhase[v] >= kGrain) D.gPhase[v] = -1;
+   }
+@@ -879,6 +885,8 @@
+             const float shiftP = D.keyShift == 0.f ? 1.f : std::exp2(D.keyShift / 12.f);
+             D.grainP = D.keyLock ? shiftP : shiftP * D.rateSm;
+             stretchRead(D, l, r);
++            D.wasStretch = true;
++            D.stretchOut = 0;
+           } else {
+             const int64_t i0 = static_cast<int64_t>(D.pos);
+             const float t = static_cast<float>(D.pos - static_cast<double>(i0));
+@@ -894,6 +902,18 @@
+               r = hermite(rm, r0, r1, r2, t);
+             }
+           }
++          if (!((D.keyLock || D.keyShift != 0.f) && !scr)) {
++            // acabou de sair do key-lock: o grão estava até 384 quadros fora do ponto exato; mistura em ~10 ms (sem estalo)
++            if (D.wasStretch) { D.wasStretch = false; D.stretchOut = 480; }
++            if (D.stretchOut > 0) {
++              float l2, r2;
++              stretchRead(D, l2, r2);
++              const float t = static_cast<float>(D.stretchOut) / 480.f;
++              l += (l2 - l) * t;
++              r += (r2 - r) * t;
++              --D.stretchOut;
++            }
++          }
+           D.pos += static_cast<double>(step);
+           if (D.loopOn && D.pos >= static_cast<double>(D.loopEnd)) {
+             const double len = static_cast<double>(D.loopEnd - D.loopStart);
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -201,6 +201,9 @@
+     int64_t prevStart = 0;
+     int64_t gStart[2] = {0, 0};
+     int gPhase[2] = {-1, -1};
++    double gPos[2] = {0.0, 0.0};   // posição de leitura de cada grão (avança grainP por quadro: trocar o tom no meio não dá salto)
++    bool wasStretch = false;       // saiu do key-lock/tom agora: mistura o som esticado com o direto por alguns ms
++    int stretchOut = 0;
+     // stems e tom
+     float stemTarget[4] = {1.f, 1.f, 1.f, 1.f};
+     float stemSm[4] = {1.f, 1.f, 1.f, 1.f};
+diff --git a/app/src/main/cpp/core/fx.h b/app/src/main/cpp/core/fx.h
+--- a/app/src/main/cpp/core/fx.h
++++ b/app/src/main/cpp/core/fx.h
+@@ -36,8 +36,18 @@
+   // Chamado na thread de áudio (ao processar um comando).
+   void set(int type, float amount, double beatSeconds) {
+     if (type != type_) {
+-      clear();
+-      type_ = type;
++      if (type_ == Off || amount_ < 1e-3f) {
++        clear();
++        type_ = type;
++        pend_ = -1;
++      } else {
++        // trocar ou desligar com o efeito soando: baixa a mistura em ~50 ms e só então troca (corte seco dava estalo)
++        pend_ = type; pendAmount_ = amount; pendBeat_ = beatSeconds;
++        target_ = 0.f;
++        return;
++      }
++    } else {
++      pend_ = -1;
+     }
+     target_ = std::min(1.f, std::max(0.f, amount));
+     // eco: uma "colcheia pontuada" fica ruim em andamentos lentos; usa 3/4 de batida, limitada a 1,5 s
+@@ -50,6 +60,14 @@
+   // l, r: amostras de entrada e saída. smooth: coeficiente de suavização por amostra.
+   void process(float& l, float& r, float smooth) {
+     amount_ += (target_ - amount_) * smooth;
++    if (pend_ >= 0 && amount_ < 1e-3f) {
++      const int t = pend_;
++      pend_ = -1;
++      clear();
++      type_ = t;
++      amount_ = 0.f;
++      set(t, pendAmount_, pendBeat_);
++    }
+     if (type_ == Off || (amount_ < 1e-4f && target_ < 1e-4f)) return;
+     const float in[2] = {l, r};
+     float wet[2] = {0.f, 0.f};
+@@ -294,6 +312,9 @@
+   int sr_;
+   int type_ = Off;
+   float target_ = 0.f, amount_ = 0.f;
++  int pend_ = -1;
++  float pendAmount_ = 0.f;
++  double pendBeat_ = 0.5;
+   double echoDelay_ = 0.375;
+   int echoLen_ = 0, echoPos_ = 0;
+   std::vector<float> echo_[2];
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -551,9 +551,6 @@
+         "Use o filtro e o eco para entrar e sair de músicas com suavidade.",
+     "SAMPLERS" to "Sons curtos (sirenes, vozes, batidas) para disparar por cima da mixagem. Os sons prontos já estão nos pads; " +
+         "você pode importar os seus.",
+-    "CONTROLADORA" to "Funciona com a maioria das controladoras DJ, inclusive antigas. Ligue por USB; o app reconhece o modelo e aplica o mapa certo. " +
+-        "No MONITOR você vê o que a controladora está enviando, e o TESTE RÁPIDO conta quantos controles diferentes ela já mexeu. " +
+-        "Se o botão não faz nada, use MAPEAR QUALQUER CONTROLADORA.",
+     "AJUSTES" to "SOM: saída de áudio e latência (comece pela NORMAL; SEGURA se estalar). MIXAGEM: crossfader, pitch, quantize e stems. " +
+         "PRATOS: sensação do vinil. TELA: cores, tom, texto grande, vibração e modo em pé. BACKUP: guarda e restaura sua biblioteca.",
+     "DICAS" to "• Primeiro teste o som no fone antes de tocar para o público. • Se o som picotar, use latência SEGURA e feche outros apps. " +
+@@ -661,13 +658,6 @@
+             if (ready) 1 else -1,
+         ) { if (it == 0) vm.checkUpdateNow() else if (ready) vm.installUpdateNow() }
+     }
+-    Panel("COMPATIBILIDADE") {
+-        Text(
+-            "Funciona com controladoras DJ MIDI (USB ou Bluetooth), inclusive algumas bem antigas. Mapa pronto e conferido: Numark Party Mix Live. " +
+-                "As demais você ensina em poucos toques (MAPEAR › ENSINAR) e o app guarda. Marcas citadas são de seus donos; sem vínculo com elas.",
+-            color = Metal.Text, fontSize = 13.sp,
+-        )
+-    }
+     val clip = androidx.compose.runtime.remember { ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager }
+     fun copy(label: String, text: String) {
+         runCatching { clip?.setPrimaryClip(android.content.ClipData.newPlainText(label, text)); vm.say("$label copiado: $text") }
