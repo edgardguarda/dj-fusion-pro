@@ -194,7 +194,7 @@ new file mode 100644
 +        text = text, modifier = modifier, color = color, fontSize = fontSize, fontStyle = fontStyle,
 +        fontWeight = fontWeight, fontFamily = fontFamily, letterSpacing = letterSpacing, textDecoration = textDecoration,
 +        textAlign = textAlign, lineHeight = lineHeight, overflow = overflow, softWrap = softWrap, maxLines = maxLines,
-+        minLines = minLines, onTextLayout = onTextLayout, style = style,
++        minLines = minLines, onTextLayout = onTextLayout ?: {}, style = style,
 +    )
 +}
 diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
