@@ -1,0 +1,298 @@
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -12,3 +12,17 @@
+ -keep class ai.onnxruntime.** { *; }
+ -dontwarn ai.onnxruntime.**
+ -keep class app.djfusion.audio.SpleeterCore { *; }
++
++# ---- Proteção contra engenharia reversa ----
++# nomes de classes, métodos e campos embaralhados e todas as classes numa pasta só
++-repackageclasses ''
++-allowaccessmodification
++-overloadaggressively
++# mensagens de depuração (Log.v/d/i) são apagadas do APK final
++-assumenosideeffects class android.util.Log {
++    public static int v(...);
++    public static int d(...);
++    public static int i(...);
++}
++# nomes das exceções ficam legíveis no relatório de erros
++-keepnames class * extends java.lang.Throwable
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -12,6 +12,9 @@
+ 
+     <application
+         android:allowBackup="false"
++        android:fullBackupContent="false"
++        android:dataExtractionRules="@xml/data_extraction_rules"
++        android:networkSecurityConfig="@xml/network_security_config"
+         android:icon="@mipmap/ic_launcher"
+         android:roundIcon="@mipmap/ic_launcher_round"
+         android:label="Edgard Guarda DJ Studio"
+diff --git a/app/src/main/cpp/CMakeLists.txt b/app/src/main/cpp/CMakeLists.txt
+--- a/app/src/main/cpp/CMakeLists.txt
++++ b/app/src/main/cpp/CMakeLists.txt
+@@ -15,4 +15,7 @@
+ target_include_directories(djfusion PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+ target_compile_options(djfusion PRIVATE -O3 -Wall -Wextra)
+ target_link_options(djfusion PRIVATE -Wl,-z,max-page-size=16384)
++# Proteção: só as funções JNI ficam visíveis na biblioteca; o resto some da tabela de símbolos e o binário sai sem símbolos
++target_compile_options(djfusion PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections)
++target_link_options(djfusion PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-s)
+ target_link_libraries(djfusion oboe::oboe android log)
+diff --git a/app/src/main/java/app/djfusion/MainActivity.kt b/app/src/main/java/app/djfusion/MainActivity.kt
+--- a/app/src/main/java/app/djfusion/MainActivity.kt
++++ b/app/src/main/java/app/djfusion/MainActivity.kt
+@@ -82,10 +82,7 @@
+         if (savedInstanceState == null) checkPlayUpdate(manual = false)
+         // Tela cheia: barras do sistema escondidas (aparecem com um deslize na borda).
+         WindowCompat.setDecorFitsSystemWindows(window, false)
+-        WindowInsetsControllerCompat(window, window.decorView).apply {
+-            hide(WindowInsetsCompat.Type.systemBars())
+-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+-        }
++        hideSystemBars()
+         // Modo retrato (AJUSTES): a tela gira com o celular; senão fica deitada.
+         requestedOrientation = if (getSharedPreferences("output", MODE_PRIVATE).getBoolean("portrait", false))
+             android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+@@ -123,6 +120,20 @@
+         }
+     }
+ 
++    /** Tela cheia: esconde barra de status e de navegação (voltam com um deslize na borda). */
++    private fun hideSystemBars() {
++        WindowInsetsControllerCompat(window, window.decorView).apply {
++            hide(WindowInsetsCompat.Type.systemBars())
++            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++        }
++    }
++
++    // Depois de uma janela do sistema (instalador, permissão, seletor de arquivos) as barras reapareciam e cobriam o topo do app
++    override fun onWindowFocusChanged(hasFocus: Boolean) {
++        super.onWindowFocusChanged(hasFocus)
++        if (hasFocus) hideSystemBars()
++    }
++
+     /** Atalhos de teclado (teclado Bluetooth/USB). Teclas F não atrapalham quem está digitando na busca. */
+     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+         if (viewModel.keyShortcut(event.keyCode, event.action == android.view.KeyEvent.ACTION_DOWN, event.repeatCount)) return true
+diff --git a/app/src/main/java/app/djfusion/audio/NeuralStems.kt b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+--- a/app/src/main/java/app/djfusion/audio/NeuralStems.kt
++++ b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+@@ -17,7 +17,8 @@
+  */
+ object NeuralStems {
+     private val NAMES = listOf("vocals", "drums", "bass", "other")
+-    private const val BASE = "https://huggingface.co/Best-Practice/spleeter-4stems-onnx/resolve/main/"
++    // versão FIXA do repositório (commit): se o dono do repositório trocar os arquivos depois, o app não baixa o que mudou
++    private const val BASE = "https://huggingface.co/Best-Practice/spleeter-4stems-onnx/resolve/486643021f18a4d057d282fff1d11b89a30e9887/"
+     private const val MIN_BYTES = 15_000_000L
+     private const val MAX_BYTES = 60_000_000L
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -12,7 +12,10 @@
+ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.layout.widthIn
+ import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.horizontalScroll
+ import androidx.compose.foundation.layout.displayCutout
++import androidx.compose.foundation.layout.systemBars
++import androidx.compose.foundation.layout.union
+ import androidx.compose.foundation.layout.mandatorySystemGestures
+ import androidx.compose.foundation.layout.only
+ import androidx.compose.foundation.layout.fillMaxSize
+@@ -53,7 +56,7 @@
+ import app.djfusion.ui.theme.Metal
+ import kotlinx.coroutines.delay
+ 
+-private enum class Screen { LIVE, LIBRARY, AUTODJ, FX, SAMPLER, MIDI, SETTINGS }
++internal enum class Screen { LIVE, LIBRARY, AUTODJ, FX, SAMPLER, MIDI, SETTINGS }
+ 
+ /** Aplica o tamanho de texto escolhido em AJUSTES › TELA (a fonte do sistema continua valendo, e o escolhido soma a ela). */
+ @Composable
+@@ -80,10 +83,56 @@
+         if (maxHeight > maxWidth) {
+             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                 Box(
+-                    Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)
++                    Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                         .padding(bottom = 12.dp),
+                 ) {
+-                    PortraitScreen(vm)
++                    val ctxP = androidx.compose.ui.platform.LocalContext.current
++                    val big = ctxP.resources.configuration.smallestScreenWidthDp >= 600
++                    var menuOpen by remember { mutableStateOf(false) }
++                    // abre uma tela da mesa completa: em tablet ela aparece em pé, redimensionada à largura; no celular a tela deita
++                    val open: (Screen) -> Unit = { target ->
++                        menuOpen = false
++                        screen = target
++                        if (target != Screen.LIVE && !big) vm.setPortrait(false, ctxP as? android.app.Activity)
++                    }
++                    if (screen == Screen.LIVE || !big) {
++                        PortraitScreen(vm, onMenu = { menuOpen = true })
++                    } else {
++                        Column(Modifier.fillMaxSize()) {
++                            Row(
++                                Modifier.fillMaxWidth().height(44.dp).background(Color(0xFF16191D))
++                                    .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
++                                verticalAlignment = Alignment.CenterVertically,
++                            ) {
++                                Tab("MESA", selected = false, enabled = true) { screen = Screen.LIVE }
++                                Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
++                                Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
++                                Tab("EFEITOS", selected = screen == Screen.FX, enabled = true) { screen = Screen.FX }
++                                Tab("SAMPLERS", selected = screen == Screen.SAMPLER, enabled = true) { screen = Screen.SAMPLER }
++                                Tab("CONTROLADORA", selected = screen == Screen.MIDI, enabled = true) { screen = Screen.MIDI }
++                                Tab("AJUSTES", selected = screen == Screen.SETTINGS, enabled = true) { screen = Screen.SETTINGS }
++                            }
++                            // as telas da mesa completa foram desenhadas com 986 dp de largura: aqui são ajustadas à largura da tela em pé
++                            val dens = androidx.compose.ui.platform.LocalDensity.current
++                            val k = (maxWidth.value / 986f).coerceIn(0.4f, 1.2f)
++                            androidx.compose.runtime.CompositionLocalProvider(
++                                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(dens.density * k, 1f),
++                            ) {
++                                Box(Modifier.weight(1f).fillMaxWidth()) {
++                                    when (screen) {
++                                        Screen.LIBRARY -> LibraryScreen(vm)
++                                        Screen.MIDI -> MidiScreen(vm)
++                                        Screen.SAMPLER -> SamplerScreen(vm)
++                                        Screen.FX -> FxScreen(vm)
++                                        Screen.AUTODJ -> AutoDjScreen(vm)
++                                        Screen.SETTINGS -> SettingsScreen(vm)
++                                        else -> {}
++                                    }
++                                }
++                            }
++                        }
++                    }
++                    if (menuOpen) PortraitMenu(onPick = open, onClose = { menuOpen = false })
+                     browser?.let { QuickBrowser(vm, it) }
+                     CueEditOverlay(vm)
+                     MidiAssistBanner(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).fillMaxWidth(0.95f))
+@@ -105,7 +154,7 @@
+         contentColor = MaterialTheme.colorScheme.onBackground,
+     ) {
+         Column(
+-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
++            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+         ) {
+             Row(
+                 Modifier.fillMaxWidth().height(44.dp).background(Color(0xFF16191D)),
+diff --git a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+@@ -1,6 +1,7 @@
+ package app.djfusion.ui
+ 
+ import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
+@@ -33,7 +34,7 @@
+  * essencial (volumes, graves/médios/agudos e crossfader). Para a mesa completa, deite o celular.
+  */
+ @Composable
+-fun PortraitScreen(vm: AppViewModel) {
++fun PortraitScreen(vm: AppViewModel, onMenu: () -> Unit = {}) {
+     val decks by vm.decks.collectAsStateWithLifecycle()
+     val ly by vm.layers.collectAsStateWithLifecycle()
+     val live = vm.live.collectAsStateWithLifecycle()
+@@ -46,13 +47,19 @@
+             MetalButton(
+                 description = if (auto.active) "AUTO DJ ligado. Toque para parar" else "AUTO DJ: o programa escolhe e mixa as músicas sozinho",
+                 onPress = { vm.autoDj.toggle() }, led = Metal.Success, ledOn = auto.active,
+-                modifier = Modifier.width(96.dp).height(36.dp),
++                modifier = Modifier.width(80.dp).height(36.dp),
+             ) { Text("AUTO DJ", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold) }
+-            Spacer(Modifier.width(6.dp))
++            Spacer(Modifier.width(4.dp))
++            MetalButton(
++                description = "Menu: biblioteca, efeitos, samplers, controladora e ajustes",
++                onPress = onMenu,
++                modifier = Modifier.width(66.dp).height(36.dp),
++            ) { Text("MENU", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold) }
++            Spacer(Modifier.width(4.dp))
+             MetalButton(
+                 description = "Voltar para a tela deitada (mesa completa)",
+                 onPress = { vm.setPortrait(false, ctx as? android.app.Activity) },
+-                modifier = Modifier.width(96.dp).height(36.dp),
++                modifier = Modifier.width(72.dp).height(36.dp),
+             ) { Text("DEITAR", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold) }
+         }
+         for (deck in ly) PortraitWave(vm, deck, decks[deck], live)
+@@ -178,3 +185,32 @@
+         )
+     }
+ }
++
++/** Menu da tela em pé: leva às outras telas do app (a mesa completa fica deitada no celular; no tablet abre em pé). */
++@Composable
++fun PortraitMenu(onPick: (Screen) -> Unit, onClose: () -> Unit) {
++    val items = listOf(
++        "BIBLIOTECA" to Screen.LIBRARY, "AUTO DJ" to Screen.AUTODJ, "EFEITOS" to Screen.FX,
++        "SAMPLERS" to Screen.SAMPLER, "CONTROLADORA" to Screen.MIDI, "AJUSTES" to Screen.SETTINGS,
++    )
++    Box(
++        Modifier.fillMaxSize().background(Color(0xCC000000))
++            .clickable(interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource(), indication = null) { onClose() },
++        contentAlignment = Alignment.Center,
++    ) {
++        Column(
++            Modifier.fillMaxWidth(0.8f).background(Color(0xFF16191D), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(14.dp),
++            verticalArrangement = Arrangement.spacedBy(8.dp),
++        ) {
++            Text("IR PARA", color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
++            for ((label, target) in items) {
++                MetalButton("Abrir $label", { onPick(target) }, modifier = Modifier.fillMaxWidth().height(46.dp)) {
++                    Text(label, color = Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
++                }
++            }
++            MetalButton("Fechar o menu", onClose, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("FECHAR", color = Metal.TextMuted, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
++            }
++        }
++    }
++}
+diff --git a/app/src/main/res/xml/data_extraction_rules.xml b/app/src/main/res/xml/data_extraction_rules.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/xml/data_extraction_rules.xml
+@@ -0,0 +1,18 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Nada do app (biblioteca, mapas, configurações) vai para backup na nuvem nem para transferência entre aparelhos. -->
++<data-extraction-rules>
++    <cloud-backup>
++        <exclude domain="root" />
++        <exclude domain="file" />
++        <exclude domain="database" />
++        <exclude domain="sharedpref" />
++        <exclude domain="external" />
++    </cloud-backup>
++    <device-transfer>
++        <exclude domain="root" />
++        <exclude domain="file" />
++        <exclude domain="database" />
++        <exclude domain="sharedpref" />
++        <exclude domain="external" />
++    </device-transfer>
++</data-extraction-rules>
+diff --git a/app/src/main/res/xml/network_security_config.xml b/app/src/main/res/xml/network_security_config.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/xml/network_security_config.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Só conexões seguras (HTTPS) e só com os certificados do sistema: nada de HTTP aberto nem de certificado instalado por terceiros. -->
++<network-security-config>
++    <base-config cleartextTrafficPermitted="false">
++        <trust-anchors>
++            <certificates src="system" />
++        </trust-anchors>
++    </base-config>
++</network-security-config>
