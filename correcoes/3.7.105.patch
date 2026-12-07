@@ -1,0 +1,68 @@
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -775,12 +775,14 @@
+     const float f = D.filterSm;
+     int mode = 0;
+     double fc = 0;
+-    if (f < 0.48f) {
+-      mode = 1;
+-      fc = 20000.0 * std::pow(60.0 / 20000.0, (0.5 - f) / 0.5);
+-    } else if (f > 0.52f) {
+-      mode = 2;
+-      fc = 20.0 * std::pow(8000.0 / 20.0, (f - 0.5) / 0.5);
++    // o filtro entra e sai com a mistura subindo de 0 a 1 nos 3% do botão em volta do centro: passar pelo meio (de passa-baixas
++    // para passa-altas) não troca o filtro de uma vez, que dava um degrau no som
++    const float dev = std::fabs(f - 0.5f);
++    if (dev >= 0.0015f) {
++      mode = f < 0.5f ? 1 : 2;
++      fc = f < 0.5f ? 20000.0 * std::pow(60.0 / 20000.0, (0.5 - f) / 0.5)
++                    : 20.0 * std::pow(8000.0 / 20.0, (f - 0.5) / 0.5);
++      D.filterW = std::min(1.f, (dev - 0.0015f) / 0.03f);
+     }
+     if (mode == 0) {
+       D.svfIc1[0] = D.svfIc1[1] = D.svfIc2[0] = D.svfIc2[1] = 0.f;
+@@ -902,6 +904,22 @@
+               r = hermite(rm, r0, r1, r2, t);
+             }
+           }
++          if (D.loopOn && !scr && !(D.keyLock || D.keyShift != 0.f)) {
++            // ~2,7 ms antes do fim do loop mistura com o som que vem antes do início: a volta não estala
++            constexpr double kLoopXf = 128.0;
++            const double toEnd = static_cast<double>(D.loopEnd) - D.pos;
++            const double len = static_cast<double>(D.loopEnd - D.loopStart);
++            if (toEnd > 0.0 && toEnd < kLoopXf && len > 2.0 * kLoopXf) {
++              const int64_t j = static_cast<int64_t>(D.pos - len);
++              if (j >= 0) {
++                float l2, r2;
++                frameAt(D, j, l2, r2);
++                const float t = static_cast<float>(1.0 - toEnd / kLoopXf);
++                l += (l2 - l) * t;
++                r += (r2 - r) * t;
++              }
++            }
++          }
+           if (!((D.keyLock || D.keyShift != 0.f) && !scr)) {
+             // acabou de sair do key-lock: o grão estava até 384 quadros fora do ponto exato; mistura em ~10 ms (sem estalo)
+             if (D.wasStretch) { D.wasStretch = false; D.stretchOut = 480; }
+@@ -975,7 +993,8 @@
+           const float v2 = D.svfIc2[c] + D.svfA2 * D.svfIc1[c] + D.svfA3 * v3;
+           D.svfIc1[c] = 2.f * v1 - D.svfIc1[c];
+           D.svfIc2[c] = 2.f * v2 - D.svfIc2[c];
+-          *ch[c] = D.filterMode == 1 ? v2 : x - D.svfK * v1 - v2;
++          const float y = D.filterMode == 1 ? v2 : x - D.svfK * v1 - v2;
++          *ch[c] = x + (y - x) * D.filterW;
+         }
+       }
+ 
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -181,6 +181,7 @@
+     float filterKnob = 0.5f, filterSm = 0.5f;
+     float svfIc1[2] = {0, 0}, svfIc2[2] = {0, 0};
+     float svfA1 = 0, svfA2 = 0, svfA3 = 0, svfK = 1.f;
++    float filterW = 1.f;                    // mistura do filtro (0 seco, 1 todo): entra devagar ao sair do centro do botão
+     int filterMode = 0;                     // 0 desligado, 1 passa-baixas, 2 passa-altas
+     bool loopOn = false;
+     int64_t loopStart = 0, loopEnd = 0;
