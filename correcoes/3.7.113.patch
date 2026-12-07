@@ -1,0 +1,25 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -166,7 +166,7 @@
+                 verticalAlignment = Alignment.CenterVertically,
+             ) {
+                 BrandTitle()
+-                Row(Modifier.weight(1f).fillMaxHeight().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
++                Row(Modifier.weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                 Tab("DJ LIVE", selected = screen == Screen.LIVE, enabled = true) { screen = Screen.LIVE }
+                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
+@@ -261,10 +261,10 @@
+             .drawBehind {
+                 if (selected) drawRect(Metal.DeckA, Offset(0f, size.height - 3.dp.toPx()), Size(size.width, 3.dp.toPx()))
+             }
+-            .padding(horizontal = 5.dp),
++            .padding(horizontal = 4.dp),
+         contentAlignment = Alignment.Center,
+     ) {
+-        Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
++        Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+     }
+ }
+ 
