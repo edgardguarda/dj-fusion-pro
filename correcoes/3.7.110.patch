@@ -1,0 +1,35 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1131,10 +1131,13 @@
+             rule.runOnUiThread { a.setStyleChoice(0); a.setBeatsChoice(0); a.setMode(0); a.setEnergyMode(0) }
+             check(a.modeSet.value == setOf(0) && a.energySet.value == setOf(0) && a.beatsSet.value == setOf(0), "voltar ao padrão")
+         }
+-        step("BATIDA NEURAL: baixa o modelo e registra o SHA-256 para fixar na próxima versão") {
++        step("BATIDA NEURAL: o modelo baixado confere com o SHA-256 fixado") {
+             // sem internet no emulador isto só registra o motivo; não reprova
+             val err = runCatching { app.djfusion.audio.BeatThis.download(ctx) }.getOrElse { it.message }
+             log("info  BeatThis download: ${err ?: "ok"} · sha256=${app.djfusion.audio.BeatThis.modelSha256(ctx)} · bytes=${app.djfusion.audio.BeatThis.modelFile(ctx).length()}")
++            check(err == null || !err.contains("não confere"), "modelo diferente do fixado: $err")
++            // o emulador tem pouca memória: os outros passos seguem com a detecção clássica, como antes
++            app.djfusion.audio.BeatThis.modelFile(ctx).delete()
+         }
+         step("AUTO DJ: 15 estilos de transição aceitos e guardados") {
+             val a = vm.autoDj
+diff --git a/app/src/main/java/app/djfusion/audio/BeatThis.kt b/app/src/main/java/app/djfusion/audio/BeatThis.kt
+--- a/app/src/main/java/app/djfusion/audio/BeatThis.kt
++++ b/app/src/main/java/app/djfusion/audio/BeatThis.kt
+@@ -30,10 +30,10 @@
+ object BeatThis {
+     private const val MODEL_URL = "https://huggingface.co/ashudesai/songbird-models/resolve/main/small0.onnx"
+     /**
+-     * SHA-256 esperado do modelo. Vazio = ainda não fixado (o teste automático registra o valor real no relatório,
+-     * e a próxima versão o fixa aqui). Com valor, um arquivo diferente é recusado.
++     * SHA-256 esperado do modelo. Valor medido no download de 7/12/2026 (10 401 044 bytes), com o arquivo vindo por HTTPS da
++     * origem. Um arquivo diferente é recusado.
+      */
+-    private const val EXPECTED_SHA256 = ""
++    private const val EXPECTED_SHA256 = "c462b064a4033050ca6a5354bf866ff4610ab1fd8f1dec1e494b20b22d870aea"
+     private const val MIN_BYTES = 4_000_000L
+     private const val MAX_BYTES = 40_000_000L
+ 
