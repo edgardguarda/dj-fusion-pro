@@ -1,0 +1,24 @@
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -663,7 +663,7 @@
+     // o centro do grão (fase kHop, lida na velocidade grainP) deve cair onde a música estará daqui a kHop quadros
+     s = static_cast<int64_t>(D.pos + static_cast<double>(kHop) * (static_cast<double>(D.rateSm) - D.grainP));
+     const int64_t target = D.prevStart + static_cast<int64_t>(kHop * D.grainP);
+-    constexpr int kLen = 1024, kStride = 2, kWin = 384, kCoarse = 8;   // 1024 quadros (21 ms) cobrem um ciclo inteiro de grave de 50 Hz
++    constexpr int kLen = 512, kStride = 2, kWin = 384, kCoarse = 8;   // 1024 quadros (21 ms) cobrem um ciclo inteiro de grave de 50 Hz
+     auto mid = [&](int64_t i) { return static_cast<float>(pcm[2 * i]) + static_cast<float>(pcm[2 * i + 1]); };
+     auto score = [&](int64_t cand) {
+       float dot = 0.f, en = 1e-3f;
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2353,7 +2353,7 @@
+                 }
+                 val mp = NativeEngine.nativeMasterPeak()
+                 if (mp >= 0.88f) { clipHits++; lastClipAt = android.os.SystemClock.elapsedRealtime() }
+-                _live.value = LiveUi(lives, mp, if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f, NativeEngine.nativeMasterLufs(), NativeEngine.nativeLimiterDb())
++                _live.value = LiveUi(lives, mp, if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f)
+                 _decks.update { list ->
+                     list.mapIndexed { i, d ->
+                         val flags = states[i][0]
