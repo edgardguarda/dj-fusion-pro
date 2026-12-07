@@ -1,0 +1,170 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -166,7 +166,7 @@
+                 verticalAlignment = Alignment.CenterVertically,
+             ) {
+                 BrandTitle()
+-                Row(Modifier.weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
++                Row(Modifier.weight(1f).fillMaxHeight().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                 Tab("DJ LIVE", selected = screen == Screen.LIVE, enabled = true) { screen = Screen.LIVE }
+                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
+@@ -181,7 +181,7 @@
+                     description = if (auto.active) "AUTO DJ ligado. Toque para parar" else "AUTO DJ: o programa escolhe e mixa as músicas sozinho",
+                     onPress = { vm.autoDj.toggle() },
+                     led = Metal.Success, ledOn = auto.active,
+-                    modifier = Modifier.width(104.dp).height(44.dp),
++                    modifier = Modifier.width(92.dp).height(44.dp),
+                 ) {
+                     Column(Modifier.align(Alignment.Center).padding(horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                         Text("AUTO DJ", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+@@ -189,7 +189,7 @@
+                     }
+                 }
+                 Spacer(Modifier.width(6.dp))
+-                LockButton(vm, Modifier.width(64.dp).height(44.dp))
++                LockButton(vm, Modifier.width(58.dp).height(44.dp))
+                 Spacer(Modifier.width(6.dp))
+                 RecordButton(vm, recSince)
+                 Spacer(Modifier.width(6.dp))
+@@ -264,7 +264,7 @@
+             .padding(horizontal = 5.dp),
+         contentAlignment = Alignment.Center,
+     ) {
+-        Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++        Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+     }
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -27,6 +27,7 @@
+ /** Seções da tela AJUSTES: uma de cada vez, escolhida na coluna da esquerda. */
+ private val SETTINGS_SECTIONS = listOf(
+     "SOM" to "Saída de áudio, fone e latência",
++    "IDIOMA" to "Escolha a língua do app",
+     "MIXAGEM" to "Crossfader, pitch, quantize, cues automáticas e proteção",
+     "PRATOS" to "Vinil e como o prato da tela responde",
+     "TELA" to "Cores das ondas, tom, tempo e modo em pé",
+@@ -40,18 +41,21 @@
+ @Composable
+ fun SettingsScreen(vm: AppViewModel) {
+     var section by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(0) }
+-    Row(Modifier.fillMaxSize().background(Metal.Bg).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+-        Column(Modifier.width(210.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
++    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Metal.Bg)) {
++    // tela baixa (celular deitado): a lista da esquerda mostra só o título, para caber sem rolar
++    val compact = maxHeight < 520.dp
++    Row(Modifier.fillMaxSize().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
++        Column(Modifier.width(if (compact) 168.dp else 210.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
+             for ((i, sec) in SETTINGS_SECTIONS.withIndex()) {
+                 MetalButton(
+                     description = "Seção de ajustes ${sec.first}: ${sec.second}",
+                     onPress = { section = i },
+                     led = Metal.DeckA, ledOn = section == i,
+-                    modifier = Modifier.fillMaxWidth().height(50.dp),
++                    modifier = Modifier.fillMaxWidth().height(if (compact) 40.dp else 50.dp),
+                 ) {
+                     Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp)) {
+                         Text(sec.first, color = if (section == i) androidx.compose.ui.graphics.Color.White else Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+-                        Text(sec.second, color = Metal.TextMuted, fontSize = 11.sp, maxLines = 1)
++                        if (!compact) Text(sec.second, color = Metal.TextMuted, fontSize = 11.sp, maxLines = 1)
+                     }
+                 }
+             }
+@@ -62,16 +66,18 @@
+         ) {
+             when (section) {
+                 0 -> { OutputPanel(vm); LatencyPanel(vm) }
+-                1 -> { MixPanel(vm); StemsAiPanel(vm); PitchPanel(vm); QuantizePanel(vm) }
+-                2 -> { PlattersPanel(vm); SkinPanel(vm) }
+-                3 -> { LanguagePanel(); WavePanel(); DisplayPanel(vm); AccessPanel(); StemsPanel(vm); MacrosPanel(vm); ProfilesPanel(vm) }
+-                4 -> HistoryPanel(vm)
+-                5 -> BackupPanel(vm)
+-                6 -> { StartPanel(vm); HelpPanel() }
++                1 -> LanguagePanel()
++                2 -> { MixPanel(vm); StemsAiPanel(vm); PitchPanel(vm); QuantizePanel(vm) }
++                3 -> { PlattersPanel(vm); SkinPanel(vm) }
++                4 -> { WavePanel(); DisplayPanel(vm); AccessPanel(); StemsPanel(vm); MacrosPanel(vm); ProfilesPanel(vm) }
++                5 -> HistoryPanel(vm)
++                6 -> BackupPanel(vm)
++                7 -> { StartPanel(vm); HelpPanel() }
+                 else -> AboutPanel(vm)
+             }
+         }
+     }
++    }
+ }
+ 
+ @Composable
+@@ -256,7 +262,7 @@
+     val cur = I18n.preference()
+     Panel("IDIOMA / LANGUAGE") {
+         ChoiceRow(
+-            I18n.LANGS.map { (code, name) -> (if (code == "auto") "AUTO" else name) to "Idioma: ${if (code == "auto") "automático, o do Android" else name}" },
++            I18n.LANGS.map { (code, name) -> (if (code == "auto") "AUTOMÁTICO" else name) to "Idioma: ${if (code == "auto") "automático, o do Android" else name}" },
+             I18n.LANGS.indexOfFirst { it.first == cur }.coerceAtLeast(0),
+         ) { I18n.set(ctx, I18n.LANGS[it].first) }
+         Text("Automático segue o idioma do Android. Textos ainda sem tradução aparecem em português.", color = Metal.TextMuted, fontSize = 12.sp)
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -849,3 +849,6 @@
+ 952f1ae4	新版本已下载。音乐停止时请安装。
+ fba7cda2	你已经是最新版本。
+ f9fa8366	无法查询Play商店（应用通过文件安装或没有网络）。
++ed30998a	语言
++48cddb5c	选择应用语言
++c44a7508	自动
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -849,3 +849,6 @@
+ 952f1ae4	Nuova versione scaricata. Installala quando la musica è ferma.
+ fba7cda2	Hai già la versione più recente.
+ f9fa8366	Impossibile consultare il Play Store (app installata da file o senza internet).
++ed30998a	LINGUA
++48cddb5c	Scegli la lingua dell'app
++c44a7508	AUTOMATICO
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -849,3 +849,6 @@
+ 952f1ae4	New version downloaded. Install it when the music is stopped.
+ fba7cda2	You already have the newest version.
+ f9fa8366	Couldn't check the Play Store (app installed from a file, or no internet).
++ed30998a	LANGUAGE
++48cddb5c	Choose the app language
++c44a7508	AUTOMATIC
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -849,3 +849,6 @@
+ 952f1ae4	新しいバージョンをダウンロードしました。音楽が止まっているときにインストールしてください。
+ fba7cda2	すでに最新バージョンです。
+ f9fa8366	Play ストアを確認できませんでした（ファイルからインストールしたアプリ、またはインターネット未接続）。
++ed30998a	言語
++48cddb5c	アプリの言語を選択
++c44a7508	自動
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -849,3 +849,6 @@
+ 952f1ae4	Nouvelle version téléchargée. Installez-la quand la musique est arrêtée.
+ fba7cda2	Vous avez déjà la version la plus récente.
+ f9fa8366	Impossible de consulter le Play Store (app installée par fichier ou sans Internet).
++ed30998a	LANGUE
++48cddb5c	Choisissez la langue de l'app
++c44a7508	AUTOMATIQUE
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -849,3 +849,6 @@
+ 952f1ae4	Versión nueva descargada. Instálala cuando la música esté detenida.
+ fba7cda2	Ya tienes la versión más nueva.
+ f9fa8366	No se pudo consultar Play Store (app instalada por archivo o sin internet).
++ed30998a	IDIOMA
++48cddb5c	Elige el idioma de la app
++c44a7508	AUTOMÁTICO
