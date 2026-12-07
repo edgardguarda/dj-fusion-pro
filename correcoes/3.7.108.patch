@@ -1,0 +1,491 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1757,6 +1757,22 @@
+             shot("autodj_tela")
+             tab("DJ LIVE")
+         }
++        step("AUTO DJ: respeita a pausa do DJ (não religa sozinho) e a TRAVA liga e desliga") {
++            waitFor(60_000, "AUTO DJ esperando a próxima") { vm.autoDj.state.value.active && !vm.autoDj.state.value.mixing && vm.autoDj.state.value.status.startsWith("Próxima") }
++            val cur = vm.decks.value.indexOfFirst { it.playing }
++            check(cur >= 0, "nenhum deck tocando")
++            rule.runOnUiThread { vm.togglePlay(cur) }
++            waitFor(3000, "AUTO DJ entrar em espera") { vm.autoDj.state.value.held }
++            SystemClock.sleep(4500)   // mais que os 2,5 s em que ele antes religava sozinho
++            check(!vm.decks.value[cur].playing, "o AUTO DJ religou a música depois da pausa do DJ")
++            check(vm.autoDj.state.value.active, "o AUTO DJ desligou na pausa")
++            rule.runOnUiThread { vm.setLocked(true) }
++            check(vm.locked.value, "a trava não ligou")
++            rule.runOnUiThread { vm.setLocked(false) }
++            check(!vm.locked.value, "a trava não desligou")
++            rule.runOnUiThread { vm.togglePlay(cur) }
++            waitFor(3000, "AUTO DJ voltar a conduzir") { !vm.autoDj.state.value.held && vm.decks.value[cur].playing }
++        }
+         step("AUTO DJ: FILA (tocar em seguida) e PARAR SOZINHO depois de N músicas") {
+             waitFor(60_000, "AUTO DJ esperando a próxima") { vm.autoDj.state.value.active && !vm.autoDj.state.value.mixing && vm.autoDj.state.value.status.startsWith("Próxima") }
+             val busy = vm.decks.value.map { it.trackId } + listOfNotNull(vm.autoDj.plan.value.next?.row?.id)
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -65,7 +65,12 @@
+     val extra = when (DisplayPrefs.textSize) { 1 -> 1.15f; 2 -> 1.3f; else -> 1f }
+     androidx.compose.runtime.CompositionLocalProvider(
+         androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, d.fontScale * extra),
+-    ) { AppRootInner(vm) }
++    ) {
++        Box(Modifier.fillMaxSize()) {
++            AppRootInner(vm)
++            LockOverlay(vm)
++        }
++    }
+ }
+ 
+ @Composable
+@@ -185,6 +190,8 @@
+                     }
+                 }
+                 Spacer(Modifier.width(6.dp))
++                LockButton(vm, Modifier.width(58.dp).height(36.dp))
++                Spacer(Modifier.width(6.dp))
+                 RecordButton(vm, recSince)
+                 Spacer(Modifier.width(6.dp))
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -377,7 +377,7 @@
+     val midi = MidiHub(app, onPreset = {
+         jog.setTicksPerRev(Dj2go2Touch.TICKS_PER_REV)
+         say("Mapa de fábrica da Numark DJ2GO2 Touch aplicado: prato, play, cue, sync, pads e faders.")
+-    }) { id, v -> onMidi(id, v) }.also { h ->
++    }) { id, v -> if (!_locked.value) onMidi(id, v) }.also { h ->
+         h.onConnected = { h.resetLeds() }
+         h.onUnknownDevice = { n ->
+             // controladora sem mapa pronto: abre o passo a passo sozinho, uma vez por aparelho
+@@ -387,6 +387,16 @@
+         h.onPresetApplied = { n, c -> say("Mapa pronto aplicado: $n ($c controles). Ajuste o que precisar em CONTROLADORA › MAPEAR.") }
+     }
+ 
++    /** TRAVA: com ela ligada, toque na tela, controladora e teclado são ignorados (a mesa segue tocando sozinha). */
++    private val _locked = MutableStateFlow(false)
++    val locked: StateFlow<Boolean> = _locked.asStateFlow()
++    fun setLocked(on: Boolean) {
++        if (_locked.value == on) return
++        _locked.value = on
++        autoDj.note(if (on) "TRAVA ligada" else "TRAVA desligada")
++        say(if (on) "Mesa TRAVADA. Para destravar, segure o botão DESTRAVAR por 2 segundos." else "Mesa destravada. Você está no comando.")
++    }
++
+     private fun onMidi(id: String, v: Float) {
+         val tg = app.djfusion.midi.MidiTargets.get(id)
+         if (tg != null && tg.continuous && !tg.relative && !takeover(id, v)) return
+@@ -1272,6 +1282,7 @@
+      * Devolve true se a tecla foi usada.
+      */
+     fun keyShortcut(keyCode: Int, down: Boolean, repeat: Int): Boolean {
++        if (_locked.value) return true
+         val k = keyCode - android.view.KeyEvent.KEYCODE_F1       // 0 = F1
+         if (k !in 0..10) return false
+         if (k in 0..7) {
+@@ -2428,7 +2439,8 @@
+             viewModelScope.launch { pending.join(); delay(30); NativeEngine.nativePlay(deck) }
+             return
+         }
+-        if ((st[0] and 2L) != 0L) { autoDj.note("deck ${deckName(deck)} pausado pelo botão PLAY/PAUSE (tela ou controladora)"); NativeEngine.nativePause(deck); return }
++        if ((st[0] and 2L) != 0L) { autoDj.note("deck ${deckName(deck)} pausado pelo botão PLAY/PAUSE (tela ou controladora)"); autoDj.userPaused(deck); NativeEngine.nativePause(deck); return }
++        autoDj.userPlayed(deck)
+         // deck com SYNC travado que vai começar a tocar: entra já na batida do outro (antes só corrigia aos poucos)
+         if (_decks.value[deck].syncLock) alignToRef(deck)
+         NativeEngine.nativePlay(deck)
+@@ -2480,7 +2492,7 @@
+         val st = LongArray(4)
+         NativeEngine.nativeDeckState(deck, st)
+         val playing = (st[0] and 2L) != 0L
+-        if (playing && !cueHeld[deck]) { NativeEngine.nativeCue(deck); return }
++        if (playing && !cueHeld[deck]) { autoDj.userPaused(deck); NativeEngine.nativeCue(deck); return }
+         if (!playing) {
+             val snapped = snapToBeat(d, st[1])
+             if (snapped != st[1] && kotlin.math.abs(snapped - st[1]) < NativeEngine.SAMPLE_RATE / 4) {
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -23,6 +23,8 @@
+  * ajusta o andamento dela ao da que está tocando (com key-lock, sem mudar o tom), entra com a batida alinhada
+  * e faz a mixagem com crossfader e troca dos graves. Perto de um tom que choca, a mixagem é curta.
+  */
++private const val MAX_STYLE = 13   // maior número de estilo de transição
++
+ class AutoDj(
+     private val vm: AppViewModel,
+     private val scope: CoroutineScope,
+@@ -42,7 +44,7 @@
+     val autoKey: StateFlow<Boolean> = _autoKey.asStateFlow()
+ 
+     fun setStyleChoice(v: Int) {
+-        _styleChoice.value = v.coerceIn(0, 10); prefs.edit().putInt("style", _styleChoice.value).apply()
++        _styleChoice.value = v.coerceIn(0, MAX_STYLE); prefs.edit().putInt("style", _styleChoice.value).apply()
+         _styleSet.value = setOf(_styleChoice.value); saveSet("styleSet", _styleSet.value)
+     }
+ 
+@@ -57,7 +59,7 @@
+     /** Escolhe um item do conjunto, alternando a cada música tocada. */
+     private fun rotate(set: Set<Int>): Int { val l = set.sorted(); return l[playedCount % l.size] }
+ 
+-    private val _styleSet = MutableStateFlow(loadSet("styleSet", _styleChoice.value, 10))
++    private val _styleSet = MutableStateFlow(loadSet("styleSet", _styleChoice.value, MAX_STYLE))
+     /** Estilos de transição marcados (vários: o AUTO DJ alterna entre eles). */
+     val styleSet: StateFlow<Set<Int>> = _styleSet.asStateFlow()
+     fun toggleStyle(v: Int) {
+@@ -111,7 +113,7 @@
+         Profile("LOUNGE", "Músicas calmas, mixagens longas e suaves.", 1.0, 1.4, 2.0, { _ -> 0.30f }, listOf(1, 6), 32),
+         Profile("RÁDIO", "Uma depois da outra com fade curto, como rádio.", 0.6, 0.6, 0.8, null, listOf(6), 8),
+         Profile("PROGRESSIVO", "Energia subindo bem devagar, mixagens longas de 32 batidas.", 1.2, 1.4, 2.0, { n -> (0.30f + 0.03f * n).coerceAtMost(0.9f) }, listOf(1, 2), 32),
+-        Profile("CRIATIVO", "Varia as transições (graves, filtro, eco, reverb, loop, stems, drop).", 1.0, 1.0, 1.0, null, listOf(1, 2, 3, 8, 9, 4, 10), 32),
++        Profile("CRIATIVO", "Varia as transições (graves, filtro, eco, reverb, loop, stems, drop).", 1.0, 1.0, 1.0, null, listOf(1, 2, 11, 3, 8, 12, 9, 13, 4, 10), 32),
+         Profile("PERSONALIZADO", "Você escolhe o peso de cada critério.", 1.0, 1.0, 1.0, null, emptyList(), 0),
+         // novo no fim da lista: o modo escolhido antes (guardado pelo número) continua o mesmo
+         Profile("POR GÊNERO", "Fica no mesmo gênero musical (etiqueta do arquivo: Pop, Rock, House…); só troca de gênero se não houver outra boa.", 1.0, 1.0, 0.8, null, emptyList(), 0, wGenre = 3.0),
+@@ -227,6 +229,7 @@
+     fun mixNow() {
+         if (job?.isActive != true) { vm.say("Ligue o AUTO DJ primeiro."); return }
+         if (_state.value.mixing) { vm.say("AUTO DJ: já está mixando."); return }
++        if (held) { vm.say("AUTO DJ em espera: você pausou. Aperte PLAY primeiro."); return }
+         mixNowFlag = true
+         vm.say("AUTO DJ: mixando agora, no próximo compasso.")
+     }
+@@ -249,7 +252,7 @@
+     val overrideTick: StateFlow<Int> = _overrideTick.asStateFlow()
+     fun overrideOf(a: Long, b: Long): Pair<Int, Int> = overrides["$a>$b"] ?: (0 to 0)
+     fun setOverride(a: Long, b: Long, beats: Int, style: Int) {
+-        if (beats == 0 && style == 0) overrides.remove("$a>$b") else overrides["$a>$b"] = beats to style.coerceIn(0, 10)
++        if (beats == 0 && style == 0) overrides.remove("$a>$b") else overrides["$a>$b"] = beats to style.coerceIn(0, MAX_STYLE)
+         prefs.edit().putString("pairOverrides", overrides.entries.joinToString(";") { "${it.key}=${it.value.first}:${it.value.second}" }).apply()
+         _overrideTick.value++
+     }
+@@ -284,13 +287,30 @@
+     fun toggleAutoKey() { _autoKey.value = !_autoKey.value; prefs.edit().putBoolean("autoKey", _autoKey.value).apply() }
+ 
+ 
+-    data class State(val active: Boolean = false, val status: String = "", val mixing: Boolean = false)
++    data class State(val active: Boolean = false, val status: String = "", val mixing: Boolean = false, val held: Boolean = false)
+ 
+     private val _state = MutableStateFlow(State())
+     val state: StateFlow<State> = _state.asStateFlow()
+     private var job: Job? = null
+     private val history = ArrayDeque<Long>()
+ 
++    /** Você assumiu: pausou um deck com o AUTO DJ ligado. Enquanto estiver assim ele NÃO religa a música nem começa mixagem sozinho. */
++    @Volatile private var held = false
++    fun userPaused(deck: Int) {
++        if (job?.isActive != true || held) return
++        held = true
++        _state.update { it.copy(held = true) }
++        trace("VOCÊ pausou o deck ${AppViewModel.deckName(deck)}: o AUTO DJ fica em espera e não religa nada · ${decksNow()}")
++        vm.say("AUTO DJ em espera: você pausou. Aperte PLAY para ele continuar.")
++    }
++    fun userPlayed(deck: Int) {
++        if (!held) return
++        held = false
++        _state.update { it.copy(held = false) }
++        trace("VOCÊ deu PLAY no deck ${AppViewModel.deckName(deck)}: o AUTO DJ volta a conduzir")
++        if (job?.isActive == true) vm.say("AUTO DJ voltou a conduzir.")
++    }
++
+     fun toggle() {
+         if (job?.isActive == true) stop() else start()
+     }
+@@ -298,6 +318,7 @@
+     fun stop() {
+         job?.cancel()
+         job = null
++        held = false
+         mixNowFlag = false
+         NativeEngine.nativeSetCrossfaderCurve(vm.xfCurve.value)   // se parou no meio de uma mixagem, volta a curva do DJ
+         _state.value = State()
+@@ -307,6 +328,7 @@
+ 
+     fun start() {
+         if (job?.isActive == true) return
++        held = false
+         _state.value = State(true, "Preparando…")
+         playedCount = 0
+         startedAt = System.currentTimeMillis()
+@@ -521,6 +543,9 @@
+                 8 -> Style.REVERB
+                 9 -> Style.LOOP
+                 10 -> Style.DROP
++                11 -> Style.FILTERX
++                12 -> Style.WASH
++                13 -> Style.ROLL
+                 else -> when {
+                     k == null || dist >= 3 || shaky -> Style.ECHO      // sem compatibilidade: transição segura
+                     prof.styles.isNotEmpty() -> {
+@@ -544,7 +569,8 @@
+                         val dE = dn.energy - dc.energy
+                         when {
+                             dE > 0.25f && st != Style.STEMS && dropOf(dn, k) > 0 -> Style.DROP
+-                            dE < -0.25f && st == Style.EQ -> Style.FILTER
++                            dE < -0.25f && st == Style.EQ -> if (playedCount % 2 == 0) Style.FILTER else Style.WASH
++                            st == Style.EQ && playedCount % 4 == 3 -> Style.FILTERX      // variedade: de vez em quando o filtro cruzado
+                             else -> st
+                         }
+                     } else st
+@@ -574,7 +600,7 @@
+                     // sem mixagem: a próxima entra quando a atual acabar
+                     val left = remainingSec(cur)
+                     status("Próxima: ${next.title} · entra no fim (${left.toInt()} s)")
+-                    if (!now.playing || left < 0.03) { plan = vm.live.value.decks[cur].positionFrames to 4; break }
++                    if (!held && (!now.playing || left < 0.03)) { plan = vm.live.value.decks[cur].positionFrames to 4; break }
+                     delay(if (left < 1.0) 5 else 200)
+                     continue
+                 }
+@@ -583,9 +609,10 @@
+                 if (locked == null && waitSec < 1.5 && waitSec > 0.0) locked = plan
+                 // o DJ pulou a música para depois do ponto travado (seek, hot cue): planeja de novo
+                 if (locked != null && waitSec < -3.0) { locked = null; lockedNow = false; continue }
+-                val ended = !now.playing && remainingSec(cur) < 0.5
++                val ended = !now.playing && remainingSec(cur) < 0.5 && !held
+                 // a atual parou no meio (pausa, perda do som, toque errado) e ninguém desligou o AUTO DJ: retoma em vez de esperar para sempre
+-                if (!now.playing && !ended) {
++                if (held) stalledSince = -1L        // você pausou: o AUTO DJ respeita e não religa
++                else if (!now.playing && !ended) {
+                     if (stalledSince < 0L) stalledSince = System.nanoTime()
+                     else if (System.nanoTime() - stalledSince > 2_500_000_000L && now.loaded) {
+                         trace("a atual (${AppViewModel.deckName(cur)}) estava parada há 2,5 s (sem pausa do DJ): retomando · ${decksNow()}")
+@@ -599,7 +626,8 @@
+                     trace("aguardando a troca em ${waitSec.toInt()} s · ${decksNow()}")
+                 }
+                 status(
+-                    "Próxima: ${next.title} · ${_plan.value.next?.compat ?: 50}% compatível (${keyText(dn)}, ${bpmText(dn)}, ${styleName(style)}) · entra em ${waitSec.coerceAtLeast(0.0).toInt()} s",
++                    if (held) "Em espera: você pausou. Aperte PLAY para continuar"
++                    else "Próxima: ${next.title} · ${_plan.value.next?.compat ?: 50}% compatível (${keyText(dn)}, ${bpmText(dn)}, ${styleName(style)}) · entra em ${waitSec.coerceAtLeast(0.0).toInt()} s",
+                 )
+                 if (ended || waitSec <= 0.012) break
+                 if (replaceWith != null && waitSec > 4.0) break
+@@ -631,11 +659,11 @@
+ 
+     // ------------------------------------------------------------------- mixagem
+ 
+-    private enum class Style { EQ, FILTER, ECHO, STEMS, CUT, FADE, NONE, REVERB, LOOP, DROP }
++    private enum class Style { EQ, FILTER, ECHO, STEMS, CUT, FADE, NONE, REVERB, LOOP, DROP, FILTERX, WASH, ROLL }
+ 
+     private fun styleOf(i: Int): Style = when (i) {
+         1 -> Style.EQ; 2 -> Style.FILTER; 3 -> Style.ECHO; 4 -> Style.STEMS; 5 -> Style.CUT; 6 -> Style.FADE
+-        7 -> Style.NONE; 8 -> Style.REVERB; 9 -> Style.LOOP; 10 -> Style.DROP; else -> Style.EQ
++        7 -> Style.NONE; 8 -> Style.REVERB; 9 -> Style.LOOP; 10 -> Style.DROP; 11 -> Style.FILTERX; 12 -> Style.WASH; 13 -> Style.ROLL; else -> Style.EQ
+     }
+ 
+     /** Batida do drop da música (para a transição DROP), ou -1. */
+@@ -658,6 +686,9 @@
+         Style.REVERB -> "reverb (a que sai some no espaço)"
+         Style.LOOP -> "loop (a que sai repete o último compasso)"
+         Style.DROP -> "drop (a que entra cai direto no drop)"
++        Style.FILTERX -> "filtro cruzado (uma abre enquanto a outra fecha)"
++        Style.WASH -> "lavagem (a que sai some no reverb e no filtro)"
++        Style.ROLL -> "roll (a que sai repete em loops cada vez menores)"
+     }
+ 
+     /**
+@@ -743,6 +774,7 @@
+         val curSide = if (cur == 0) 0f else 1f
+         val nextSide = 1f - curSide
+         vm.setCrossfader(curSide)
++        if (style == Style.FILTERX) vm.setFilter(other, 0.08f)      // a que entra começa abafada (passa-baixa) e vai abrindo
+         // curva "mixagem": as duas músicas ficam com volume cheio no meio (a de potência constante faz a que sai cair desde o começo)
+         val xfCurveBefore = vm.xfCurve.value
+         NativeEngine.nativeSetCrossfaderCurve(1)
+@@ -800,7 +832,8 @@
+             dc.stemsReady && dn.stemsReady
+         if (guardVoice) vm.setStemGain(other, 0, 0f)
+         if (style == Style.LOOP && dc.playing && dc.hasBpm && vm.decks.value[cur].loopBeats == 0) vm.toggleLoop(cur, 4)
+-        if (style == Style.REVERB) NativeEngine.nativeSetFx(cur, 3, 0.3f, (60.0 / dc.playedBpm).toFloat())
++        if (style == Style.REVERB || style == Style.WASH) NativeEngine.nativeSetFx(cur, 3, 0.3f, (60.0 / dc.playedBpm).toFloat())
++        var rollStage = 0
+         // medidor de alinhamento: erro de fase (em batidas) entre as duas músicas, registrado no relatório
+         var phSum = 0.0; var phMax = 0.0; var phN = 0; var phLastNs = 0L
+         // OUVIDO: mede, no som que está saindo, se os bumbos das duas músicas caem juntos. Soma as medidas de várias janelas
+@@ -948,6 +981,37 @@
+                     vm.setEq(cur, 0, 0.5f - 0.5f * swap)
+                     vm.setEq(other, 0, 0.5f * swap)
+                 }
++                Style.FILTERX -> {
++                    // filtro cruzado: a que entra abre do abafado ao normal, a que sai vai perdendo os graves; graves trocam no meio
++                    vm.setCrossfader(curSide + (nextSide - curSide) * s)
++                    vm.setFilter(other, (0.08 + 0.42 * (t / 0.7).coerceIn(0.0, 1.0)).toFloat())
++                    vm.setFilter(cur, (0.5 + 0.42 * ((t - 0.3) / 0.7).coerceIn(0.0, 1.0)).toFloat())
++                    val sw = ((t - 0.5) / 0.1).coerceIn(0.0, 1.0).toFloat()
++                    vm.setEq(cur, 0, 0.5f - 0.5f * sw)
++                    vm.setEq(other, 0, 0.5f * sw)
++                }
++                Style.WASH -> {
++                    // lavagem: a que sai abafa (passa-baixa) e afunda no reverb; a que entra sobe na segunda parte, graves no fim
++                    NativeEngine.nativeSetFx(cur, 3, (0.3 + 0.6 * t).toFloat(), (60.0 / dc.playedBpm).toFloat())
++                    vm.setFilter(cur, (0.5 - 0.38 * ((t - 0.2) / 0.8).coerceIn(0.0, 1.0)).toFloat())
++                    val up = ((t - 0.3) / 0.7).coerceIn(0.0, 1.0)
++                    vm.setCrossfader(curSide + (nextSide - curSide) * (up * up * (3 - 2 * up)).toFloat())
++                    vm.setEq(other, 0, (0.5 * ((t - 0.6) / 0.25).coerceIn(0.0, 1.0)).toFloat())
++                }
++                Style.ROLL -> {
++                    // roll: a partir da metade a que sai repete 4, 2, 1 e meia batida (tensão); a que entra assume com os graves no fim
++                    val stage = when { t < 0.5 -> 0; t < 0.65 -> 1; t < 0.78 -> 2; t < 0.88 -> 3; else -> 4 }
++                    if (stage != rollStage && dc.hasBpm) {
++                        rollStage = stage
++                        val lb = intArrayOf(0, 4, 2, 1, -102)[stage]
++                        if (vm.decks.value[cur].loopBeats != lb) vm.toggleLoop(cur, lb)
++                    }
++                    val up = ((t - 0.4) / 0.6).coerceIn(0.0, 1.0)
++                    vm.setCrossfader(curSide + (nextSide - curSide) * (up * up * (3 - 2 * up)).toFloat())
++                    val sw = ((t - 0.85) / 0.1).coerceIn(0.0, 1.0).toFloat()
++                    vm.setEq(cur, 0, 0.5f - 0.5f * sw)
++                    vm.setEq(other, 0, 0.5f * sw)
++                }
+                 Style.DROP -> {
+                     // filtro subindo na que sai e a que entra baixinha (sem graves); no fim, corte seco no drop
+                     vm.setFilter(cur, (0.5 + 0.45 * t).toFloat())
+@@ -965,8 +1029,10 @@
+             delay(30)
+         }
+         if (outLooped && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+-        if (style == Style.ECHO || style == Style.REVERB) vm.restoreFx(cur)   // volta o efeito que o DJ tinha escolhido
+-        if (style == Style.FILTER || style == Style.DROP) vm.setFilter(cur, 0.5f)
++        if (style == Style.ROLL && vm.decks.value[cur].loopBeats != 0) vm.toggleLoop(cur, vm.decks.value[cur].loopBeats)
++        if (style == Style.ECHO || style == Style.REVERB || style == Style.WASH) vm.restoreFx(cur)   // volta o efeito que o DJ tinha escolhido
++        if (style == Style.FILTER || style == Style.DROP || style == Style.FILTERX || style == Style.WASH) vm.setFilter(cur, 0.5f)
++        if (style == Style.FILTERX) vm.setFilter(other, 0.5f)
+         if (style == Style.LOOP && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (guardVoice) { vm.setStemGain(other, 0, 1f); vm.stemPreset(cur, 0) }
+         vm.setCrossfader(nextSide)
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -179,7 +179,7 @@
+             }
+         }
+         Panel("TRANSIÇÃO") {
+-            val styles = listOf("PELO MODO", "GRAVES (EQ)", "FILTRO", "ECO", "STEMS (VOZES)", "CORTE SECO", "FADE", "SEM MIXAGEM", "REVERB", "LOOP", "DROP")
++            val styles = listOf("PELO MODO", "GRAVES (EQ)", "FILTRO", "ECO", "STEMS (VOZES)", "CORTE SECO", "FADE", "SEM MIXAGEM", "REVERB", "LOOP", "DROP", "FILTRO CRUZADO", "LAVAGEM", "ROLL")
+             for (row in styles.indices.chunked(4)) Row(Modifier.fillMaxWidth().height(36.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                 for (i in row) MetalButton("Transição do AUTO DJ: ${styles[i]}", { a.toggleStyle(i) }, led = Metal.Success, ledOn = i in styleSet, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                     Text(styles[i], color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.Center))
+@@ -204,7 +204,7 @@
+             else {
+                 Text("Cada linha é uma transição do set. Toque em DURAÇÃO e ESTILO para ajustar só aquela; AUTO deixa o AUTO DJ decidir.", color = Metal.TextMuted, fontSize = 11.sp)
+                 val durs = listOf(0, 8, 16, 32, 64)
+-                val sty = listOf("AUTO", "EQ", "FILTRO", "ECO", "STEMS", "CORTE", "FADE", "SEM MIX", "REVERB", "LOOP", "DROP")
++                val sty = listOf("AUTO", "EQ", "FILTRO", "ECO", "STEMS", "CORTE", "FADE", "SEM MIX", "REVERB", "LOOP", "DROP", "F.CRUZ.", "LAVAG.", "ROLL")
+                 for (i in 0 until minOf(order.size - 1, 30)) {
+                     val ida = order[i]; val idb = order[i + 1]
+                     val ta = tracks.firstOrNull { it.id == ida }?.title ?: "faixa ${i + 1}"
+@@ -221,7 +221,7 @@
+                         MetalButton("Transição ${i + 1}: mudar o estilo", {
+                             a.setOverride(ida, idb, ov.first, (ov.second + 1) % sty.size)
+                         }, led = Metal.Success, ledOn = ov.second > 0, modifier = Modifier.weight(1f).fillMaxHeight()) {
+-                            Text("ESTILO ${sty[ov.second.coerceIn(0, 10)]}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.Center))
++                            Text("ESTILO ${sty[ov.second.coerceIn(0, sty.size - 1)]}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.Center))
+                         }
+                     }
+                 }
+diff --git a/app/src/main/java/app/djfusion/ui/LockUi.kt b/app/src/main/java/app/djfusion/ui/LockUi.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/ui/LockUi.kt
+@@ -0,0 +1,88 @@
++package app.djfusion.ui
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.gestures.detectTapGestures
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++
++/**
++ * TRAVA da mesa: para ligar, SEGURE o botão (um toque rápido só avisa). Com ela ligada, a tela, a controladora e o teclado
++ * ficam sem efeito e a mesa segue tocando sozinha. Para destravar, segure DESTRAVAR por 2 segundos.
++ * (Sem papel de "botão" de propósito: um toque comum nunca trava a mesa, nem em teste automático.)
++ */
++@Composable
++fun LockButton(vm: AppViewModel, modifier: Modifier = Modifier, label: String = "TRAVAR") {
++    Box(
++        modifier
++            .background(Color(0xFF2A2F36), RoundedCornerShape(6.dp))
++            .semantics { contentDescription = "TRAVAR a mesa: segure o botão para evitar toques sem querer" }
++            .pointerInput(Unit) {
++                detectTapGestures(
++                    onTap = { vm.say("Para TRAVAR a mesa, SEGURE o botão TRAVAR.") },
++                    onLongPress = { vm.setLocked(true) },
++                )
++            },
++        contentAlignment = Alignment.Center,
++    ) {
++        Text(label, color = Color(0xFFE8EAED), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
++    }
++}
++
++/** Cobre a tela inteira enquanto a mesa está travada e engole todos os toques. */
++@Composable
++fun LockOverlay(vm: AppViewModel) {
++    val locked by vm.locked.collectAsStateWithLifecycle()
++    if (!locked) return
++    val scope = rememberCoroutineScope()
++    Box(
++        Modifier.fillMaxSize().background(Color(0x55000000))
++            .pointerInput(Unit) {
++                awaitPointerEventScope {
++                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
++                }
++            },
++        contentAlignment = Alignment.BottomCenter,
++    ) {
++        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(bottom = 40.dp)) {
++            Text("MESA TRAVADA · a música segue tocando", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
++            Box(
++                Modifier.padding(top = 8.dp).width(280.dp).height(54.dp)
++                    .background(Color(0xFFB3261E), RoundedCornerShape(10.dp))
++                    .semantics { contentDescription = "DESTRAVAR a mesa: segure por 2 segundos" }
++                    .pointerInput(Unit) {
++                        detectTapGestures(
++                            onPress = {
++                                val job = scope.launch { delay(2000); vm.setLocked(false) }
++                                tryAwaitRelease()
++                                job.cancel()
++                            },
++                        )
++                    },
++                contentAlignment = Alignment.Center,
++            ) {
++                Text("DESTRAVAR · segure 2 segundos", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+@@ -62,6 +62,7 @@
+                 modifier = Modifier.width(72.dp).height(36.dp),
+             ) { Text("DEITAR", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold) }
+         }
++        LockButton(vm, Modifier.fillMaxWidth().height(26.dp), label = "TRAVAR A MESA (segure)")
+         for (deck in ly) PortraitWave(vm, deck, decks[deck], live)
+         PortraitDeck(vm, ly[0], decks[ly[0]], live, Modifier.fillMaxWidth().weight(1f))
+         PortraitMixer(vm, decks, ly, Modifier.fillMaxWidth().height(150.dp))
