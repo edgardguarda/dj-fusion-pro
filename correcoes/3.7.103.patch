@@ -1,0 +1,59 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -289,6 +289,9 @@
+     }
+ 
+     private val _live = MutableStateFlow(LiveUi())
++    private val _loud = MutableStateFlow(intArrayOf(-99, 0).toList())
++    /** Volume do som geral em LUFS (inteiro; -99 = silêncio) e redução do limitador em dB: só muda quando o inteiro muda. */
++    val loud: StateFlow<List<Int>> = _loud.asStateFlow()
+     private val _ready = MutableStateFlow(ReadyUi())
+     val ready: StateFlow<ReadyUi> = _ready.asStateFlow()
+     val live: StateFlow<LiveUi> = _live.asStateFlow()
+@@ -2354,6 +2357,11 @@
+                 val mp = NativeEngine.nativeMasterPeak()
+                 if (mp >= 0.88f) { clipHits++; lastClipAt = android.os.SystemClock.elapsedRealtime() }
+                 _live.value = LiveUi(lives, mp, if (_mic.value.on) NativeEngine.nativeMicPeak() else 0f)
++                if (tick % 5 == 1) {
++                    val lf = NativeEngine.nativeMasterLufs(); val ld = NativeEngine.nativeLimiterDb()
++                    val nl = listOf(if (lf > -60f) Math.round(lf) else -99, Math.round(ld))
++                    if (_loud.value != nl) _loud.value = nl
++                }
+                 _decks.update { list ->
+                     list.mapIndexed { i, d ->
+                         val flags = states[i][0]
+@@ -2371,6 +2379,7 @@
+                 if (tick > 2) smartGridTick()
+                 if (tick % 60 == 23) refreshProblems()   // depois do 1º ciclo: o polling começa ainda dentro do construtor
+                 phaseLock()
++                if (tick % 3 == 0) readyTick(states)
+                 if (tick % 15 == 7) checkOnAir()
+                 if (tick % 6 == 3) silenceGuardTick()
+                 if (tick % 30 == 11) audioWatchdog()
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -981,9 +981,9 @@
+  * assim o painel do mixer inteiro não recompõe a cada leitura do medidor (30 vezes por segundo).
+  */
+ @Composable
+-private fun LoudnessLine(live: State<LiveUi>) {
+-    val loud by remember(live) { derivedStateOf { val v = live.value.lufs; if (v > -60f) Math.round(v) else -99 } }
+-    val lim by remember(live) { derivedStateOf { Math.round(live.value.limDb) } }
++private fun LoudnessLine(vm: AppViewModel) {
++    val l by vm.loud.collectAsStateWithLifecycle()
++    val loud = l[0]; val lim = l[1]
+     val shown = loud > -99
+     Row(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+         Text(
+@@ -1063,7 +1063,8 @@
+             }
+         }
+         LevelMeter({ live.value.masterPeak }, Modifier.fillMaxWidth().height(5.dp).padding(top = 1.dp), vertical = false, segments = 24)
+-        // diagnóstico 3.7.101: LoudnessLine(live) e ReadyLine(vm) desligados para achar o que impede a tela de ficar ociosa
++        LoudnessLine(vm)
++        ReadyLine(vm)
+         PhaseMeter(decks, ly, live, Modifier.fillMaxWidth().height(13.dp).padding(top = 3.dp))
+         Row(
+             Modifier.fillMaxWidth().padding(top = 4.dp),
