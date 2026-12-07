@@ -1,0 +1,11 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -2083,6 +2083,7 @@
+             fun calm() {
+                 rule.runOnUiThread {
+                     if (vm.autoDj.state.value.active) vm.autoDj.stop()
++                    if (vm.mic.value.on) vm.toggleMic()   // microfone aberto deixa o emulador lento
+                     vm.closeBrowser()
+                     if (vm.recordingSince.value != null) vm.toggleRecording()
+                     vm.midi.cancelLearn(); vm.midi.dismissUnknown()
