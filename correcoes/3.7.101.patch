@@ -1,0 +1,24 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1063,8 +1063,7 @@
+             }
+         }
+         LevelMeter({ live.value.masterPeak }, Modifier.fillMaxWidth().height(5.dp).padding(top = 1.dp), vertical = false, segments = 24)
+-        LoudnessLine(live)
+-        ReadyLine(vm)
++        // diagnóstico 3.7.101: LoudnessLine(live) e ReadyLine(vm) desligados para achar o que impede a tela de ficar ociosa
+         PhaseMeter(decks, ly, live, Modifier.fillMaxWidth().height(13.dp).padding(top = 3.dp))
+         Row(
+             Modifier.fillMaxWidth().padding(top = 4.dp),
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2371,7 +2371,6 @@
+                 if (tick > 2) smartGridTick()
+                 if (tick % 60 == 23) refreshProblems()   // depois do 1º ciclo: o polling começa ainda dentro do construtor
+                 phaseLock()
+-                if (tick % 3 == 0) readyTick(states)
+                 if (tick % 15 == 7) checkOnAir()
+                 if (tick % 6 == 3) silenceGuardTick()
+                 if (tick % 30 == 11) audioWatchdog()
