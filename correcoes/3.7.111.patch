@@ -34,7 +34,14 @@ new file mode 100644
 diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
 --- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
 +++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
-@@ -306,6 +306,8 @@
+@@ -1,5 +1,6 @@
+ package app.djfusion
+ 
++import androidx.compose.ui.semantics.getOrNull
+ import app.djfusion.harmony.TrackShape
+ import android.content.ContentValues
+ import android.content.Context
+@@ -306,6 +307,8 @@
  
      @Test
      fun usarOAppDePontaAPonta() {
@@ -43,7 +50,7 @@ diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidT
          shell("mkdir -p /data/local/tmp/e2e")
          val wavA = makeWav(120.0, 45, doubleArrayOf(220.0, 261.63, 329.63))   // lá menor
          val wavB = makeWav(126.0, 45, doubleArrayOf(261.63, 329.63, 392.0))   // dó maior
-@@ -1146,6 +1148,40 @@
+@@ -1146,6 +1149,40 @@
              rule.runOnUiThread { a.setStyleChoice(0) }
              check(a.styleSet.value == setOf(0), "voltar ao padrão: ${a.styleSet.value}")
          }
@@ -84,7 +91,7 @@ diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidT
          step("PARTES DA MÚSICA: voz dos stems separa REFRÃO, DROP e INSTRUMENTAL") {
              val beatFrames = 24000.0   // 120 BPM a 48 kHz
              val binsPerBeat = 75       // 24000 / 320
-@@ -2040,7 +2076,7 @@
+@@ -2040,7 +2077,7 @@
                  "importar", "pasta", "apagar", "limpar", "remover", "restaurar", "gravar", "relatório", "instalar",
                  "procurar versão", "mapa dj2go2", "usar o mapa", "seletor", "retrato", "backup", "salvar", "verificar",
                  "auto dj: o programa", "stems por ia", "baixar", "tocar uma pasta", "seção de", "seção da", "trocar o aparelho", "atualizar pastas",
