@@ -91,7 +91,15 @@ diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidT
          step("PARTES DA MÚSICA: voz dos stems separa REFRÃO, DROP e INSTRUMENTAL") {
              val beatFrames = 24000.0   // 120 BPM a 48 kHz
              val binsPerBeat = 75       // 24000 / 320
-@@ -2040,7 +2077,7 @@
+@@ -1304,6 +1341,7 @@
+             SystemClock.sleep(400); rule.waitForIdle()
+             shot("ajustes_texto_grande")
+             centers.clear()
++            node("Tamanho normal do texto", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()
+             tap("Tamanho normal do texto", substring = true)
+             waitFor(2000, "texto normal") { DisplayPrefs.textSize == 0 }
+             SystemClock.sleep(400); rule.waitForIdle(); centers.clear()
+@@ -2040,7 +2078,7 @@
                  "importar", "pasta", "apagar", "limpar", "remover", "restaurar", "gravar", "relatório", "instalar",
                  "procurar versão", "mapa dj2go2", "usar o mapa", "seletor", "retrato", "backup", "salvar", "verificar",
                  "auto dj: o programa", "stems por ia", "baixar", "tocar uma pasta", "seção de", "seção da", "trocar o aparelho", "atualizar pastas",
