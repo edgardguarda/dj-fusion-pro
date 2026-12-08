@@ -1,0 +1,501 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -2085,7 +2085,7 @@
+                 "importar", "pasta", "apagar", "limpar", "remover", "restaurar", "gravar", "relatório", "instalar",
+                 "procurar versão", "mapa dj2go2", "usar o mapa", "seletor", "retrato", "backup", "salvar", "verificar",
+                 "auto dj: o programa", "stems por ia", "baixar", "tocar uma pasta", "seção de", "seção da", "trocar o aparelho", "atualizar pastas",
+-                "copiar", "arquivo", "modo de saída", "segunda saída", "sair do app", "playlists", "idioma",
++                "copiar", "arquivo", "editor visual", "modo de saída", "segunda saída", "sair do app", "playlists", "idioma",
+             )
+             fun calm() {
+                 rule.runOnUiThread {
+diff --git a/app/src/main/java/app/djfusion/ui/GridEditor.kt b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+@@ -0,0 +1,129 @@
++package app.djfusion.ui
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.gestures.detectDragGestures
++import androidx.compose.foundation.gestures.detectTapGestures
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxHeight
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.RowScope
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.onClick
++import androidx.compose.ui.semantics.role
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import app.djfusion.audio.NativeEngine
++import app.djfusion.ui.theme.Metal
++
++/**
++ * Editor visual da grade: onda grande com as batidas. Arrastar a onda empurra a GRADE (não a música);
++ * botões ajustam o andamento, marcam o "1" do compasso e os pontos de ENTRADA e SAÍDA do AUTO DJ.
++ */
++@Composable
++fun GridEditor(vm: AppViewModel, live: androidx.compose.runtime.State<LiveUi>) {
++    val deck by vm.gridEditor.collectAsStateWithLifecycle()
++    if (deck < 0) return
++    val decks by vm.decks.collectAsStateWithLifecycle()
++    val ui = decks[deck]
++    val name = AppViewModel.deckName(deck)
++    val color = deckColor(deck)
++    var dragGrid by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
++    var zoom by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(8f) }
++    Column(
++        Modifier.fillMaxSize().background(Color(0xF2101316)).padding(10.dp)
++            .pointerInput(Unit) { detectTapGestures { } },
++        verticalArrangement = Arrangement.spacedBy(8.dp),
++    ) {
++        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            Text("EDITOR DA GRADE", color = color, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
++            Text(name, color = color, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
++            Text(
++                if (ui.hasBpm) String.format(java.util.Locale.ROOT, "%.2f BPM", ui.bpm) else "---",
++                color = Metal.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
++            )
++            EdBtn("FECHAR", "Fechar o editor da grade", Modifier) { vm.closeGridEditor() }
++        }
++        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp))) {
++            ScrollingWave(
++                peaks = ui.wave,
++                position = { live.value.decks[deck].positionFrames },
++                bpm = if (ui.hasBpm) ui.bpm else 0.0,
++                firstBeatFrame = ui.firstBeatFrame,
++                hotcues = ui.hotcues, cueNames = ui.hotcueNames,
++                cue = { live.value.decks[deck].cueFrames },
++                deckColor = color,
++                viewSeconds = zoom,
++                vocal = ui.vocal,
++                modifier = Modifier.fillMaxSize()
++                    .semantics { contentDescription = "Onda ampliada do deck $name. Arraste para ${if (dragGrid) "mover a grade de batidas" else "procurar na música"}." }
++                    .pointerInput(deck, zoom, dragGrid) {
++                        detectDragGestures(
++                            onDragEnd = { if (dragGrid) vm.commitGrid(deck) },
++                            onDragCancel = { if (dragGrid) vm.commitGrid(deck) },
++                        ) { change, drag ->
++                            change.consume()
++                            val frames = drag.x.toDouble() * NativeEngine.SAMPLE_RATE * zoom / size.width
++                            // arrastar para a direita leva a música (e a grade) para a direita
++                            if (dragGrid) vm.shiftGrid(deck, frames) else vm.scrubBy(deck, (-frames).toLong())
++                        }
++                    },
++            )
++        }
++        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++            EdBtn(if (dragGrid) "ARRASTAR: GRADE" else "ARRASTAR: MÚSICA", "Alterna o que o arrasto move: a grade de batidas ou a posição da música", Modifier.weight(2f), dragGrid) { dragGrid = !dragGrid }
++            EdBtn(if (live.value.decks[deck].playing) "■ PARAR" else "▶ TOCAR", "Tocar ou parar o deck $name", Modifier.weight(1.5f)) { vm.togglePlay(deck) }
++            EdBtn("ZOOM −", "Mais segundos na tela", Modifier.weight(1f)) { zoom = (zoom * 1.5f).coerceAtMost(30f) }
++            EdBtn("ZOOM +", "Menos segundos na tela", Modifier.weight(1f)) { zoom = (zoom / 1.5f).coerceAtLeast(2f) }
++        }
++        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++            EdBtn("−0,1", "BPM da grade menos 0,1", Modifier.weight(1f)) { vm.adjustBpm(deck, -0.1) }
++            EdBtn("−0,01", "BPM da grade menos 0,01", Modifier.weight(1f)) { vm.adjustBpm(deck, -0.01) }
++            EdBtn("+0,01", "BPM da grade mais 0,01", Modifier.weight(1f)) { vm.adjustBpm(deck, 0.01) }
++            EdBtn("+0,1", "BPM da grade mais 0,1", Modifier.weight(1f)) { vm.adjustBpm(deck, 0.1) }
++            EdBtn("÷2", "Dividir o andamento por 2", Modifier.weight(1f)) { vm.scaleBpm(deck, 0.5) }
++            EdBtn("×2", "Dobrar o andamento", Modifier.weight(1f)) { vm.scaleBpm(deck, 2.0) }
++            EdBtn("1 AQUI", "Marcar o 1 do compasso no ponto atual da música", Modifier.weight(1.4f)) { vm.downbeatHere(deck) }
++        }
++        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++            val inSet = ui.hotcues.getOrElse(6) { -1L } > 0
++            val outSet = ui.hotcues.getOrElse(7) { -1L } > 0
++            EdBtn(if (inSet) "ENTRADA ✓" else "ENTRADA AQUI", "Marcar aqui o ponto onde esta música ENTRA no AUTO DJ", Modifier.weight(1.5f), inSet) { vm.setMixPoint(deck, false) }
++            EdBtn("✕", "Apagar o ponto de entrada", Modifier.weight(0.6f)) { vm.clearMixPoint(deck, false) }
++            EdBtn(if (outSet) "SAÍDA ✓" else "SAÍDA AQUI", "Marcar aqui o ponto onde a mixagem desta música COMEÇA a sair no AUTO DJ", Modifier.weight(1.5f), outSet) { vm.setMixPoint(deck, true) }
++            EdBtn("✕", "Apagar o ponto de saída", Modifier.weight(0.6f)) { vm.clearMixPoint(deck, true) }
++            val smart by vm.smartGrid.collectAsStateWithLifecycle()
++            EdBtn("+ TRECHO", "Começar aqui um novo trecho de andamento (a música muda de BPM neste ponto)", Modifier.weight(1.2f)) { vm.addTempoSection(deck) }
++            EdBtn("− TRECHO", "Apagar o trecho de andamento atual", Modifier.weight(1.2f)) { vm.removeTempoSection(deck) }
++            EdBtn(if (smart) "GRADE INTELIGENTE ✓" else "GRADE INTELIGENTE", "Liga ou desliga a grade que acompanha mudanças de andamento da música", Modifier.weight(2f), smart) { vm.toggleSmartGrid() }
++        }
++    }
++}
++
++@Composable
++private fun EdBtn(label: String, desc: String, modifier: Modifier, on: Boolean = false, onTap: () -> Unit) {
++    Box(
++        modifier.height(40.dp).clip(RoundedCornerShape(6.dp))
++            .background(if (on) Metal.DeckA else Color(0xFF2A2F35))
++            .semantics { contentDescription = desc; role = Role.Button; onClick { onTap(); true } }
++            .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) },
++        contentAlignment = Alignment.Center,
++    ) { Text(label, color = if (on) Color.White else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -105,6 +105,7 @@
+         }
+     }
+     }
++    GridEditor(vm, live)
+     }
+ }
+ 
+@@ -183,6 +184,7 @@
+                 val jogModes by vm.jog.mode.collectAsStateWithLifecycle()
+                 val jm = jogModes[deck]
+                 TopChip(if (jm == 0) "PRATO" else JogController.MODE_NAMES[jm], jm != 0, "Modo do prato do deck $name: ${JogController.MODE_NAMES[jm]}. ${JogController.MODE_HELP[jm]} Toque para trocar.") { vm.cycleJogMode(deck) }
++                TopChip("GRADE", false, "Editor visual da grade do deck $name: arrastar as batidas, ajustar o andamento e marcar entrada e saída do AUTO DJ") { vm.openGridEditor(deck) }
+                 val master by vm.syncMaster.collectAsStateWithLifecycle()
+                 TopChip(if (master == deck) "MESTRE ✓" else "MESTRE", master == deck, "Mestre do SYNC (ligado: ${master == deck}). O deck mestre dita o andamento e a batida: os outros decks com SYNC seguem ele. Toque de novo para voltar ao automático.") { vm.toggleSyncMaster(deck) }
+                 if (deck % 2 == 1) {
+@@ -1419,6 +1421,7 @@
+             SmallTextButton("TAP", "Marcar o andamento do deck $name tocando no ritmo (4 toques ou mais)", Modifier.weight(1.3f)) { if (ready) vm.tapBpm(deck) else hint() }
+             SmallTextButton("×2", "Dobrar o andamento detectado do deck $name", Modifier.weight(1f)) { if (ready) vm.scaleBpm(deck, 2.0) else hint() }
+         }
++        SmallTextButton("EDITAR GRADE", "Editor visual da grade do deck $name: arrastar as batidas e marcar entrada e saída do AUTO DJ", Modifier.fillMaxWidth()) { if (ready) vm.openGridEditor(deck) else hint() }
+         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+             DeckToggle("KEY", "Key-lock do deck $name. Ligado, mudar o tempo não muda o tom da música.", ui.keyLock, color, Modifier.weight(1f).height(34.dp)) { vm.toggleKeyLock(deck) }
+             DeckToggle("SLIP", "Slip do deck $name. Ligado, depois de scratch, loop, reverso ou censura a música volta onde estaria.", ui.slip, color, Modifier.weight(1f).height(34.dp)) { vm.toggleSlip(deck) }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2339,6 +2339,18 @@
+     }
+ 
+     private fun saveGrid(id: Long, bpm: Double, first: Long) {
++        // trechos de andamento editados à mão: a correção vale só para o trecho atual
++        if (tempoPrefs.getString("tm$id", null)?.startsWith("u|") == true) {
++            for (d in 0 until DECKS) {
++                val ui = _decks.value[d]
++                if (ui.trackId != id || ui.tempoSections.size < 2) continue
++                val idx = ui.tempoIdx.takeIf { it in ui.tempoSections.indices } ?: 0
++                val list = ui.tempoSections.mapIndexed { i, t -> if (i == idx) t.copy(bpm = bpm, beat = first) else t }
++                setDeck(d) { it.copy(tempoSections = list) }
++                persistSections(id, list)
++            }
++            return
++        }
+         // grade corrigida à mão vale mais que a automática: a GRADE INTELIGENTE deixa de mexer nesta música
+         tempoPrefs.edit().putString("tm$id", "m").apply()
+         for (d in 0 until DECKS) if (_decks.value[d].trackId == id && _decks.value[d].tempoSections.isNotEmpty()) {
+@@ -2762,6 +2774,51 @@
+         NativeEngine.nativeSetRate(deck, d.rate * (1f + bend))
+     }
+ 
++    // ------------------------------------------------------------ editor visual da grade
++    private val _gridEditor = MutableStateFlow(-1)
++    /** Deck aberto no editor de grade (-1 = fechado). */
++    val gridEditor: StateFlow<Int> = _gridEditor.asStateFlow()
++    fun openGridEditor(deck: Int) {
++        val d = _decks.value[deck]
++        if (!d.loaded || d.loading || d.trackId < 0) { say("Carregue uma música no deck ${deckName(deck)} primeiro."); return }
++        if (!d.hasBpm) { say("Espere a análise do andamento terminar."); return }
++        _gridEditor.value = deck
++    }
++    fun closeGridEditor() { _gridEditor.value = -1 }
++
++    /** Arrastar a grade: desloca todas as batidas [frames] quadros (positivo = para frente). Salva na biblioteca. */
++    fun shiftGrid(deck: Int, frames: Double) {
++        val d = _decks.value[deck]
++        if (!d.hasBpm || d.trackId < 0) return
++        val beat = 60.0 * NativeEngine.SAMPLE_RATE / d.bpm
++        val bar = beat * 4
++        val nf = (((d.firstBeatFrame + frames) % bar) + bar) % bar
++        setDeck(deck) { it.copy(firstBeatFrame = nf.toLong()) }
++    }
++    /** Grava a grade como está (chamado ao soltar o dedo). */
++    fun commitGrid(deck: Int) {
++        val d = _decks.value[deck]
++        if (d.trackId < 0 || !d.hasBpm) return
++        saveGrid(d.trackId, d.bpm, d.firstBeatFrame)
++    }
++    /** Marca no ponto atual a ENTRADA (hot cue 7) ou a SAÍDA (hot cue 8) usadas pelo AUTO DJ. */
++    fun setMixPoint(deck: Int, out: Boolean) {
++        val d = _decks.value[deck]
++        if (d.trackId < 0) return
++        val slot = if (out) 7 else 6
++        val frame = snapToBeat(d, posOf(deck))
++        setDeck(deck) {
++            it.copy(
++                hotcues = it.hotcues.mapIndexed { i, old -> if (i == slot) frame else old },
++                hotcueNames = it.hotcueNames.mapIndexed { i, old -> if (i == slot) "" else old },
++            )
++        }
++        val id = d.trackId
++        viewModelScope.launch(Dispatchers.IO) { db.setHotcue(id, slot, frame) }
++        say(if (out) "Ponto de SAÍDA do Auto DJ marcado aqui." else "Ponto de ENTRADA do Auto DJ marcado aqui.")
++    }
++    fun clearMixPoint(deck: Int, out: Boolean) = clearHotcue(deck, if (out) 7 else 6)
++
+     private val _waveZoom = MutableStateFlow(outPrefs.getInt("zoom", 2).coerceIn(0, WAVE_ZOOMS.size - 1))
+     /** Zoom das ondas: índice em [WAVE_ZOOMS] (segundos visíveis). Toque duplo na onda troca. */
+     val waveZoom: StateFlow<Int> = _waveZoom.asStateFlow()
+@@ -3000,6 +3057,7 @@
+         val cached = tempoPrefs.getString("tm$trackId", null)
+         // "v2": mapas guardados por versões antigas (com o erro 126 -> 122 -> 126) deixam de valer
+         val key = "v2:" + String.format(java.util.Locale.ROOT, "%.3f", a.bpm)
++        if (cached != null && cached.startsWith("u|")) return parseTempo(cached.substringAfter('|'))
+         if (cached == "m") return emptyList()
+         if (cached != null && cached.startsWith("$key|")) return parseTempo(cached.substringAfter('|'))
+         val out = DoubleArray(3 + 3 * 32)
+@@ -3010,6 +3068,47 @@
+         return list
+     }
+ 
++    private fun persistSections(id: Long, list: List<TempoSec>) {
++        tempoPrefs.edit().putString("tm$id", "u|" + list.joinToString(";") { "${it.start}:${it.bpm}:${it.beat}" }).apply()
++    }
++
++    /** Editor: começa um novo trecho de andamento na batida mais perto do ponto atual (a música muda de andamento ali). */
++    fun addTempoSection(deck: Int) {
++        val d = _decks.value[deck]
++        if (!d.hasBpm || d.trackId < 0) return
++        val list = if (d.tempoSections.size > 1) d.tempoSections else listOf(TempoSec(0L, d.bpm, d.firstBeatFrame))
++        if (list.size >= 32) { say("No máximo 32 trechos por música."); return }
++        val beat = 60.0 * NativeEngine.SAMPLE_RATE / d.bpm
++        val pos = posOf(deck).toDouble()
++        val first = d.firstBeatFrame + Math.round((pos - d.firstBeatFrame) / beat) * beat
++        val start = first.toLong().coerceAtLeast(1L)
++        if (list.any { Math.abs(it.start - start) < NativeEngine.SAMPLE_RATE }) { say("Já existe um trecho aqui."); return }
++        val nl = (list + TempoSec(start, d.bpm, first.toLong())).sortedBy { it.start }
++        val idx = nl.indexOfFirst { it.start == start }
++        persistSections(d.trackId, nl)
++        setDeck(deck) { it.copy(tempoSections = nl, tempoIdx = idx) }
++        if (!_smartGrid.value) toggleSmartGrid()
++        say("Novo trecho de andamento aqui (${nl.size} trechos). Ajuste o BPM e a grade deste trecho.")
++    }
++
++    /** Editor: apaga o trecho de andamento em que a música está. */
++    fun removeTempoSection(deck: Int) {
++        val d = _decks.value[deck]
++        if (d.tempoSections.size < 2) { say("A música tem um trecho só."); return }
++        val idx = d.tempoIdx.takeIf { it in d.tempoSections.indices } ?: 0
++        val nl = d.tempoSections.filterIndexed { i, _ -> i != idx }
++        if (nl.size < 2) {
++            tempoPrefs.edit().putString("tm${d.trackId}", "m").apply()
++            val t = nl.firstOrNull()
++            setDeck(deck) { it.copy(tempoSections = emptyList(), tempoIdx = -1, bpm = t?.bpm ?: it.bpm, firstBeatFrame = t?.beat ?: it.firstBeatFrame) }
++            if (t != null) saveGrid(d.trackId, t.bpm, t.beat)
++        } else {
++            persistSections(d.trackId, nl)
++            setDeck(deck) { it.copy(tempoSections = nl, tempoIdx = -1) }
++        }
++        say("Trecho de andamento apagado.")
++    }
++
+     private fun parseTempo(t: String): List<TempoSec> = if (t.isEmpty()) emptyList() else t.split(';').mapNotNull { p ->
+         val f = p.split(':')
+         if (f.size != 3) null else {
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1687,3 +1687,29 @@
+ 7eda5c7e	热点CUE {1}
+ 2b5553ac	循环 {1}
+ 169bfc9b	打击垫 {1}
++29545141	节拍网格编辑器
++63fffadc	关闭
++4c7ccfbc	拖动:网格
++90464f74	拖动:音乐
++43a5923c	■ 停止
++4f10237c	▶ 播放
++aae55a6d	缩小 −
++4479ceb0	放大 +
++393f7155	此处为1
++d9d63cc5	入点 ✓
++6ddc358a	此处入点
++2a541c04	出点 ✓
++814c458c	此处出点
++db9a4c25	+ 段落
++7a1149ad	− 段落
++44710dca	智能网格
++c95f230b	智能网格 ✓
++ae0e6c84	网格
++c668f4b0	编辑网格
++2ba1e1cc	已在此处标记自动DJ的出点。
++6937464a	已在此处标记自动DJ的入点。
++2264aefb	请等待速度分析完成。
++381dd222	此处已有段落。
++6a154bb9	每首歌最多32个段落。
++b6537a6b	速度段落已删除。
++c02122a9	这首歌只有一个段落。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1687,3 +1687,29 @@
+ 7eda5c7e	HOT CUE {1}
+ 2b5553ac	LOOP {1}
+ 169bfc9b	PAD {1}
++29545141	EDITOR DELLA GRIGLIA
++63fffadc	CHIUDI
++4c7ccfbc	TRASCINA: GRIGLIA
++90464f74	TRASCINA: BRANO
++43a5923c	■ STOP
++4f10237c	▶ PLAY
++aae55a6d	ZOOM −
++4479ceb0	ZOOM +
++393f7155	1 QUI
++d9d63cc5	INGRESSO ✓
++6ddc358a	INGRESSO QUI
++2a541c04	USCITA ✓
++814c458c	USCITA QUI
++db9a4c25	+ SEZIONE
++7a1149ad	− SEZIONE
++44710dca	GRIGLIA INTELLIGENTE
++c95f230b	GRIGLIA INTELLIGENTE ✓
++ae0e6c84	GRIGLIA
++c668f4b0	MODIFICA GRIGLIA
++2ba1e1cc	Punto di USCITA dell'Auto DJ segnato qui.
++6937464a	Punto di INGRESSO dell'Auto DJ segnato qui.
++2264aefb	Attendi la fine dell'analisi del tempo.
++381dd222	C'è già una sezione qui.
++6a154bb9	Massimo 32 sezioni per brano.
++b6537a6b	Sezione di tempo eliminata.
++c02122a9	Il brano ha una sola sezione.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1687,3 +1687,29 @@
+ 7eda5c7e	HOT CUE {1}
+ 2b5553ac	LOOP {1}
+ 169bfc9b	PAD {1}
++29545141	BEAT GRID EDITOR
++63fffadc	CLOSE
++4c7ccfbc	DRAG: GRID
++90464f74	DRAG: TRACK
++43a5923c	■ STOP
++4f10237c	▶ PLAY
++aae55a6d	ZOOM −
++4479ceb0	ZOOM +
++393f7155	1 HERE
++d9d63cc5	IN ✓
++6ddc358a	SET IN
++2a541c04	OUT ✓
++814c458c	SET OUT
++db9a4c25	+ SECTION
++7a1149ad	− SECTION
++44710dca	SMART GRID
++c95f230b	SMART GRID ✓
++ae0e6c84	GRID
++c668f4b0	EDIT GRID
++2ba1e1cc	Auto DJ exit point set here.
++6937464a	Auto DJ entry point set here.
++2264aefb	Wait for the tempo analysis to finish.
++381dd222	There is already a section here.
++6a154bb9	Maximum 32 sections per track.
++b6537a6b	Tempo section deleted.
++c02122a9	The track has only one section.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1687,3 +1687,29 @@
+ 7eda5c7e	ホットキュー{1}
+ 2b5553ac	ループ {1}
+ 169bfc9b	パッド {1}
++29545141	ビートグリッドエディター
++63fffadc	閉じる
++4c7ccfbc	ドラッグ:グリッド
++90464f74	ドラッグ:曲
++43a5923c	■ 停止
++4f10237c	▶ 再生
++aae55a6d	ズーム −
++4479ceb0	ズーム +
++393f7155	ここが1
++d9d63cc5	IN ✓
++6ddc358a	ここをIN
++2a541c04	OUT ✓
++814c458c	ここをOUT
++db9a4c25	+ セクション
++7a1149ad	− セクション
++44710dca	スマートグリッド
++c95f230b	スマートグリッド ✓
++ae0e6c84	グリッド
++c668f4b0	グリッド編集
++2ba1e1cc	ここにAuto DJの出口を設定しました。
++6937464a	ここにAuto DJの入口を設定しました。
++2264aefb	テンポ解析が終わるまでお待ちください。
++381dd222	ここには既にセクションがあります。
++6a154bb9	1曲につき最大32セクションです。
++b6537a6b	テンポセクションを削除しました。
++c02122a9	この曲にはセクションが1つしかありません。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1687,3 +1687,29 @@
+ 7eda5c7e	HOT CUE {1}
+ 2b5553ac	LOOP {1}
+ 169bfc9b	PAD {1}
++29545141	ÉDITEUR DE GRILLE
++63fffadc	FERMER
++4c7ccfbc	GLISSER : GRILLE
++90464f74	GLISSER : MORCEAU
++43a5923c	■ STOP
++4f10237c	▶ LECTURE
++aae55a6d	ZOOM −
++4479ceb0	ZOOM +
++393f7155	1 ICI
++d9d63cc5	ENTRÉE ✓
++6ddc358a	ENTRÉE ICI
++2a541c04	SORTIE ✓
++814c458c	SORTIE ICI
++db9a4c25	+ SECTION
++7a1149ad	− SECTION
++44710dca	GRILLE INTELLIGENTE
++c95f230b	GRILLE INTELLIGENTE ✓
++ae0e6c84	GRILLE
++c668f4b0	ÉDITER GRILLE
++2ba1e1cc	Point de SORTIE de l'Auto DJ marqué ici.
++6937464a	Point d'ENTRÉE de l'Auto DJ marqué ici.
++2264aefb	Attendez la fin de l'analyse du tempo.
++381dd222	Il y a déjà une section ici.
++6a154bb9	32 sections maximum par morceau.
++b6537a6b	Section de tempo supprimée.
++c02122a9	Le morceau n'a qu'une section.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1687,3 +1687,29 @@
+ 7eda5c7e	HOT CUE {1}
+ 2b5553ac	LOOP {1}
+ 169bfc9b	PAD {1}
++29545141	EDITOR DE REJILLA
++63fffadc	CERRAR
++4c7ccfbc	ARRASTRAR: REJILLA
++90464f74	ARRASTRAR: PISTA
++43a5923c	■ PARAR
++4f10237c	▶ REPRODUCIR
++aae55a6d	ZOOM −
++4479ceb0	ZOOM +
++393f7155	1 AQUÍ
++d9d63cc5	ENTRADA ✓
++6ddc358a	ENTRADA AQUÍ
++2a541c04	SALIDA ✓
++814c458c	SALIDA AQUÍ
++db9a4c25	+ TRAMO
++7a1149ad	− TRAMO
++44710dca	REJILLA INTELIGENTE
++c95f230b	REJILLA INTELIGENTE ✓
++ae0e6c84	REJILLA
++c668f4b0	EDITAR REJILLA
++2ba1e1cc	Punto de SALIDA del Auto DJ marcado aquí.
++6937464a	Punto de ENTRADA del Auto DJ marcado aquí.
++2264aefb	Espere a que termine el análisis del tempo.
++381dd222	Ya hay un tramo aquí.
++6a154bb9	Máximo 32 tramos por pista.
++b6537a6b	Tramo de tempo borrado.
++c02122a9	La pista tiene un solo tramo.
