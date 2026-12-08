@@ -1,0 +1,396 @@
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -193,6 +193,22 @@
+                 modifier = Modifier.weight(1f).fillMaxHeight(),
+             ) { Text("APAGAR MODELO", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
+         }
++        val pre by vm.preStems.collectAsStateWithLifecycle()
++        ChoiceRow(
++            listOf(
++                "SEPARAR CARREGANDO" to "Com o aparelho carregando e parado, separa as músicas da biblioteca sozinho; elas abrem com os stems prontos",
++                "SÓ AO CARREGAR NO DECK" to "Só separa quando a música é carregada no deck",
++            ),
++            if (pre) 0 else 1,
++        ) { vm.setPreStems(it == 0) }
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(44.dp)) {
++            MetalButton(
++                description = "Apagar os stems guardados no aparelho para liberar espaço (ocupam ${vm.stemCacheMb()} MB)",
++                onPress = { vm.clearStemCache() },
++                led = Metal.Warning, ledOn = false,
++                modifier = Modifier.fillMaxWidth().fillMaxHeight(),
++            ) { Text("APAGAR STEMS GUARDADOS", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
++        }
+     }
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -473,6 +473,17 @@
+             }
+             failures = 0
+             remember(next.id)
++            // os stems começam a separar ao carregar (ou vêm do cache). Espera terminarem, para a mixagem poder trocar
++            // vozes e baixos; só espera enquanto sobra tempo na atual (no máximo até faltarem ~75 s).
++            run {
++                var w = 0
++                delay(1200)      // dá tempo de a separação começar depois da análise
++                while ((vm.decks.value[other].stemProgress in 0f..0.999f || vm.decks.value[cur].stemProgress in 0f..0.999f) &&
++                    remainingSec(cur) > 75 && w < 2400) {
++                    status("Separando as vozes de ${next.title}…")
++                    delay(500); w++
++                }
++            }
+             val dc = vm.decks.value[cur]
+             val dn = vm.decks.value[other]
+             if (!dn.hasBpm) { vm.say("AUTO DJ: ${dn.title} sem andamento detectado; pulando para outra."); continue }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2168,7 +2168,70 @@
+         return if (mi.lowMemory || mi.availMem - need < 300L * 1024 * 1024) "pouca memória livre no aparelho" else null
+     }
+ 
+-    private suspend fun separateStems(deck: Int, handle: Long) = stemLock.withLock {
++    private suspend fun separateStems(deck: Int, handle: Long) {
++        NeuralStems.cancelBackground()          // um deck precisa do processador: a pré-separação em segundo plano cede
++        separateStemsLocked(deck, handle)
++    }
++
++    /** Pré-separação (segundo plano): a música fica separada no cache e abre com os stems prontos quando for carregada. */
++    private var preJob: kotlinx.coroutines.Job? = null
++    private val preSkip = HashSet<Long>()
++    fun preSeparate(row: TrackRow) {
++        if (!_neural.value.ready || !_neural.value.on) return
++        if (row.id in preSkip) return
++        if (preJob?.isActive == true) return
++        NeuralStems.resetBackground()
++        preJob = viewModelScope.launch(Dispatchers.Default) {
++            val r = TrackDecoder.decode(getApplication(), Uri.parse(row.uri), 4) { }
++            if (r !is DecodeResult.Ready) { preSkip.add(row.id); return@launch }
++            try {
++                if (NeuralStems.hasCache(getApplication(), row.id, NativeEngine.nativeTrackFrames(r.trackHandle))) { preSkip.add(row.id); return@launch }
++                if (stemsFit(NativeEngine.nativeTrackFrames(r.trackHandle)) != null) { preSkip.add(row.id); return@launch }
++                stemLock.withLock {
++                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
++                    val ok = NeuralStems.separateToCache(getApplication(), r.trackHandle, row.id)
++                    if (ok || !NeuralStems.bgCancelled()) preSkip.add(row.id)
++                }
++            } finally { NativeEngine.nativeFreeTrack(r.trackHandle) }
++        }
++    }
++
++    private val _preStems = MutableStateFlow(outPrefs.getBoolean("pre_stems", true))
++    /** Separar a biblioteca sozinho enquanto o aparelho carrega. */
++    val preStems: StateFlow<Boolean> = _preStems.asStateFlow()
++    fun setPreStems(on: Boolean) { _preStems.value = on; outPrefs.edit().putBoolean("pre_stems", on).apply() }
++    fun stemCacheMb(): Long = NeuralStems.cacheBytes(getApplication()) / (1024 * 1024)
++    fun clearStemCache() { NeuralStems.clearCache(getApplication()); preSkip.clear(); say("Stems guardados apagados.") }
++
++    private fun isCharging(): Boolean {
++        val bm = getApplication<Application>().getSystemService(android.content.Context.BATTERY_SERVICE) as android.os.BatteryManager
++        return bm.isCharging
++    }
++
++    /** Com o aparelho carregando e parado, separa a biblioteca aos poucos (favoritas e mais recentes primeiro). */
++    private fun startLibraryPreSeparation() {
++        viewModelScope.launch(Dispatchers.IO) {
++            delay(90_000)
++            val isEmu = android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.MODEL.contains("sdk", true)
++            if (isEmu) return@launch
++            while (isActive) {
++                delay(20_000)
++                if (!outPrefs.getBoolean("pre_stems", true)) continue
++                if (!_neural.value.ready || !_neural.value.on) continue
++                if (!isCharging()) continue
++                if (_decks.value.any { it.playing || it.loading || it.stemProgress in 0f..0.999f }) continue
++                if (preJob?.isActive == true) continue
++                val ctx = getApplication<Application>()
++                val next = db.query("", SortOrder.RECENT).sortedByDescending { it.favorite }
++                    .firstOrNull { it.id !in preSkip && it.bpm > 0 && (it.durationMs <= 0 || it.durationMs < STEM_MAX_MINUTES * 60_000L) }
++                if (next == null) continue
++                if (java.io.File(ctx.cacheDir, "stems").let { it.exists() && it.usableSpace < 1500L * 1024 * 1024 }) continue
++                preSeparate(next)
++            }
++        }
++    }
++
++    private suspend fun separateStemsLocked(deck: Int, handle: Long) = stemLock.withLock {
+         val why = stemsFit(_decks.value[deck].lengthFrames)
+         if (why != null) {
+             setDeck(deck) { it.copy(stemProgress = -2f) }
+@@ -2200,7 +2263,7 @@
+             val r = withContext(Dispatchers.Default) {
+                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                 // rede neural (Spleeter) se o modelo está baixado e ligado; se falhar ou faltar, o separador comum
+-                val ai = _neural.value.ready && _neural.value.on && NeuralStems.separate(getApplication<Application>(), handle, deck)
++                val ai = _neural.value.ready && _neural.value.on && NeuralStems.separate(getApplication<Application>(), handle, deck, _decks.value[deck].trackId)
+                 when {
+                     ai -> true
+                     NeuralStems.wasCancelled(deck) && _neural.value.ready && _neural.value.on -> false
+@@ -2610,6 +2673,8 @@
+     private val _neural = MutableStateFlow(NeuralUi(ready = NeuralStems.isReady(app), on = outPrefs.getBoolean("neural_stems", true)))
+     val neural: StateFlow<NeuralUi> = _neural.asStateFlow()
+ 
++    init { startLibraryPreSeparation() }
++
+     init {
+         // baixa o modelo sozinho, uma vez, em segundo plano, só em Wi-Fi (rede sem tarifa por dados); no emulador de teste não
+         viewModelScope.launch(Dispatchers.IO) {
+diff --git a/app/src/main/java/app/djfusion/audio/NeuralStems.kt b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+--- a/app/src/main/java/app/djfusion/audio/NeuralStems.kt
++++ b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+@@ -155,20 +155,148 @@
+         }
+     }
+ 
++    // ------------------------------------------------------------------ cache de stems no aparelho
++
++    private const val CACHE_MAX_BYTES = 2L * 1024 * 1024 * 1024
++    private val bgCancel = AtomicBoolean(false)
++    /** Interrompe a separação em segundo plano (um deck precisa do processador). */
++    fun cancelBackground() { bgCancel.set(true) }
++    fun bgCancelled(): Boolean = bgCancel.get()
++    fun resetBackground() { bgCancel.set(false) }
++
++    private fun cacheDir(ctx: Context) = File(ctx.cacheDir, "stems").also { it.mkdirs() }
++    // "v3": muda se o jeito de separar mudar (os arquivos antigos deixam de valer)
++    private fun cacheFile(ctx: Context, trackId: Long, frames: Long) = File(cacheDir(ctx), "${trackId}_${frames}_v3.stm")
++
++    /** A música já foi separada antes? (arquivo completo no cache) */
++    fun hasCache(ctx: Context, trackId: Long, frames: Long): Boolean =
++        trackId >= 0 && cacheFile(ctx, trackId, frames).let { it.isFile && it.length() == frames * 12 }
++
++    /** Apaga os mais antigos até caber em [CACHE_MAX_BYTES] menos [need]. */
++    private fun trimCache(ctx: Context, need: Long) {
++        val fs = cacheDir(ctx).listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: return
++        var total = fs.sumOf { it.length() }
++        for (f in fs) {
++            if (total + need <= CACHE_MAX_BYTES) break
++            total -= f.length()
++            f.delete()
++        }
++    }
++
++    fun cacheBytes(ctx: Context): Long = cacheDir(ctx).listFiles()?.sumOf { it.length() } ?: 0L
++    fun clearCache(ctx: Context) { cacheDir(ctx).listFiles()?.forEach { it.delete() } }
++
++    private fun loadCache(f: File, handle: Long, frames: Long): Boolean {
++        if (!NativeEngine.nativeStemBegin(handle)) return false
++        val chunk = 1 shl 16
++        val bytes = ByteArray(chunk * 12)
++        val sh = ShortArray(chunk * 6)
++        java.io.DataInputStream(f.inputStream().buffered(1 shl 20)).use { ins ->
++            var pos = 0L
++            while (pos < frames) {
++                val n = minOf(chunk.toLong(), frames - pos).toInt()
++                ins.readFully(bytes, 0, n * 12)
++                java.nio.ByteBuffer.wrap(bytes, 0, n * 12).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(sh, 0, n * 6)
++                NativeEngine.nativeStemWrite(handle, pos, n, sh)
++                pos += n
++            }
++        }
++        NativeEngine.nativeStemEnd(handle)
++        f.setLastModified(System.currentTimeMillis())
++        return true
++    }
++
++    /** Abre o arquivo parcial do cache (ou null se faltar espaço no aparelho). */
++    private fun openPart(ctx: Context, trackId: Long, frames: Long): java.io.RandomAccessFile? {
++        if (trackId < 0) return null
++        return try {
++            val dir = cacheDir(ctx)
++            val need = frames * 12
++            trimCache(ctx, need)
++            if (dir.usableSpace < need + 800L * 1024 * 1024) return null
++            java.io.RandomAccessFile(File(dir, "${trackId}_${frames}_v3.part"), "rw").also { it.setLength(need) }
++        } catch (_: Throwable) { null }
++    }
++
++    private fun closePart(ctx: Context, raf: java.io.RandomAccessFile?, trackId: Long, frames: Long, ok: Boolean) {
++        if (raf == null) return
++        runCatching { raf.close() }
++        val part = File(cacheDir(ctx), "${trackId}_${frames}_v3.part")
++        if (ok) { if (!part.renameTo(cacheFile(ctx, trackId, frames))) part.delete() } else part.delete()
++    }
++
++    private fun writePart(raf: java.io.RandomAccessFile?, start: Long, count: Int, data: ShortArray) {
++        if (raf == null) return
++        try {
++            val bb = java.nio.ByteBuffer.allocate(count * 12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
++            bb.asShortBuffer().put(data, 0, count * 6)
++            raf.seek(start * 12)
++            raf.write(bb.array(), 0, count * 12)
++        } catch (_: Throwable) {}
++    }
++
++    /**
++     * Separa uma música SÓ para o cache (sem deck): a próxima do AUTO DJ e a biblioteca, em segundo plano.
++     * Devolve true se o cache da música está completo ao fim.
++     */
++    fun separateToCache(ctx: Context, handle: Long, trackId: Long): Boolean {
++        if (!isReady(ctx) || trackId < 0) return false
++        val frames = NativeEngine.nativeTrackFrames(handle)
++        if (frames <= 0) return false
++        if (hasCache(ctx, trackId, frames)) return true
++        if (bgCancel.get()) return false
++        val raf = openPart(ctx, trackId, frames) ?: return false
++        var net: OrtNet? = null
++        var ok = false
++        try {
++            net = OrtNet(NAMES.map { file(ctx, it) })
++            val ctl = object : SpleeterCore.Control {
++                override fun cancelled() = bgCancel.get()
++                override fun progress(p: Float) {}
++            }
++            ok = SpleeterCore.separate(
++                SpleeterCore.Source { start, count, out -> NativeEngine.nativeTrackPcm(handle, start, count, out) },
++                frames, NativeEngine.SAMPLE_RATE, net,
++                SpleeterCore.Sink { start, count, data -> writePart(raf, start, count, data) },
++                ctl,
++            )
++        } catch (t: Throwable) {
++            app.djfusion.ErrorLog.add("Stems IA", "Pré-separação falhou: ${t.javaClass.simpleName} ${t.message ?: ""}".trim())
++        } finally {
++            runCatching { net?.close() }
++            closePart(ctx, raf, trackId, frames, ok)
++        }
++        return ok
++    }
++
+     /**
+      * Separa a faixa com a rede neural e grava os stems no motor (estéreo: voz, bateria, baixo; a melodia é o que sobra).
+      * Bloqueia. Devolve false se não deu (sem modelo, cancelado ou erro: veja [lastError]); o chamador usa então o outro separador.
+      */
+-    fun separate(ctx: Context, handle: Long, deck: Int): Boolean {
++    fun separate(ctx: Context, handle: Long, deck: Int, trackId: Long = -1L): Boolean {
+         if (deck !in 0..3 || !isReady(ctx)) return false
+         cancelDeck[deck].set(false)
+         usedAi[deck] = false
+         lastError = null
+         progressDeck[deck] = 0f
+         var net: OrtNet? = null
++        var raf: java.io.RandomAccessFile? = null
++        var frames = 0L
++        var okAll = false
+         try {
+-            val frames = NativeEngine.nativeTrackFrames(handle)
+-            if (frames <= 0 || !NativeEngine.nativeStemBegin(handle)) return false
++            frames = NativeEngine.nativeTrackFrames(handle)
++            if (frames <= 0) return false
++            // já separada antes: lê do cache (segundos) em vez de separar de novo (minutos)
++            if (trackId >= 0 && hasCache(ctx, trackId, frames)) {
++                val t0 = System.currentTimeMillis()
++                if (runCatching { loadCache(cacheFile(ctx, trackId, frames), handle, frames) }.getOrDefault(false)) {
++                    usedAi[deck] = true
++                    progressDeck[deck] = 1f
++                    return true
++                }
++            }
++            if (!NativeEngine.nativeStemBegin(handle)) return false
++            raf = openPart(ctx, trackId, frames)
+             net = OrtNet(NAMES.map { file(ctx, it) })
+             val ctl = object : SpleeterCore.Control {
+                 override fun cancelled() = cancelDeck[deck].get()
+@@ -177,10 +305,11 @@
+             val ok = SpleeterCore.separate(
+                 SpleeterCore.Source { start, count, out -> NativeEngine.nativeTrackPcm(handle, start, count, out) },
+                 frames, NativeEngine.SAMPLE_RATE, net,
+-                SpleeterCore.Sink { start, count, data -> NativeEngine.nativeStemWrite(handle, start, count, data) },
++                SpleeterCore.Sink { start, count, data -> NativeEngine.nativeStemWrite(handle, start, count, data); writePart(raf, start, count, data) },
+                 ctl,
+             )
+             if (ok) { NativeEngine.nativeStemEnd(handle); usedAi[deck] = true }
++            okAll = ok
+             return ok
+         } catch (t: Throwable) {
+             lastError = "${t.javaClass.simpleName} ${t.message ?: ""}".trim()
+@@ -188,6 +317,7 @@
+             return false
+         } finally {
+             runCatching { net?.close() }
++            closePart(ctx, raf, trackId, frames, okAll)
+             progressDeck[deck] = -1f
+         }
+     }
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1713,3 +1713,8 @@
+ 6a154bb9	每首歌最多32个段落。
+ b6537a6b	速度段落已删除。
+ c02122a9	这首歌只有一个段落。
++7a112252	充电时分离
++77b2c34d	仅在加载到碟机时
++38c091f1	删除已保存的分轨
++054e4ac9	已保存的分轨已删除。
++311f131b	正在分离 {1} 的人声…
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1713,3 +1713,8 @@
+ 6a154bb9	Massimo 32 sezioni per brano.
+ b6537a6b	Sezione di tempo eliminata.
+ c02122a9	Il brano ha una sola sezione.
++7a112252	SEPARA IN CARICA
++77b2c34d	SOLO AL CARICAMENTO NEL DECK
++38c091f1	ELIMINA STEMS SALVATI
++054e4ac9	Stems salvati eliminati.
++311f131b	Separazione delle voci di {1}…
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1713,3 +1713,8 @@
+ 6a154bb9	Maximum 32 sections per track.
+ b6537a6b	Tempo section deleted.
+ c02122a9	The track has only one section.
++7a112252	SEPARATE WHILE CHARGING
++77b2c34d	ONLY WHEN LOADED ON A DECK
++38c091f1	DELETE SAVED STEMS
++054e4ac9	Saved stems deleted.
++311f131b	Separating the vocals of {1}…
+diff --git a/app/src/main/assets/i18n/templates.tsv b/app/src/main/assets/i18n/templates.tsv
+--- a/app/src/main/assets/i18n/templates.tsv
++++ b/app/src/main/assets/i18n/templates.tsv
+@@ -414,3 +414,4 @@
+ HOT CUE {}
+ LOOP {}
+ PAD {}
++Separando as vozes de {}…
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1713,3 +1713,8 @@
+ 6a154bb9	1曲につき最大32セクションです。
+ b6537a6b	テンポセクションを削除しました。
+ c02122a9	この曲にはセクションが1つしかありません。
++7a112252	充電中に分離
++77b2c34d	デッキに読み込んだ時だけ
++38c091f1	保存したステムを削除
++054e4ac9	保存したステムを削除しました。
++311f131b	{1} のボーカルを分離中…
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1713,3 +1713,8 @@
+ 6a154bb9	32 sections maximum par morceau.
+ b6537a6b	Section de tempo supprimée.
+ c02122a9	Le morceau n'a qu'une section.
++7a112252	SÉPARER EN CHARGE
++77b2c34d	SEULEMENT AU CHARGEMENT
++38c091f1	SUPPRIMER LES STEMS SAUVEGARDÉS
++054e4ac9	Stems sauvegardés supprimés.
++311f131b	Séparation des voix de {1}…
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1713,3 +1713,8 @@
+ 6a154bb9	Máximo 32 tramos por pista.
+ b6537a6b	Tramo de tempo borrado.
+ c02122a9	La pista tiene un solo tramo.
++7a112252	SEPARAR CARGANDO
++77b2c34d	SOLO AL CARGAR EN EL DECK
++38c091f1	BORRAR STEMS GUARDADOS
++054e4ac9	Stems guardados borrados.
++311f131b	Separando las voces de {1}…
