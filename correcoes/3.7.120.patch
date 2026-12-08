@@ -1,0 +1,12 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2208,7 +2208,7 @@
+         return bm.isCharging
+     }
+ 
+-    /** Com o aparelho carregando e parado, separa a biblioteca aos poucos (favoritas e mais recentes primeiro). */
++    /** Com o aparelho carregando e parado, separa a biblioteca aos poucos (favoritas e mais recentes primeiro; só com a bateria carregando). */
+     private fun startLibraryPreSeparation() {
+         viewModelScope.launch(Dispatchers.IO) {
+             delay(90_000)
