@@ -69,6 +69,7 @@ jobs:
           script: bash fonte/ci/e2e.sh
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: resultado-e2e
           path: |
