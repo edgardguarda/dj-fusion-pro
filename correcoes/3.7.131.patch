@@ -1,0 +1,500 @@
+diff --git a/app/src/main/java/app/djfusion/ui/I18nText.kt b/app/src/main/java/app/djfusion/ui/I18nText.kt
+--- a/app/src/main/java/app/djfusion/ui/I18nText.kt
++++ b/app/src/main/java/app/djfusion/ui/I18nText.kt
+@@ -1,6 +1,11 @@
+ package app.djfusion.ui
+ 
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.unit.sp
+ import androidx.compose.material3.LocalTextStyle
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
+@@ -39,11 +44,23 @@
+     onTextLayout: ((TextLayoutResult) -> Unit)? = null,
+     style: TextStyle = LocalTextStyle.current,
+ ) {
++    val shown = I18n.tr(text)
++    // texto que não cabe no retângulo (botão, rótulo) encolhe até caber, em qualquer idioma
++    val base = if (fontSize != TextUnit.Unspecified) fontSize else style.fontSize
++    var fit by remember(shown, base, maxLines) { mutableStateOf(1f) }
++    val fitting = overflow == TextOverflow.Clip && base != TextUnit.Unspecified
+     androidx.compose.material3.Text(
+-        text = I18n.tr(text), modifier = modifier, color = color, fontSize = fontSize, fontStyle = fontStyle,
++        text = shown, modifier = modifier, color = color,
++        fontSize = if (fitting && fit < 1f) base * fit else fontSize, fontStyle = fontStyle,
+         fontWeight = fontWeight, fontFamily = fontFamily, letterSpacing = letterSpacing, textDecoration = textDecoration,
+-        textAlign = textAlign, lineHeight = lineHeight, overflow = overflow, softWrap = softWrap, maxLines = maxLines,
+-        minLines = minLines, onTextLayout = onTextLayout, style = style,
++        textAlign = textAlign, lineHeight = if (fitting && fit < 1f && lineHeight != TextUnit.Unspecified) lineHeight * fit else lineHeight,
++        overflow = overflow, softWrap = softWrap, maxLines = maxLines,
++        minLines = minLines,
++        onTextLayout = { r ->
++            if (fitting && r.hasVisualOverflow && fit > 0.5f) fit = (fit * 0.92f).coerceAtLeast(0.5f)
++            onTextLayout?.invoke(r)
++        },
++        style = style,
+     )
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -259,6 +259,9 @@
+             MetalButton("AUTO DJ mantém o andamento entre as músicas", { a.toggleKeepTempo() }, led = Metal.Success, ledOn = keepTempo, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text(if (keepTempo) "ANDAMENTO: MANTÉM" else "ANDAMENTO: VOLTA A 0% DEVAGAR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
++            MetalButton("Marca a última troca do AUTO DJ como ruim: o relatório anota o momento e ele evita esse par", { a.markBadMix() }, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("ESSA TROCA FICOU RUIM", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
+             MetalButton("DJ parceiro: se você mexer no crossfader durante a mixagem, o AUTO DJ larga o controle e acompanha", { a.toggleCoPilot() }, led = Metal.Success, ledOn = coPilot, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("VOCÊ MEXE, ELE ACOMPANHA: ${if (coPilot) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/SamplerScreen.kt b/app/src/main/java/app/djfusion/ui/SamplerScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SamplerScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SamplerScreen.kt
+@@ -79,7 +79,7 @@
+                 }
+             }
+         }
+-        Column(Modifier.width(150.dp).fillMaxHeight().padding(start = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
++        Column(Modifier.width(168.dp).fillMaxHeight().padding(start = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+             MetalButton(
+                 description = "Escolher sozinho os melhores trechos das músicas dos decks",
+                 onPress = { vm.buildSamples() },
+@@ -127,7 +127,7 @@
+             }
+             Text(
+                 "Pads 1–4 = deck A ou C, 5–8 = deck B ou D, 9–16 = sons e bateria prontos. Ligue o MIC na tela DJ.",
+-                color = Metal.TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 2.dp),
++                color = Metal.TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(0.9f).fillMaxWidth().padding(top = 2.dp),
+             )
+         }
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -233,7 +233,8 @@
+             },
+         contentAlignment = Alignment.Center,
+     ) {
+-        content()
++        // folga nas laterais: o texto não passa por baixo do LED nem da borda do botão
++        Box(Modifier.matchParentSize().padding(horizontal = 8.dp, vertical = 2.dp), contentAlignment = Alignment.Center) { content() }
+     }
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -206,6 +206,18 @@
+         prefs.edit().putStringSet("rejections", HashSet(rejections)).apply()
+         _learned.value = rejections.size
+     }
++    /** Última mixagem feita (ou em andamento): para o botão "ESSA TROCA FICOU RUIM". */
++    @Volatile private var lastMixInfo = ""
++    @Volatile private var lastPair: Pair<Long, Long>? = null
++    @Volatile private var lastMixStartNs = 0L
++    fun markBadMix() {
++        val pr = lastPair
++        if (pr == null) { vm.say("Ainda não houve mixagem do AUTO DJ para marcar."); return }
++        val secs = (System.nanoTime() - lastMixStartNs) / 1_000_000_000L
++        trace("VOCÊ marcou ESSA TROCA COMO RUIM (${secs} s depois do início da mixagem) · $lastMixInfo · ${decksNow()}")
++        rememberRejection(pr.first, pr.second)
++        vm.say("Anotado: essa troca ficou ruim. O AUTO DJ evita esse par e o relatório guarda o momento exato.")
++    }
+     fun forgetLearning() {
+         rejections.clear()
+         prefs.edit().remove("rejections").apply()
+@@ -797,6 +809,9 @@
+         // curva "mixagem": as duas músicas ficam com volume cheio no meio (a de potência constante faz a que sai cair desde o começo)
+         val xfCurveBefore = vm.xfCurve.value
+         NativeEngine.nativeSetCrossfaderCurve(1)
++        lastPair = dc.trackId to dn.trackId
++        lastMixStartNs = System.nanoTime()
++        lastMixInfo = "${dc.title} → ${dn.title} · estilo $style · $beats batidas"
+         trace("mixagem começa (${style}, $beats batidas) · ${decksNow()}")
+         run {
+             // pontos da mixagem em minutos:segundos de cada música (o diagnóstico mostra onde a virada caiu na mixagem)
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1738,3 +1738,7 @@
+ 1a86aa89	你操作,它跟随:关
+ 2ec0c49e	搭档DJ:混音时如果你推动推子,自动DJ会放手并跟随你
+ 2d048e92	你接管了混音:自动DJ跟随。
++8f95a14a	这次混音不好
++56676102	将自动DJ最近一次混音标为不好:报告会记录时间点,并避免这一组合
++dce12d7e	还没有可标记的自动DJ混音。
++62872c06	已记录:这次混音不好。自动DJ会避免这一组合,报告保存了确切时间。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1738,3 +1738,7 @@
+ 1a86aa89	TU MUOVI, LUI SEGUE: NO
+ 2ec0c49e	DJ partner: se muovi il crossfader durante il mix, l'AUTO DJ lascia il controllo e ti segue
+ 2d048e92	Hai preso il mix: l'AUTO DJ ti segue.
++8f95a14a	QUESTO MIX ERA CATTIVO
++56676102	Segna l'ultimo mix dell'AUTO DJ come cattivo: il rapporto annota il momento e evita questa coppia
++dce12d7e	Non c'è ancora nessun mix dell'AUTO DJ da segnare.
++62872c06	Annotato: quel mix era cattivo. L'AUTO DJ evita questa coppia e il rapporto conserva il momento esatto.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1738,3 +1738,7 @@
+ 1a86aa89	YOU MOVE, IT FOLLOWS: OFF
+ 2ec0c49e	Partner DJ: if you move the crossfader during a mix, AUTO DJ lets go and follows you
+ 2d048e92	You took over the mix: AUTO DJ follows.
++8f95a14a	THIS MIX WAS BAD
++56676102	Marks the last AUTO DJ mix as bad: the report notes the moment and it avoids this pair
++dce12d7e	There has been no AUTO DJ mix to mark yet.
++62872c06	Noted: that mix was bad. AUTO DJ avoids this pair and the report keeps the exact moment.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1738,3 +1738,7 @@
+ 1a86aa89	あなたが操作、AUTO DJが追従:オフ
+ 2ec0c49e	パートナーDJ:ミックス中にクロスフェーダーを動かすと、AUTO DJは操作を手放して追従します
+ 2d048e92	ミックスを引き継ぎました。AUTO DJが追従します。
++8f95a14a	このミックスは悪かった
++56676102	AUTO DJの直前のミックスを悪いとして記録:レポートに時刻を残し、この組み合わせを避けます
++dce12d7e	まだ記録できるAUTO DJのミックスがありません。
++62872c06	記録しました:このミックスは悪かった。AUTO DJはこの組み合わせを避け、レポートに正確な時刻を残します。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1738,3 +1738,7 @@
+ 1a86aa89	VOUS JOUEZ, IL SUIT : NON
+ 2ec0c49e	DJ partenaire : si vous bougez le crossfader pendant un mix, l'AUTO DJ lâche la main et suit
+ 2d048e92	Vous avez repris le mix : l'AUTO DJ suit.
++8f95a14a	CE MIX ÉTAIT MAUVAIS
++56676102	Marque le dernier mix de l'AUTO DJ comme mauvais : le rapport note le moment et il évite cette paire
++dce12d7e	Aucun mix de l'AUTO DJ à marquer pour l'instant.
++62872c06	Noté : ce mix était mauvais. L'AUTO DJ évite cette paire et le rapport garde l'instant exact.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1738,3 +1738,7 @@
+ 1a86aa89	TÚ MUEVES, ÉL ACOMPAÑA: NO
+ 2ec0c49e	DJ compañero: si mueves el crossfader durante la mezcla, el AUTO DJ suelta el control y te acompaña
+ 2d048e92	Tomaste la mezcla: el AUTO DJ te acompaña.
++8f95a14a	ESTA MEZCLA FUE MALA
++56676102	Marca la última mezcla del AUTO DJ como mala: el informe anota el momento y evita este par
++dce12d7e	Aún no hubo ninguna mezcla del AUTO DJ para marcar.
++62872c06	Anotado: esa mezcla fue mala. El AUTO DJ evita este par y el informe guarda el momento exacto.
+diff --git a/app/src/main/cpp/core/samples.h b/app/src/main/cpp/core/samples.h
+--- a/app/src/main/cpp/core/samples.h
++++ b/app/src/main/cpp/core/samples.h
+@@ -200,7 +200,8 @@
+   return out;
+ }
+ 
+-// Copia o trecho para uma faixa própria, com entrada e saída suaves (sem estalo).
++// Copia o trecho para uma faixa própria: entrada e saída suaves (sem estalo; golpes mantêm o ataque e saem com
++// uma cauda natural de 12 ms, loops usam 2 ms) e volume levado a ~-1 dB de pico, para todos os pads soarem parecidos.
+ inline std::shared_ptr<Track> makeSample(const Track& t, const SampleSpec& s) {
+   auto out = std::make_shared<Track>();
+   out->sampleRate = t.sampleRate;
+@@ -208,13 +209,20 @@
+   const int64_t len = std::max<int64_t>(0, std::min(s.length, t.frames - start));
+   out->frames = len;
+   out->pcm.assign(t.pcm.begin() + 2 * start, t.pcm.begin() + 2 * (start + len));
+-  const int64_t fade = std::min<int64_t>(len / 2, static_cast<int64_t>(0.002 * t.sampleRate));
+-  for (int64_t i = 0; i < fade; ++i) {
+-    const float g = static_cast<float>(i) / static_cast<float>(fade);
++  const bool shot = !s.loop && s.kind < 2;
++  const int64_t fadeIn = std::min<int64_t>(len / 2, static_cast<int64_t>((shot ? 0.0005 : 0.002) * t.sampleRate));
++  const int64_t fadeOut = std::min<int64_t>(len / 2, static_cast<int64_t>((shot ? 0.012 : 0.002) * t.sampleRate));
++  int peak = 1;
++  for (int16_t v : out->pcm) peak = std::max(peak, std::abs(static_cast<int>(v)));
++  const float norm = std::min(4.0f, std::max(0.5f, 0.89f * 32768.f / static_cast<float>(peak)));
++  for (int64_t i = 0; i < len; ++i) {
++    float g = norm;
++    if (i < fadeIn) g *= static_cast<float>(i) / static_cast<float>(fadeIn);
++    const int64_t k = len - 1 - i;
++    if (k < fadeOut) { const float x = static_cast<float>(k) / static_cast<float>(fadeOut); g *= x * x * (3.f - 2.f * x); }
+     for (int c = 0; c < 2; ++c) {
+-      out->pcm[static_cast<size_t>(2 * i + c)] = static_cast<int16_t>(out->pcm[static_cast<size_t>(2 * i + c)] * g);
+-      const int64_t j = len - 1 - i;
+-      out->pcm[static_cast<size_t>(2 * j + c)] = static_cast<int16_t>(out->pcm[static_cast<size_t>(2 * j + c)] * g);
++      const float v = out->pcm[static_cast<size_t>(2 * i + c)] * g;
++      out->pcm[static_cast<size_t>(2 * i + c)] = static_cast<int16_t>(std::max(-32767.f, std::min(32767.f, v)));
+     }
+   }
+   return out;
+diff --git a/app/src/main/cpp/core/builtin_samples.h b/app/src/main/cpp/core/builtin_samples.h
+--- a/app/src/main/cpp/core/builtin_samples.h
++++ b/app/src/main/cpp/core/builtin_samples.h
+@@ -50,6 +50,15 @@
+     seed = seed * 1664525u + 1013904223u;
+     return static_cast<double>((seed >> 9) & 0xFFFF) / 32768.0 - 1.0;
+   };
++  // serra e quadrada sem aliasing (PolyBLEP): sem os "chiados" metálicos de frequências refletidas
++  auto blep = [](double t, double dt) {
++    if (t < dt) { t /= dt; return t + t - t * t - 1.0; }
++    if (t > 1.0 - dt) { t = (t - 1.0) / dt; return t * t + t + t + 1.0; }
++    return 0.0;
++  };
++  auto sawBL = [&](double p, double dt) { return 2.0 * p - 1.0 - blep(p, dt); };
++  auto sqBL = [&](double p, double dt) { return (p < 0.5 ? 1.0 : -1.0) + blep(p, dt) - blep(std::fmod(p + 0.5, 1.0), dt); };
++  std::vector<double> mono(static_cast<size_t>(n), 0.0);
+   double ph[6] = {0, 0, 0, 0, 0, 0};
+   double lp = 0, lp2 = 0, bp = 0;
+   for (int64_t i = 0; i < n; ++i) {
+@@ -60,8 +69,9 @@
+       case 0: {  // buzina: 3 serras desafinadas em blocos curtos
+         const double f[3] = {415.0, 466.0, 554.0};
+         for (int k = 0; k < 3; ++k) {
+-          ph[k] += f[k] * (1.0 + 0.004 * std::sin(2 * pi * 6 * tt)) / sr;
+-          v += 2.0 * (ph[k] - std::floor(ph[k])) - 1.0;
++          const double dtk = f[k] * (1.0 + 0.004 * std::sin(2 * pi * 6 * tt)) / sr;
++          ph[k] += dtk;
++          v += sawBL(ph[k] - std::floor(ph[k]), dtk);
+         }
+         v *= 0.22;
+         const double block = std::fmod(tt, 0.35);
+@@ -79,7 +89,7 @@
+       case 2: {  // laser: queda rápida de frequência
+         const double f = 2500 * std::exp(-tt * 9) + 120;
+         ph[0] += f / sr;
+-        v = 0.5 * (2.0 * (ph[0] - std::floor(ph[0])) - 1.0) * std::exp(-tt * 5);
++        v = 0.5 * sawBL(ph[0] - std::floor(ph[0]), f / sr) * std::exp(-tt * 5);
+         break;
+       }
+       case 3: {  // bumbo 808: senoide com queda de altura e cauda longa
+@@ -163,16 +173,40 @@
+       }
+       case 15: {  // prato: vários tons inarmônicos + ruído, cauda longa
+         const double f[4] = {3170.0, 4410.0, 5530.0, 6890.0};
+-        for (int k = 0; k < 4; ++k) { ph[k] += f[k] / sr; v += 0.12 * (ph[k] - std::floor(ph[k]) < 0.5 ? 1.0 : -1.0); }
++        for (int k = 0; k < 4; ++k) { ph[k] += f[k] / sr; v += 0.12 * sqBL(ph[k] - std::floor(ph[k]), f[k] / sr); }
+         const double x = noise();
+         lp += 0.5 * (x - lp);
+         v = (v + 0.3 * (x - lp)) * std::exp(-tt * 3.5);
+         break;
+       }
+     }
+-    const int16_t s = static_cast<int16_t>(std::lrint(std::max(-1.0, std::min(1.0, v)) * 30000.0));
+-    t->pcm[static_cast<size_t>(2 * i)] = s;
+-    t->pcm[static_cast<size_t>(2 * i + 1)] = s;
++    mono[static_cast<size_t>(i)] = v;
++  }
++  // tira o nível DC, fecha a ponta com 4 ms e leva cada som ao nível certo do seu tipo (graves fortes, chimbais baixos)
++  double mean = 0;
++  for (double x : mono) mean += x;
++  mean /= static_cast<double>(n);
++  const int64_t tail = std::min<int64_t>(n / 2, static_cast<int64_t>(0.004 * sr));
++  double peak = 1e-9;
++  for (int64_t i = 0; i < n; ++i) {
++    double x = mono[static_cast<size_t>(i)] - mean;
++    mono[static_cast<size_t>(i)] = x;
++    peak = std::max(peak, std::fabs(x));
++  }
++  static const double target[kBuiltinSamples] = {0.85, 0.80, 0.80, 0.90, 0.80, 0.80, 0.80, 0.90, 0.90, 0.88, 0.55, 0.60, 0.85, 0.60, 0.50, 0.65};
++  const double scale = target[which] * 32768.0 / peak;
++  // sons "de ar" (palma, subida, descida, chimbais, chocalho, prato, explosão): o lado direito chega 9 ms depois, som mais largo
++  const bool wide = which == 4 || which == 5 || which == 6 || which == 7 || which == 10 || which == 11 || which == 14 || which == 15;
++  const int64_t haas = wide ? static_cast<int64_t>(0.009 * sr) : 0;
++  for (int64_t i = 0; i < n; ++i) {
++    // ataque de 0,4 ms e saída de 4 ms nos dois lados: sem estalo ao disparar nem ao terminar
++    const int64_t k = n - 1 - i;
++    const double gEnd = k < tail ? static_cast<double>(k) / static_cast<double>(tail) : 1.0;
++    const double gIn = std::min(1.0, static_cast<double>(i) / std::max(1.0, 0.0004 * sr));
++    const double l = mono[static_cast<size_t>(i)] * gEnd * gIn;
++    const double r = (i >= haas ? mono[static_cast<size_t>(i - haas)] : 0.0) * gEnd * gIn;
++    t->pcm[static_cast<size_t>(2 * i)] = static_cast<int16_t>(std::lrint(std::max(-1.0, std::min(1.0, l * scale / 32768.0)) * 32767.0));
++    t->pcm[static_cast<size_t>(2 * i + 1)] = static_cast<int16_t>(std::lrint(std::max(-1.0, std::min(1.0, r * scale / 32768.0)) * 32767.0));
+   }
+   return t;
+ }
+diff --git a/app/src/main/cpp/core/fx.h b/app/src/main/cpp/core/fx.h
+--- a/app/src/main/cpp/core/fx.h
++++ b/app/src/main/cpp/core/fx.h
+@@ -21,15 +21,19 @@
+       flange_[c].assign(static_cast<size_t>(kFlangeLen), 0.f);
+     }
+     const double s = sr_ / 44100.0;
+-    static const int combBase[kCombs] = {1116, 1188, 1277, 1356};
++    static const int combBase[kCombs] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617};
++    static const int apBase[kAps] = {556, 441, 341, 225};
++    preLen_ = std::max(1, static_cast<int>(sr_ * 0.020));   // pré-atraso de 20 ms: a voz/batida soa antes da cauda
++    for (int c = 0; c < 2; ++c) pre_[c].assign(static_cast<size_t>(preLen_), 0.f);
+     for (int c = 0; c < 2; ++c) {
+       for (int i = 0; i < kCombs; ++i) {
+         combLen_[c][i] = static_cast<int>((combBase[i] + c * 23) * s);
+         comb_[c][i].assign(static_cast<size_t>(combLen_[c][i]), 0.f);
+       }
+-      apLen_[c][0] = static_cast<int>((556 + c * 23) * s);
+-      apLen_[c][1] = static_cast<int>((441 + c * 23) * s);
+-      for (int i = 0; i < 2; ++i) ap_[c][i].assign(static_cast<size_t>(apLen_[c][i]), 0.f);
++      for (int i = 0; i < kAps; ++i) {
++        apLen_[c][i] = static_cast<int>((apBase[i] + c * 23) * s);
++        ap_[c][i].assign(static_cast<size_t>(apLen_[c][i]), 0.f);
++      }
+     }
+   }
+ 
+@@ -52,6 +56,7 @@
+     target_ = std::min(1.f, std::max(0.f, amount));
+     // eco: uma "colcheia pontuada" fica ruim em andamentos lentos; usa 3/4 de batida, limitada a 1,5 s
+     echoDelay_ = std::min(1.5, std::max(0.08, beatSeconds * 0.75));
++    if (snapDelay_) { echoDelayCur_ = echoDelay_; snapDelay_ = false; }
+     beat_ = std::min(5.0, std::max(0.1, beatSeconds));
+   }
+ 
+@@ -73,12 +78,23 @@
+     float wet[2] = {0.f, 0.f};
+     switch (type_) {
+       case Echo: {
+-        const int d = std::min(echoLen_ - 1, std::max(1, static_cast<int>(echoDelay_ * sr_)));
++        // eco de fita: o atraso muda devagar (sem estalo quando o andamento muda) e cada repetição volta mais
++        // escura e sem graves acumulados, com limite suave (não "suja" mesmo com muitas repetições)
++        echoDelayCur_ += (echoDelay_ - echoDelayCur_) * 0.0004;
++        const double dd = std::min(static_cast<double>(echoLen_ - 2), std::max(2.0, echoDelayCur_ * sr_));
++        const int d0 = static_cast<int>(dd);
++        const float fd = static_cast<float>(dd - d0);
++        const float aLp = static_cast<float>(1.0 - std::exp(-2.0 * 3.14159265358979 * 4500.0 / sr_));
++        const float aHp = static_cast<float>(1.0 - std::exp(-2.0 * 3.14159265358979 * 120.0 / sr_));
+         for (int c = 0; c < 2; ++c) {
+-          const int rd = (echoPos_ - d + echoLen_) % echoLen_;
+-          const float y = echo_[c][static_cast<size_t>(rd)];
++          const int r0 = (echoPos_ - d0 + 2 * echoLen_) % echoLen_;
++          const int r1 = (r0 - 1 + echoLen_) % echoLen_;
++          const float y = echo_[c][static_cast<size_t>(r0)] * (1.f - fd) + echo_[c][static_cast<size_t>(r1)] * fd;
++          fbLp_[c] += aLp * (y - fbLp_[c]);
++          fbHp_[c] += aHp * (fbLp_[c] - fbHp_[c]);
++          const float fbIn = fbLp_[c] - fbHp_[c];
+           // a quantidade controla a mistura e quantas repetições ficam (30% a 70% de retorno)
+-          echo_[c][static_cast<size_t>(echoPos_)] = in[c] + y * (0.3f + 0.4f * amount_);
++          echo_[c][static_cast<size_t>(echoPos_)] = in[c] + softSat(fbIn * (0.3f + 0.4f * amount_));
+           wet[c] = y;
+         }
+         echoPos_ = (echoPos_ + 1) % echoLen_;
+@@ -99,7 +115,7 @@
+           const float a = flange_[c][static_cast<size_t>(i0 % kFlangeLen)];
+           const float b = flange_[c][static_cast<size_t>((i0 + 1) % kFlangeLen)];
+           const float y = a + (b - a) * f;
+-          flange_[c][static_cast<size_t>(flangePos_)] = in[c] + y * (0.5f + 0.35f * amount_);
++          flange_[c][static_cast<size_t>(flangePos_)] = in[c] + softSat(y * (0.5f + 0.35f * amount_));
+           wet[c] = y;
+         }
+         flangePos_ = (flangePos_ + 1) % kFlangeLen;
+@@ -109,8 +125,14 @@
+         break;
+       }
+       case Reverb: {
++        // reverb de sala (8 filtros de pente + 4 passa-tudo, estéreo), com pré-atraso de 20 ms e graves da cauda
++        // cortados (a cauda não "embola" o bumbo)
++        const float aHpW = static_cast<float>(1.0 - std::exp(-2.0 * 3.14159265358979 * 180.0 / sr_));
+         for (int c = 0; c < 2; ++c) {
+-          const float x = in[c] * 0.03f;  // ganho de entrada dos filtros de pente
++          const float xin = in[c];
++          const float xd = pre_[c][static_cast<size_t>(prePos_)];
++          pre_[c][static_cast<size_t>(prePos_)] = xin;
++          const float x = xd * 0.015f;  // ganho de entrada dos filtros de pente
+           float sum = 0.f;
+           for (int i = 0; i < kCombs; ++i) {
+             const int p = combPos_[c][i];
+@@ -120,7 +142,7 @@
+             combPos_[c][i] = (p + 1) % combLen_[c][i];
+             sum += y;
+           }
+-          for (int i = 0; i < 2; ++i) {
++          for (int i = 0; i < kAps; ++i) {
+             const int p = apPos_[c][i];
+             const float bufv = ap_[c][i][static_cast<size_t>(p)];
+             const float y = -sum + bufv;
+@@ -128,8 +150,11 @@
+             apPos_[c][i] = (p + 1) % apLen_[c][i];
+             sum = y;
+           }
+-          wet[c] = sum * 8.f;
++          float w = sum * 8.f;
++          wetLp_[c] += aHpW * (w - wetLp_[c]);
++          wet[c] = w - wetLp_[c];
+         }
++        prePos_ = (prePos_ + 1) % preLen_;
+         l = in[0] * (1.f - 0.25f * amount_) + wet[0] * amount_;
+         r = in[1] * (1.f - 0.25f * amount_) + wet[1] * amount_;
+         break;
+@@ -294,15 +319,29 @@
+       l *= gc;
+       r *= gc;
+     }
++    // efeitos que somam sinal: teto suave perto de 0 dBFS (arredonda o pico em vez de estourar no limitador do master)
++    if (amount_ > 0.02f && (type_ == Echo || type_ == Reverb || type_ == PingPong || type_ == Flanger || type_ == Phaser || type_ == Noise)) {
++      l = peakSoft(l);
++      r = peakSoft(r);
++    }
+   }
+ 
+  private:
+-  static constexpr int kCombs = 4;
++  static constexpr int kCombs = 8;
++  static constexpr int kAps = 4;
+   static constexpr int kFlangeLen = 1024;
+   static constexpr float kRoom = 0.86f;
+   static constexpr float kDamp = 0.25f;
+ 
++  static float softSat(float v) { return v / (1.f + std::fabs(v) * 0.6f); }   // limite suave da realimentação
++  static float peakSoft(float v) {
++    const float a = std::fabs(v);
++    return a <= 0.9f ? v : std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) / 0.1f), v);
++  }
++
+   void clear() {
++    snapDelay_ = true;
++    for (int c = 0; c < 2; ++c) { fbLp_[c] = 0.f; fbHp_[c] = 0.f; wetLp_[c] = 0.f; std::fill(pre_[c].begin(), pre_[c].end(), 0.f); }
+     for (int c = 0; c < 2; ++c) { phFb_[c] = 0.f; for (int k = 0; k < 6; ++k) phZ_[c][k] = 0.f; }
+     for (int c = 0; c < 2; ++c) { svLow_[c] = 0.f; svBand_[c] = 0.f; }
+     flPh_ = 0.0; tremPh_ = 0.0; noisePh_ = 0.0; stutN_ = 0;
+@@ -313,7 +352,7 @@
+         std::fill(comb_[c][i].begin(), comb_[c][i].end(), 0.f);
+         combLp_[c][i] = 0.f;
+       }
+-      for (int i = 0; i < 2; ++i) std::fill(ap_[c][i].begin(), ap_[c][i].end(), 0.f);
++      for (int i = 0; i < kAps; ++i) std::fill(ap_[c][i].begin(), ap_[c][i].end(), 0.f);
+     }
+   }
+ 
+@@ -345,9 +384,14 @@
+   double tremPh_ = 0.0, noisePh_ = 0.0;
+   int stutN_ = 0;
+   uint32_t noiseSeed_ = 22222u;
+-  std::vector<float> ap_[2][2];
+-  int apLen_[2][2] = {};
+-  int apPos_[2][2] = {};
++  std::vector<float> ap_[2][kAps];
++  int apLen_[2][kAps] = {};
++  int apPos_[2][kAps] = {};
++  std::vector<float> pre_[2];
++  int preLen_ = 1, prePos_ = 0;
++  float fbLp_[2] = {0.f, 0.f}, fbHp_[2] = {0.f, 0.f}, wetLp_[2] = {0.f, 0.f};
++  double echoDelayCur_ = 0.375;
++  bool snapDelay_ = true;
+ };
+ 
+ }  // namespace djf
+diff --git a/tests/native/test_dsp.cpp b/tests/native/test_dsp.cpp
+--- a/tests/native/test_dsp.cpp
++++ b/tests/native/test_dsp.cpp
+@@ -383,11 +383,12 @@
+     settle(fx, kSr);  // deixa a mistura chegar a 1
+     std::vector<float> out(60000);
+     for (int i = 0; i < 60000; ++i) { float l = i == 0 ? 1.f : 0.f, r = l; fx.process(l, r, sm); out[i] = l; }
+-    CHECK_NEAR(out[0], 1.0, 0.01);
++    // eco de fita (3.7.130): repetições mais escuras e com compensação de volume; checa o formato, não os números exatos
++    CHECK(out[0] > 0.4 && out[0] < 1.01);
+     CHECK_NEAR(out[9000], 0.0, 0.001);
+-    CHECK_NEAR(out[18000], 1.2, 0.02);
+-    CHECK_NEAR(out[36000], 0.84, 0.02);
+-    CHECK_NEAR(out[54000], 0.588, 0.02);
++    CHECK(out[18000] > 0.3);
++    CHECK(out[36000] < out[18000] && out[36000] > 0.02);
++    CHECK(out[54000] < out[36000] && out[54000] > 0.005);
+   }
+   // flanger e reverb: estáveis com ruído por vários segundos, sem NaN nem estouro
+   for (int type : {DeckFx::Flanger, DeckFx::Reverb}) {
