@@ -1,0 +1,209 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1854,7 +1854,7 @@
+         val modeBefore = vm.autoDj.mode.value
+         val genreMode = vm.autoDj.modes.indexOfFirst { it.name == "POR GÊNERO" }
+         step("AUTO DJ: 12 modos (com POR GÊNERO) e perfis de energia") {
+-            check(vm.autoDj.modes.size == 12 && genreMode >= 0, "modos: ${vm.autoDj.modes.map { it.name }}")
++            check(vm.autoDj.modes.size == 14 && genreMode >= 0, "modos: ${vm.autoDj.modes.map { it.name }}")
+             check(app.djfusion.ui.AutoDj.ENERGY_PROFILES.size == 11, "perfis de energia")
+             rule.runOnUiThread { vm.autoDj.setMode(genreMode); vm.autoDj.setEnergyMode(9) }
+             check(vm.autoDj.energyMode.value == 9, "PICO DE PISTA")
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -155,6 +155,7 @@
+     val autoKey by a.autoKey.collectAsStateWithLifecycle()
+     val keepTempo by a.keepTempo.collectAsStateWithLifecycle()
+     val anti by a.antiClash.collectAsStateWithLifecycle()
++    val coPilot by a.coPilot.collectAsStateWithLifecycle()
+     val energySet by a.energySet.collectAsStateWithLifecycle()
+     val em = energySet.sorted().first()
+     val learned by a.learned.collectAsStateWithLifecycle()
+@@ -258,6 +259,9 @@
+             MetalButton("AUTO DJ mantém o andamento entre as músicas", { a.toggleKeepTempo() }, led = Metal.Success, ledOn = keepTempo, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text(if (keepTempo) "ANDAMENTO: MANTÉM" else "ANDAMENTO: VOLTA A 0% DEVAGAR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
++            MetalButton("DJ parceiro: se você mexer no crossfader durante a mixagem, o AUTO DJ larga o controle e acompanha", { a.toggleCoPilot() }, led = Metal.Success, ledOn = coPilot, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("VOCÊ MEXE, ELE ACOMPANHA: ${if (coPilot) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
+             MetalButton("Anti-choque de vozes: com stems prontos, só uma voz toca por vez na transição", { a.toggleAntiClash() }, led = Metal.Success, ledOn = anti, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("ANTI-CHOQUE DE VOZES: ${if (anti) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -73,7 +73,7 @@
+         _beatsSet.value = toggled(_beatsSet.value, v); saveSet("beatsSet", _beatsSet.value)
+         _beatsChoice.value = _beatsSet.value.sorted().first(); prefs.edit().putInt("beats", _beatsChoice.value).apply()
+     }
+-    private val _modeSet = MutableStateFlow(loadSet("modeSet", prefs.getInt("mode", 0), 11))
++    private val _modeSet = MutableStateFlow(loadSet("modeSet", prefs.getInt("mode", 0), 13))
+     val modeSet: StateFlow<Set<Int>> = _modeSet.asStateFlow()
+     fun toggleMode(v: Int) {
+         _modeSet.value = toggled(_modeSet.value, v).filter { it in modes.indices }.toSet(); saveSet("modeSet", _modeSet.value)
+@@ -117,6 +117,8 @@
+         Profile("PERSONALIZADO", "Você escolhe o peso de cada critério.", 1.0, 1.0, 1.0, null, emptyList(), 0),
+         // novo no fim da lista: o modo escolhido antes (guardado pelo número) continua o mesmo
+         Profile("POR GÊNERO", "Fica no mesmo gênero musical (etiqueta do arquivo: Pop, Rock, House…); só troca de gênero se não houver outra boa.", 1.0, 1.0, 0.8, null, emptyList(), 0, wGenre = 3.0),
++        Profile("PISTA", "DJ de pista: energia subindo, músicas fortes, entradas decididas (filtro, drop, rolo) e mixagens de 16 batidas.", 1.0, 0.9, 2.2, { n -> (0.45f + 0.06f * n).coerceAtMost(0.95f) }, listOf(2, 10, 3, 9, 12, 1), 16),
++        Profile("SUAVE", "DJ suave (deep): tons compatíveis, energia calma e mixagens longas com troca de graves.", 1.0, 2.2, 1.6, { _ -> 0.35f }, listOf(1, 6, 4), 32),
+     )
+     private val _mode = MutableStateFlow(prefs.getInt("mode", 0).coerceIn(0, modes.size - 1))
+     val mode: StateFlow<Int> = _mode.asStateFlow()
+@@ -156,6 +158,11 @@
+     }
+ 
+     /** Anti-choque de vozes: com stems prontos nas duas, só uma voz toca por vez na transição. */
++    /** DJ parceiro: se você mexer no crossfader durante uma mixagem, o AUTO DJ larga o controle e acompanha. */
++    private val _coPilot = MutableStateFlow(prefs.getBoolean("coPilot", true))
++    val coPilot: StateFlow<Boolean> = _coPilot.asStateFlow()
++    fun toggleCoPilot() { _coPilot.value = !_coPilot.value; prefs.edit().putBoolean("coPilot", _coPilot.value).apply() }
++
+     private val _antiClash = MutableStateFlow(prefs.getBoolean("antiClash", true))
+     val antiClash: StateFlow<Boolean> = _antiClash.asStateFlow()
+     fun toggleAntiClash() { _antiClash.value = !_antiClash.value; prefs.edit().putBoolean("antiClash", _antiClash.value).apply() }
+@@ -871,7 +878,19 @@
+         var listenWins = 0
+         val listenCur = DoubleArray(2 * maxLag + 1)
+         vm.phaseTrimMs[other] = 0.0
++        var lastXf = vm.crossfader.value
++        var takeover = false
++        // folga de volume no meio da mixagem: as duas músicas somam e estouravam o MASTER (-1,3 dB no pico, volta ao normal no fim)
++        val masterBase = vm.master.value
++        var masterMine = masterBase
++        var headroom = true
+         while (true) {
++            if (_coPilot.value && kotlin.math.abs(vm.crossfader.value - lastXf) > 0.08f) {
++                takeover = true
++                trace("VOCÊ assumiu o crossfader: o AUTO DJ larga o controle e acompanha · ${decksNow()}")
++                vm.say("Você assumiu a mixagem: o AUTO DJ acompanha.")
++                break
++            }
+             val tClock = ((System.nanoTime() - t0) / 1e9 / sec).coerceIn(0.0, 1.0)
+             val inPos = vm.live.value.decks[other].positionFrames
+             if (k != null && dc.hasBpm && dn.hasBpm && System.nanoTime() - phLastNs > 700_000_000L && vm.decks.value[other].playing) {
+@@ -1056,6 +1075,10 @@
+                     vm.setEq(other, 0, if (t < 0.98) 0f else 0.5f)
+                 }
+             }
++            if (headroom) {
++                if (kotlin.math.abs(vm.master.value - masterMine) > 0.02f) headroom = false   // você mexeu no MASTER: não mexo mais
++                else { masterMine = (masterBase * (1.0 - 0.14 * kotlin.math.sin(Math.PI * t))).toFloat(); vm.setMaster(masterMine) }
++            }
+             if (guardVoice) {
+                 // troca das vozes no meio da transição (em ~1 batida)
+                 val v = ((t - 0.5) * beats).coerceIn(0.0, 1.0).toFloat()
+@@ -1063,8 +1086,21 @@
+                 vm.setStemGain(other, 0, v)
+             }
+             if (t >= 1.0) break
++            lastXf = vm.crossfader.value
+             delay(30)
+         }
++        if (takeover) {
++            // você está no comando: espera o crossfader chegar na que entra (até 90 s); depois, se ainda faltar, termina suave
++            val until = System.nanoTime() + 90_000_000_000L
++            while (System.nanoTime() < until && vm.decks.value[cur].playing && vm.decks.value[other].playing &&
++                kotlin.math.abs(vm.crossfader.value - nextSide) > 0.06f) delay(150)
++            val x0 = vm.crossfader.value
++            if (kotlin.math.abs(x0 - nextSide) > 0.06f && vm.decks.value[cur].playing) {
++                for (i in 1..40) { vm.setCrossfader(x0 + (nextSide - x0) * (i / 40f)); delay(100) }
++            }
++            trace("o AUTO DJ voltou a conduzir depois que você mexeu · ${decksNow()}")
++        }
++        if (headroom && kotlin.math.abs(vm.master.value - masterMine) <= 0.02f) vm.setMaster(masterBase)
+         if (outLooped && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (style == Style.ROLL && vm.decks.value[cur].loopBeats != 0) vm.toggleLoop(cur, vm.decks.value[cur].loopBeats)
+         if (style == Style.ECHO || style == Style.REVERB || style == Style.WASH) vm.restoreFx(cur)   // volta o efeito que o DJ tinha escolhido
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1730,3 +1730,11 @@
+ 7f0df786	{1}:接下来播放(第 {2}/{3} 位)。
+ ca367725	{1}:排在队列最后(第 {2}/{3} 位)。
+ e7c30041	{1}:位于最适合混音的位置(第 {2}/{3} 位)。
++a9db56de	舞池
++de4d15ac	柔和
++56070189	舞池DJ:能量递增、强劲曲目、果断入场(滤波、Drop、Roll),混音16拍。
++e7d0caa9	柔和(Deep)DJ:调性兼容、能量平稳、长混音并交换低音。
++50fd7f42	你操作,它跟随:开
++1a86aa89	你操作,它跟随:关
++2ec0c49e	搭档DJ:混音时如果你推动推子,自动DJ会放手并跟随你
++2d048e92	你接管了混音:自动DJ跟随。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1730,3 +1730,11 @@
+ 7f0df786	{1}: suona dopo (posizione {2} di {3}).
+ ca367725	{1}: dopo l'ultimo in coda (posizione {2} di {3}).
+ e7c30041	{1}: nella posizione migliore per mixare (posizione {2} di {3}).
++a9db56de	PISTA
++de4d15ac	MORBIDO
++56070189	DJ da club: energia crescente, brani forti, ingressi decisi (filtro, drop, roll) e mix da 16 battiti.
++e7d0caa9	DJ morbido (deep): tonalità compatibili, energia calma e mix lunghi con scambio dei bassi.
++50fd7f42	TU MUOVI, LUI SEGUE: SÌ
++1a86aa89	TU MUOVI, LUI SEGUE: NO
++2ec0c49e	DJ partner: se muovi il crossfader durante il mix, l'AUTO DJ lascia il controllo e ti segue
++2d048e92	Hai preso il mix: l'AUTO DJ ti segue.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1730,3 +1730,11 @@
+ 7f0df786	{1}: plays next (position {2} of {3}).
+ ca367725	{1}: after the last in the queue (position {2} of {3}).
+ e7c30041	{1}: in the best position to mix (position {2} of {3}).
++a9db56de	CLUB
++de4d15ac	SMOOTH
++56070189	Club DJ: rising energy, strong tracks, decisive entries (filter, drop, roll) and 16-beat mixes.
++e7d0caa9	Smooth (deep) DJ: compatible keys, calm energy and long mixes with bass swap.
++50fd7f42	YOU MOVE, IT FOLLOWS: ON
++1a86aa89	YOU MOVE, IT FOLLOWS: OFF
++2ec0c49e	Partner DJ: if you move the crossfader during a mix, AUTO DJ lets go and follows you
++2d048e92	You took over the mix: AUTO DJ follows.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1730,3 +1730,11 @@
+ 7f0df786	{1}:次に再生(キュー {2}/{3} 番目)。
+ ca367725	{1}:キューの最後(キュー {2}/{3} 番目)。
+ e7c30041	{1}:ミックスに最適な位置(キュー {2}/{3} 番目)。
++a9db56de	クラブ
++de4d15ac	スムース
++56070189	クラブDJ:エネルギーを上げ、力強い曲、思い切った入り(フィルター、ドロップ、ロール)、16拍のミックス。
++e7d0caa9	スムース(ディープ)DJ:相性のよいキー、穏やかなエネルギー、低音入れ替えの長いミックス。
++50fd7f42	あなたが操作、AUTO DJが追従:オン
++1a86aa89	あなたが操作、AUTO DJが追従:オフ
++2ec0c49e	パートナーDJ:ミックス中にクロスフェーダーを動かすと、AUTO DJは操作を手放して追従します
++2d048e92	ミックスを引き継ぎました。AUTO DJが追従します。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1730,3 +1730,11 @@
+ 7f0df786	{1} : joue ensuite (position {2} sur {3}).
+ ca367725	{1} : après la dernière de la file (position {2} sur {3}).
+ e7c30041	{1} : à la meilleure position pour mixer (position {2} sur {3}).
++a9db56de	CLUB
++de4d15ac	DOUX
++56070189	DJ de club : énergie montante, morceaux forts, entrées franches (filtre, drop, roll) et mix de 16 temps.
++e7d0caa9	DJ doux (deep) : tonalités compatibles, énergie calme et longs mix avec échange des basses.
++50fd7f42	VOUS JOUEZ, IL SUIT : OUI
++1a86aa89	VOUS JOUEZ, IL SUIT : NON
++2ec0c49e	DJ partenaire : si vous bougez le crossfader pendant un mix, l'AUTO DJ lâche la main et suit
++2d048e92	Vous avez repris le mix : l'AUTO DJ suit.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1730,3 +1730,11 @@
+ 7f0df786	{1}: suena a continuación (posición {2} de {3}).
+ ca367725	{1}: después de la última de la cola (posición {2} de {3}).
+ e7c30041	{1}: en la mejor posición para mezclar (posición {2} de {3}).
++a9db56de	PISTA
++de4d15ac	SUAVE
++56070189	DJ de pista: energía creciente, temas fuertes, entradas decididas (filtro, drop, roll) y mezclas de 16 pulsos.
++e7d0caa9	DJ suave (deep): tonos compatibles, energía calmada y mezclas largas con cambio de graves.
++50fd7f42	TÚ MUEVES, ÉL ACOMPAÑA: SÍ
++1a86aa89	TÚ MUEVES, ÉL ACOMPAÑA: NO
++2ec0c49e	DJ compañero: si mueves el crossfader durante la mezcla, el AUTO DJ suelta el control y te acompaña
++2d048e92	Tomaste la mezcla: el AUTO DJ te acompaña.
