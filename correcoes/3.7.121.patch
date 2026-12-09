@@ -1,0 +1,115 @@
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -139,10 +139,12 @@
+                 led = Metal.Success, ledOn = analysis != null,
+                 modifier = Modifier.weight(1f).height(40.dp),
+             ) {
+-                Text(
+-                    if (analysis != null) "PARAR · $analysis" else "ANALISAR",
+-                    color = Metal.OnMetal, fontSize = if (analysis != null) 11.sp else 14.sp, fontWeight = FontWeight.ExtraBold,
+-                )
++                if (analysis != null) {
++                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
++                        Text("PARAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
++                        Text(analysis.orEmpty().removePrefix("Analisando "), color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
++                    }
++                } else Text("ANALISAR", color = Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+             }
+             Spacer(Modifier.width(8.dp))
+             MetalButton(
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -185,7 +185,7 @@
+                 ) {
+                     Column(Modifier.align(Alignment.Center).padding(horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                         Text("AUTO DJ", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+-                        if (auto.status.isNotEmpty()) Text(auto.status, color = Metal.OnMetal, fontSize = 11.sp, maxLines = 1)
++                        if (auto.status.isNotEmpty()) Text(auto.status, color = Metal.OnMetal, fontSize = 11.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                     }
+                 }
+                 Spacer(Modifier.width(6.dp))
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -789,6 +789,15 @@
+         val xfCurveBefore = vm.xfCurve.value
+         NativeEngine.nativeSetCrossfaderCurve(1)
+         trace("mixagem começa (${style}, $beats batidas) · ${decksNow()}")
++        run {
++            // pontos da mixagem em minutos:segundos de cada música, para o diagnóstico mostrar ONDE a virada caiu
++            fun mmss(frames: Long): String { val s = (frames / sr).toInt(); return "%d:%02d".format(s / 60, s % 60) }
++            val inFrom = vm.live.value.decks[other].positionFrames
++            val outFrom = vm.live.value.decks[cur].positionFrames
++            val bassSec = beats / 2 * 60.0 / dc.playedBpm
++            trace("pontos: sai ${dc.title.take(24)} em ${mmss(outFrom)} de ${mmss(dc.lengthFrames)} · entra ${dn.title.take(24)} desde ${mmss(inFrom)} · " +
++                "troca dos graves ~${(bassSec).toInt()} s depois · fim da mixagem em ${mmss(outFrom + (beats * 60.0 / dc.playedBpm * sr).toLong())}")
++        }
+         status("Mixando: ${dc.title} → ${dn.title} ($beats batidas, tom ${keyText(dc)} → ${keyText(dn)})", true)
+         if (k == null) {
+             NativeEngine.nativePlay(other)
+@@ -853,6 +862,7 @@
+         var listenTrim = 0.0
+         var listenSettle = false
+         var listenPrev = Double.NaN
++        var listenAgree = 0
+         // o ouvido enxerga até meia batida (+30 ms): o erro mais comum da análise é cair na contratempo, a meia batida de distância
+         val maxLag = (30_000.0 / dc.playedBpm + 30.0).toInt().coerceIn(220, 400)
+         val listenAcc = DoubleArray(2 * maxLag + 1)
+@@ -870,7 +880,7 @@
+                 if (e > 0.5) e -= 1.0 else if (e < -0.5) e += 1.0
+                 phSum += kotlin.math.abs(e); phN++; if (kotlin.math.abs(e) > phMax) phMax = kotlin.math.abs(e)
+             }
+-            if (k != null && System.nanoTime() >= listenNextNs && tClock < 0.95 && vm.decks.value[other].playing && vm.decks.value[cur].playing) {
++            if (k != null && System.nanoTime() >= listenNextNs && tClock < (if (style == Style.EQ || style == Style.STEMS) 0.6 else 0.95) && vm.decks.value[other].playing && vm.decks.value[cur].playing) {
+                 listenNextNs = System.nanoTime() + 2_400_000_000L
+                 if (NativeEngine.nativeListen(cur, other, 2200, maxLag, listenCur)) {
+                     if (listenSettle) {
+@@ -886,8 +896,14 @@
+                         val est = ListenMath.peak(listenAcc, maxLag) { h = it }
+                         val height = h / listenWins
+                         val agree = !listenPrev.isNaN() && kotlin.math.abs(est - listenPrev) <= 8.0
+-                        val strong = height >= (if (kotlin.math.abs(est) > 80.0) 0.2 else 0.12)   // desvio grande exige sinal mais forte
+-                        val step = if (agree && strong && kotlin.math.abs(est) > 4.0) (est * 0.9).coerceIn(-(maxLag - 10.0), maxLag - 10.0) else 0.0
++                        listenAgree = if (agree) listenAgree + 1 else 0
++                        // diagnóstico real (POCO X7 Pro): com pico < 0,3 o ouvido oscilava ±230 ms (quase meia batida) e uma
++                        // correção de +151 ms PIOROU a mixagem (erro médio 0,14 batida). Desvio grande agora exige sinal forte
++                        // e três medidas seguidas iguais; correção pequena exige pico mínimo.
++                        val big = kotlin.math.abs(est) > 60.0
++                        val strong = height >= (if (big) 0.35 else 0.25)
++                        val agreed = agree && (!big || listenAgree >= 2)
++                        val step = if (agreed && strong && kotlin.math.abs(est) > 4.0) (est * 0.9).coerceIn(-(maxLag - 10.0), maxLag - 10.0) else 0.0
+                         trace(String.format(java.util.Locale.ROOT, "ouvido: a que entra está %+.0f ms %s (pico %.2f, %d janela(s)) → %s", est, if (est > 0) "atrasada" else "adiantada", height, listenWins,
+                             when {
+                                 step != 0.0 -> String.format(java.util.Locale.ROOT, "duas medidas concordam: corrige %+.0f ms", step)
+@@ -899,7 +915,7 @@
+                         if (step != 0.0) {
+                             listenTrim = (listenTrim + step).coerceIn(-(maxLag - 20.0), maxLag - 20.0)
+                             vm.phaseTrimMs[other] = listenTrim
+-                            java.util.Arrays.fill(listenAcc, 0.0); listenWins = 0; listenPrev = Double.NaN
++                            java.util.Arrays.fill(listenAcc, 0.0); listenWins = 0; listenPrev = Double.NaN; listenAgree = 0
+                             listenSettle = true
+                         }
+                     }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -1524,6 +1524,9 @@
+                 launch {
+                     gate.acquire()
+                     try {
++                        // a separação de stems (deck carregando) tem prioridade: a análise espera até 3 min por vez
++                        var waited = 0
++                        while (waited < 360 && _decks.value.any { it.stemProgress in 0f..0.999f }) { delay(500); waited++ }
+                         progress(done.get() + 1, todo.size)
+                         try {
+                             analyzeOne(row)
+@@ -4040,6 +4043,7 @@
+             val meta = readMetadata(uri)
+             if (meta == null) {
+                 invalid++
++                app.djfusion.ErrorLog.add("Importação", "Não importou (sem leitura de áudio): ${Uri.decode(uri.lastPathSegment ?: uri.toString())}")
+             } else if (db.insert(uri.toString(), meta.title, meta.artist, meta.durationMs, meta.genre)) {
+                 added++
+             } else {
