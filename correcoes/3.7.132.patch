@@ -1,0 +1,249 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -156,6 +156,7 @@
+     val keepTempo by a.keepTempo.collectAsStateWithLifecycle()
+     val anti by a.antiClash.collectAsStateWithLifecycle()
+     val coPilot by a.coPilot.collectAsStateWithLifecycle()
++    val tempoBlend by a.tempoBlend.collectAsStateWithLifecycle()
+     val energySet by a.energySet.collectAsStateWithLifecycle()
+     val em = energySet.sorted().first()
+     val learned by a.learned.collectAsStateWithLifecycle()
+@@ -182,7 +183,7 @@
+             }
+         }
+         Panel("TRANSIÇÃO") {
+-            val styles = listOf("PELO MODO", "GRAVES (EQ)", "FILTRO", "ECO", "STEMS (VOZES)", "CORTE SECO", "FADE", "SEM MIXAGEM", "REVERB", "LOOP", "DROP", "FILTRO CRUZADO", "LAVAGEM", "ROLL", "FREIO", "VOLTA")
++            val styles = listOf("PELO MODO", "GRAVES (EQ)", "FILTRO", "ECO", "STEMS (VOZES)", "CORTE SECO", "FADE", "SEM MIXAGEM", "REVERB", "LOOP", "DROP", "FILTRO CRUZADO", "LAVAGEM", "ROLL", "FREIO", "VOLTA", "RISER")
+             for (row in styles.indices.chunked(4)) Row(Modifier.fillMaxWidth().height(36.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                 for (i in row) MetalButton("Transição do AUTO DJ: ${styles[i]}", { a.toggleStyle(i) }, led = Metal.Success, ledOn = i in styleSet, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                     Text(styles[i], color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.Center))
+@@ -207,7 +208,7 @@
+             else {
+                 Text("Cada linha é uma transição do set. Toque em DURAÇÃO e ESTILO para ajustar só aquela; AUTO deixa o AUTO DJ decidir.", color = Metal.TextMuted, fontSize = 11.sp)
+                 val durs = listOf(0, 8, 16, 32, 64)
+-                val sty = listOf("AUTO", "EQ", "FILTRO", "ECO", "STEMS", "CORTE", "FADE", "SEM MIX", "REVERB", "LOOP", "DROP", "F.CRUZ.", "LAVAG.", "ROLL", "FREIO", "VOLTA")
++                val sty = listOf("AUTO", "EQ", "FILTRO", "ECO", "STEMS", "CORTE", "FADE", "SEM MIX", "REVERB", "LOOP", "DROP", "F.CRUZ.", "LAVAG.", "ROLL", "FREIO", "VOLTA", "RISER")
+                 for (i in 0 until minOf(order.size - 1, 30)) {
+                     val ida = order[i]; val idb = order[i + 1]
+                     val ta = tracks.firstOrNull { it.id == ida }?.title ?: "faixa ${i + 1}"
+@@ -262,6 +263,9 @@
+             MetalButton("Marca a última troca do AUTO DJ como ruim: o relatório anota o momento e ele evita esse par", { a.markBadMix() }, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("ESSA TROCA FICOU RUIM", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
++            MetalButton("Tempo blend: durante a mixagem o andamento da música que sai vai até o da que entra", { a.toggleTempoBlend() }, led = Metal.Success, ledOn = tempoBlend, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("TEMPO BLEND: ${if (tempoBlend) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
+             MetalButton("DJ parceiro: se você mexer no crossfader durante a mixagem, o AUTO DJ larga o controle e acompanha", { a.toggleCoPilot() }, led = Metal.Success, ledOn = coPilot, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("VOCÊ MEXE, ELE ACOMPANHA: ${if (coPilot) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -23,7 +23,7 @@
+  * ajusta o andamento dela ao da que está tocando (com key-lock, sem mudar o tom), entra com a batida alinhada
+  * e faz a mixagem com crossfader e troca dos graves. Perto de um tom que choca, a mixagem é curta.
+  */
+-private const val MAX_STYLE = 15   // maior número de estilo de transição
++private const val MAX_STYLE = 16   // maior número de estilo de transição
+ 
+ class AutoDj(
+     private val vm: AppViewModel,
+@@ -117,7 +117,7 @@
+         Profile("PERSONALIZADO", "Você escolhe o peso de cada critério.", 1.0, 1.0, 1.0, null, emptyList(), 0),
+         // novo no fim da lista: o modo escolhido antes (guardado pelo número) continua o mesmo
+         Profile("POR GÊNERO", "Fica no mesmo gênero musical (etiqueta do arquivo: Pop, Rock, House…); só troca de gênero se não houver outra boa.", 1.0, 1.0, 0.8, null, emptyList(), 0, wGenre = 3.0),
+-        Profile("PISTA", "DJ de pista: energia subindo, músicas fortes, entradas decididas (filtro, drop, rolo) e mixagens de 16 batidas.", 1.0, 0.9, 2.2, { n -> (0.45f + 0.06f * n).coerceAtMost(0.95f) }, listOf(2, 10, 3, 9, 12, 1), 16),
++        Profile("PISTA", "DJ de pista: energia subindo, músicas fortes, entradas decididas (filtro, drop, rolo) e mixagens de 16 batidas.", 1.0, 0.9, 2.2, { n -> (0.45f + 0.06f * n).coerceAtMost(0.95f) }, listOf(2, 10, 16, 3, 9, 12, 1), 16),
+         Profile("SUAVE", "DJ suave (deep): tons compatíveis, energia calma e mixagens longas com troca de graves.", 1.0, 2.2, 1.6, { _ -> 0.35f }, listOf(1, 6, 4), 32),
+     )
+     private val _mode = MutableStateFlow(prefs.getInt("mode", 0).coerceIn(0, modes.size - 1))
+@@ -163,6 +163,11 @@
+     val coPilot: StateFlow<Boolean> = _coPilot.asStateFlow()
+     fun toggleCoPilot() { _coPilot.value = !_coPilot.value; prefs.edit().putBoolean("coPilot", _coPilot.value).apply() }
+ 
++    /** TEMPO BLEND: durante a mixagem o andamento da que sai vai até o da que entra (as duas terminam no andamento original da nova). */
++    private val _tempoBlend = MutableStateFlow(prefs.getBoolean("tempoBlend", true))
++    val tempoBlend: StateFlow<Boolean> = _tempoBlend.asStateFlow()
++    fun toggleTempoBlend() { _tempoBlend.value = !_tempoBlend.value; prefs.edit().putBoolean("tempoBlend", _tempoBlend.value).apply() }
++
+     private val _antiClash = MutableStateFlow(prefs.getBoolean("antiClash", true))
+     val antiClash: StateFlow<Boolean> = _antiClash.asStateFlow()
+     fun toggleAntiClash() { _antiClash.value = !_antiClash.value; prefs.edit().putBoolean("antiClash", _antiClash.value).apply() }
+@@ -574,12 +579,13 @@
+                 13 -> Style.ROLL
+                 14 -> Style.BRAKE
+                 15 -> Style.SPIN
++                16 -> Style.RISER
+                 else -> when {
+                     k == null || dist >= 3 || shaky -> Style.ECHO      // sem compatibilidade: transição segura
+                     prof.styles.isNotEmpty() -> {
+                         // estilos do modo: o CRIATIVO alterna; os outros usam o primeiro que serve para o par
+                         val opts = prof.styles.map { styleOf(it) }.filter { it != Style.STEMS || bothStems }
+-                            .filter { it != Style.DROP || dropOf(dn, k) > 0 }
++                            .filter { (it != Style.DROP && it != Style.RISER) || dropOf(dn, k) > 0 }
+                         if (opts.isEmpty()) Style.EQ
+                         else if (prof.name.contains("CRIATIVO")) opts[playedCount % opts.size]
+                         else if (dist == 2 && Style.FILTER in opts) Style.FILTER else opts.first()
+@@ -596,7 +602,7 @@
+                     if (auto && k != null && dist <= 2 && !shaky && dn.energy >= 0f && dc.energy >= 0f) {
+                         val dE = dn.energy - dc.energy
+                         when {
+-                            dE > 0.25f && st != Style.STEMS && dropOf(dn, k) > 0 -> Style.DROP
++                            dE > 0.25f && st != Style.STEMS && dropOf(dn, k) > 0 -> if (playedCount % 2 == 0) Style.DROP else Style.RISER
+                             dE < -0.25f && st == Style.EQ -> if (playedCount % 2 == 0) Style.FILTER else Style.WASH
+                             st == Style.EQ && playedCount % 4 == 3 -> Style.FILTERX      // variedade: de vez em quando o filtro cruzado
+                             else -> st
+@@ -687,11 +693,11 @@
+ 
+     // ------------------------------------------------------------------- mixagem
+ 
+-    private enum class Style { EQ, FILTER, ECHO, STEMS, CUT, FADE, NONE, REVERB, LOOP, DROP, FILTERX, WASH, ROLL, BRAKE, SPIN }
++    private enum class Style { EQ, FILTER, ECHO, STEMS, CUT, FADE, NONE, REVERB, LOOP, DROP, FILTERX, WASH, ROLL, BRAKE, SPIN, RISER }
+ 
+     private fun styleOf(i: Int): Style = when (i) {
+         1 -> Style.EQ; 2 -> Style.FILTER; 3 -> Style.ECHO; 4 -> Style.STEMS; 5 -> Style.CUT; 6 -> Style.FADE
+-        7 -> Style.NONE; 8 -> Style.REVERB; 9 -> Style.LOOP; 10 -> Style.DROP; 11 -> Style.FILTERX; 12 -> Style.WASH; 13 -> Style.ROLL; 14 -> Style.BRAKE; 15 -> Style.SPIN; else -> Style.EQ
++        7 -> Style.NONE; 8 -> Style.REVERB; 9 -> Style.LOOP; 10 -> Style.DROP; 11 -> Style.FILTERX; 12 -> Style.WASH; 13 -> Style.ROLL; 14 -> Style.BRAKE; 15 -> Style.SPIN; 16 -> Style.RISER; else -> Style.EQ
+     }
+ 
+     /** Batida do drop da música (para a transição DROP), ou -1. */
+@@ -719,6 +725,7 @@
+         Style.ROLL -> "roll (a que sai repete em loops cada vez menores)"
+         Style.BRAKE -> "freio (a que sai desacelera até parar e a nova entra no 1)"
+         Style.SPIN -> "volta (a que sai gira para trás e a nova entra no 1)"
++        Style.RISER -> "riser (tensão de ruído e filtro, e a nova cai no drop)"
+     }
+ 
+     /**
+@@ -836,7 +843,7 @@
+             val groove = TrackShape.grooveBeat(dn.wave, dn.firstBeatFrame, nBeat).toDouble()
+             // ponto de ENTRADA marcado pelo DJ (hot cue 7) tem prioridade sobre a análise
+             val manualIn = dn.hotcues.getOrElse(6) { -1L }
+-            val drop = if (style == Style.DROP) dropOf(dn, k) else -1
++            val drop = if (style == Style.DROP || style == Style.RISER) dropOf(dn, k) else -1
+             val base = if (manualIn >= 0) {
+                 kotlin.math.max(0.0, Math.round((manualIn - dn.firstBeatFrame) / nBeat).toDouble())
+             } else if (drop > entryBeats) {
+@@ -895,6 +902,15 @@
+         vm.phaseTrimMs[other] = 0.0
+         var lastXf = vm.crossfader.value
+         var takeover = false
++        // tempo blend: a que sai caminha até o andamento natural da que entra (a que entra, travada na fase, vai junto)
++        val blendR0 = vm.decks.value[cur].rate
++        val blendR1 = if (k != null && dc.bpm > 0.0) ((dn.bpm * k) / dc.bpm).toFloat().coerceIn(0.85f, 1.15f) else blendR0
++        val blend = _tempoBlend.value && !_keepTempo.value && k != null && beats >= 8 && abs(blendR1 - blendR0) > 0.004f &&
++            style != Style.CUT && style != Style.NONE && style != Style.BRAKE && style != Style.SPIN
++        if (blend) {
++            if (abs(blendR1 - blendR0) > 0.02f) vm.setKeyLock(cur, true)
++            trace("tempo blend: ${"%.1f".format(dc.bpm * blendR0)} → ${"%.1f".format(dc.bpm * blendR1)} BPM durante a mixagem")
++        }
+         // folga de volume no meio da mixagem: as duas músicas somam e estouravam o MASTER (-1,3 dB no pico, volta ao normal no fim)
+         val masterBase = vm.master.value
+         var masterMine = masterBase
+@@ -1054,6 +1070,14 @@
+                     vm.setEq(cur, 0, 0.5f - 0.5f * sw)
+                     vm.setEq(other, 0, 0.5f * sw)
+                 }
++                Style.RISER -> {
++                    // riser: a que sai sobe numa tensão (ruído que abre + filtro passa-alta); no fim, corte seco e a nova cai no drop
++                    val rise = ((t - 0.35) / 0.65).coerceIn(0.0, 1.0)
++                    NativeEngine.nativeSetFx(cur, 12, (0.15 + 0.75 * rise).toFloat(), (60.0 / dc.playedBpm).toFloat())
++                    vm.setFilter(cur, (0.5 + 0.42 * rise).toFloat())
++                    vm.setCrossfader(if (t < 0.96) curSide + (nextSide - curSide) * (0.3f * s) else nextSide)
++                    vm.setEq(other, 0, if (t < 0.96) 0f else 0.5f)
++                }
+                 Style.WASH -> {
+                     // lavagem: a que sai abafa (passa-baixa) e afunda no reverb; a que entra sobe na segunda parte, graves no fim
+                     NativeEngine.nativeSetFx(cur, 3, (0.3 + 0.6 * t).toFloat(), (60.0 / dc.playedBpm).toFloat())
+@@ -1090,6 +1114,7 @@
+                     vm.setEq(other, 0, if (t < 0.98) 0f else 0.5f)
+                 }
+             }
++            if (blend) vm.setRateExact(cur, (blendR0 + (blendR1 - blendR0) * s).coerceIn(0.5f, 2f))
+             if (headroom) {
+                 if (kotlin.math.abs(vm.master.value - masterMine) > 0.02f) headroom = false   // você mexeu no MASTER: não mexo mais
+                 else { masterMine = (masterBase * (1.0 - 0.14 * kotlin.math.sin(Math.PI * t))).toFloat(); vm.setMaster(masterMine) }
+@@ -1118,8 +1143,8 @@
+         if (headroom && kotlin.math.abs(vm.master.value - masterMine) <= 0.02f) vm.setMaster(masterBase)
+         if (outLooped && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (style == Style.ROLL && vm.decks.value[cur].loopBeats != 0) vm.toggleLoop(cur, vm.decks.value[cur].loopBeats)
+-        if (style == Style.ECHO || style == Style.REVERB || style == Style.WASH) vm.restoreFx(cur)   // volta o efeito que o DJ tinha escolhido
+-        if (style == Style.FILTER || style == Style.DROP || style == Style.FILTERX || style == Style.WASH) vm.setFilter(cur, 0.5f)
++        if (style == Style.ECHO || style == Style.REVERB || style == Style.WASH || style == Style.RISER) vm.restoreFx(cur)   // volta o efeito que o DJ tinha escolhido
++        if (style == Style.FILTER || style == Style.DROP || style == Style.FILTERX || style == Style.WASH || style == Style.RISER) vm.setFilter(cur, 0.5f)
+         if (style == Style.FILTERX) vm.setFilter(other, 0.5f)
+         if (style == Style.LOOP && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (guardVoice) { vm.setStemGain(other, 0, 1f); vm.stemPreset(cur, 0) }
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1742,3 +1742,8 @@
+ 56676102	将自动DJ最近一次混音标为不好:报告会记录时间点,并避免这一组合
+ dce12d7e	还没有可标记的自动DJ混音。
+ 62872c06	已记录:这次混音不好。自动DJ会避免这一组合,报告保存了确切时间。
++047c6770	上升音效
++af3d1d5b	自动DJ过渡:上升音效
++586515c3	速度混合:开
++9bb7436d	速度混合:关
++e31401e9	速度混合:混音期间,退出歌曲的速度逐渐变为进入歌曲的速度
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1742,3 +1742,8 @@
+ 56676102	Segna l'ultimo mix dell'AUTO DJ come cattivo: il rapporto annota il momento e evita questa coppia
+ dce12d7e	Non c'è ancora nessun mix dell'AUTO DJ da segnare.
+ 62872c06	Annotato: quel mix era cattivo. L'AUTO DJ evita questa coppia e il rapporto conserva il momento esatto.
++047c6770	RISER
++af3d1d5b	Transizione AUTO DJ: RISER
++586515c3	TEMPO BLEND: SÌ
++9bb7436d	TEMPO BLEND: NO
++e31401e9	Tempo blend: durante il mix il tempo del brano in uscita raggiunge quello del brano in ingresso
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1742,3 +1742,8 @@
+ 56676102	Marks the last AUTO DJ mix as bad: the report notes the moment and it avoids this pair
+ dce12d7e	There has been no AUTO DJ mix to mark yet.
+ 62872c06	Noted: that mix was bad. AUTO DJ avoids this pair and the report keeps the exact moment.
++047c6770	RISER
++af3d1d5b	AUTO DJ transition: RISER
++586515c3	TEMPO BLEND: ON
++9bb7436d	TEMPO BLEND: OFF
++e31401e9	Tempo blend: during the mix the outgoing track's tempo moves to the incoming one's
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1742,3 +1742,8 @@
+ 56676102	AUTO DJの直前のミックスを悪いとして記録:レポートに時刻を残し、この組み合わせを避けます
+ dce12d7e	まだ記録できるAUTO DJのミックスがありません。
+ 62872c06	記録しました:このミックスは悪かった。AUTO DJはこの組み合わせを避け、レポートに正確な時刻を残します。
++047c6770	ライザー
++af3d1d5b	AUTO DJトランジション:ライザー
++586515c3	テンポブレンド:オン
++9bb7436d	テンポブレンド:オフ
++e31401e9	テンポブレンド:ミックス中に、出ていく曲のテンポが入ってくる曲のテンポへ移ります
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1742,3 +1742,8 @@
+ 56676102	Marque le dernier mix de l'AUTO DJ comme mauvais : le rapport note le moment et il évite cette paire
+ dce12d7e	Aucun mix de l'AUTO DJ à marquer pour l'instant.
+ 62872c06	Noté : ce mix était mauvais. L'AUTO DJ évite cette paire et le rapport garde l'instant exact.
++047c6770	RISER
++af3d1d5b	Transition AUTO DJ : RISER
++586515c3	TEMPO BLEND : OUI
++9bb7436d	TEMPO BLEND : NON
++e31401e9	Tempo blend : pendant le mix, le tempo du morceau sortant rejoint celui du morceau entrant
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1742,3 +1742,8 @@
+ 56676102	Marca la última mezcla del AUTO DJ como mala: el informe anota el momento y evita este par
+ dce12d7e	Aún no hubo ninguna mezcla del AUTO DJ para marcar.
+ 62872c06	Anotado: esa mezcla fue mala. El AUTO DJ evita este par y el informe guarda el momento exacto.
++047c6770	RISER
++af3d1d5b	Transición del AUTO DJ: RISER
++586515c3	TEMPO BLEND: SÍ
++9bb7436d	TEMPO BLEND: NO
++e31401e9	Tempo blend: durante la mezcla el tempo de la pista que sale va hasta el de la que entra
