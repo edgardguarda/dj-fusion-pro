@@ -1,0 +1,463 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -71,6 +71,9 @@
+             val stopAfter by vm.autoDj.stopAfter.collectAsStateWithLifecycle()
+             if (queue.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                 Text("Fila do DJ: ${queue.size} música(s) tocam em seguida, na ordem (botão ▶▶ na BIBLIOTECA).", color = Metal.Warning, fontSize = 12.sp, modifier = Modifier.weight(1f))
++                MetalButton("Ordenar a fila do AUTO DJ para as músicas mixarem melhor", { vm.autoDj.sortQueueByMix() }, modifier = Modifier.width(130.dp).height(36.dp)) {
++                    Text("ORDENAR MIXAGEM", color = Metal.OnMetal, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                }
+                 MetalButton("Limpar a fila do AUTO DJ", { vm.autoDj.clearQueue() }, modifier = Modifier.width(84.dp).height(36.dp)) {
+                     Text("LIMPAR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
+                 }
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -64,6 +64,7 @@
+     val queue by vm.autoDj.queue.collectAsStateWithLifecycle()
+     var showPl by remember { mutableStateOf(false) }
+     if (showPl) PlaylistDialog(vm) { showPl = false }
++    QueueWhereDialog(vm)
+     val setPos = remember(setOrder) { setOrder.withIndex().associate { it.value to it.index + 1 } }
+     // tom de referência: o do deck que está tocando; senão o de qualquer deck carregado
+     val refDeck = decks.firstOrNull { it.playing && it.shownKey != null } ?: decks.firstOrNull { it.loaded && it.shownKey != null }
+@@ -299,7 +300,7 @@
+                             Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
+                                 .background(if (queued >= 0) Color(0xFF3A3020) else Metal.SurfaceRaised)
+                                 .semantics { role = Role.Button; contentDescription = (if (queued >= 0) "Tirar ${row.title} da fila do AUTO DJ" else "Tocar ${row.title} em seguida no AUTO DJ (fila)") }
+-                                .clickable { vm.autoDj.toggleQueue(row) },
++                                .clickable { vm.autoDj.requestQueue(row) },
+                             contentAlignment = Alignment.Center,
+                         ) {
+                             Text(if (queued >= 0) "${queued + 1}º" else "▶▶", color = if (queued >= 0) Metal.Warning else Metal.TextMuted, fontSize = if (queued >= 0) 15.sp else 11.sp, fontWeight = FontWeight.ExtraBold)
+@@ -501,3 +502,36 @@
+         if (name.isEmpty() || name == "media" || name == "document") "Sem pasta" else name
+     }
+ }
++
++
++/** Pergunta onde a música adicionada entra na fila do AUTO DJ. */
++@Composable
++private fun QueueWhereDialog(vm: AppViewModel) {
++    val ask by vm.autoDj.askQueue.collectAsStateWithLifecycle()
++    val row = ask ?: return
++    AlertDialog(
++        onDismissRequest = { vm.autoDj.cancelAskQueue() },
++        containerColor = Metal.Surface,
++        title = { Text("ONDE ENTRA?", color = Metal.Text, fontWeight = FontWeight.ExtraBold) },
++        text = {
++            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                Text(row.title, color = Metal.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 2)
++                for ((label, desc, place) in listOf(
++                    Triple("PRÓXIMA", "Toca em seguida, antes de tudo que já está na fila", AutoDj.QueuePlace.NEXT),
++                    Triple("DEPOIS DA ÚLTIMA", "Vai para o fim da fila, em sequência", AutoDj.QueuePlace.LAST),
++                    Triple("MELHOR MIXAGEM", "Entra na posição da fila onde mixa melhor (andamento, tom e energia)", AutoDj.QueuePlace.BEST),
++                )) {
++                    MetalButton("$label: $desc", { vm.autoDj.addToQueue(row, place) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
++                        Text(label, color = Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                    }
++                }
++            }
++        },
++        confirmButton = {},
++        dismissButton = {
++            MetalButton("Cancelar: não adicionar à fila", { vm.autoDj.cancelAskQueue() }, modifier = Modifier.width(110.dp).height(44.dp)) {
++                Text("CANCELAR", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++            }
++        },
++    )
++}
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -196,7 +196,7 @@
+         val pre by vm.preStems.collectAsStateWithLifecycle()
+         ChoiceRow(
+             listOf(
+-                "SEPARAR CARREGANDO" to "Com o aparelho carregando e parado, separa as músicas da biblioteca sozinho; elas abrem com os stems prontos",
++                "SEPARAR SOZINHO" to "Com o aparelho parado (carregando ou com bateria acima de 60%), separa as músicas da biblioteca sozinho; elas abrem com os stems prontos",
+                 "SÓ AO CARREGAR NO DECK" to "Só separa quando a música é carregada no deck",
+             ),
+             if (pre) 0 else 1,
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -484,6 +484,8 @@
+                     delay(500); w++
+                 }
+             }
++            // com os stems da que entra prontos, a IA já separa em segundo plano as próximas da fila (abrem na hora depois)
++            _queue.value.take(2).forEach { id -> library.firstOrNull { it.id == id }?.let { vm.preSeparate(it) } }
+             val dc = vm.decks.value[cur]
+             val dn = vm.decks.value[other]
+             if (!dn.hasBpm) { vm.say("AUTO DJ: ${dn.title} sem andamento detectado; pulando para outra."); continue }
+@@ -1228,6 +1230,89 @@
+     }
+     fun clearQueue() { _queue.value = emptyList(); vm.say("Fila do AUTO DJ limpa.") }
+ 
++    /** Onde a música adicionada entra na fila. */
++    enum class QueuePlace { NEXT, LAST, BEST }
++
++    /** Música que pediu para entrar na fila e espera a escolha do DJ (aparece o diálogo "onde entra?"). */
++    private val _askQueue = MutableStateFlow<TrackRow?>(null)
++    val askQueue: StateFlow<TrackRow?> = _askQueue.asStateFlow()
++    fun cancelAskQueue() { _askQueue.value = null }
++
++    /** Toque no ▶▶: com o AUTO DJ tocando (ou fila já montada) pergunta onde entra; senão só põe no fim. */
++    fun requestQueue(row: TrackRow) {
++        when {
++            row.id in _queue.value -> toggleQueue(row)
++            job?.isActive == true || _queue.value.isNotEmpty() -> _askQueue.value = row
++            else -> addToQueue(row, QueuePlace.LAST)
++        }
++    }
++
++    /** Quanto a música [b] combina vindo depois de [a] (0 a 1): andamento, tom e energia. */
++    private fun pairFit(a: TrackRow, b: TrackRow): Double {
++        if (a.bpm <= 0.0 || b.bpm <= 0.0) return 0.3
++        val k = bestMultiple(a.bpm, b.bpm)
++        val bpmFit = if (k == null) 0.0 else (1.0 - abs(a.bpm / (b.bpm * k) - 1.0) / 0.08).coerceIn(0.0, 1.0)
++        val rel = app.djfusion.harmony.MixAdvisor.keyRelation(a.key, b.key)
++        val keyFit = (1.0 - rel.keyScore / 5.0).coerceIn(0.0, 1.0)
++        val eFit = if (a.energy < 0f || b.energy < 0f) 0.7 else (1.0 - abs((b.energy - a.energy).toDouble()) / 0.5).coerceIn(0.0, 1.0)
++        return 0.45 * bpmFit + 0.35 * keyFit + 0.2 * eFit
++    }
++
++    private fun playingTrackId(): Long? = vm.decks.value.firstOrNull { it.playing && it.trackId >= 0 }?.trackId
++
++    fun addToQueue(row: TrackRow, place: QueuePlace) {
++        _askQueue.value = null
++        if (row.id in _queue.value) return
++        val q = _queue.value
++        val pos: Int = when (place) {
++            QueuePlace.NEXT -> 0
++            QueuePlace.LAST -> q.size
++            QueuePlace.BEST -> {
++                val lib = runCatching { kotlinx.coroutines.runBlocking { libraryNow() } }.getOrDefault(emptyList())
++                val cur = lib.firstOrNull { it.id == playingTrackId() }
++                val rows = q.map { id -> lib.firstOrNull { it.id == id } }
++                var best = q.size
++                var bestGain = Double.NEGATIVE_INFINITY
++                for (i in 0..q.size) {
++                    val prev = if (i == 0) cur else rows[i - 1]
++                    val next = rows.getOrNull(i)
++                    var gain = 0.0
++                    if (prev != null) gain += pairFit(prev, row)
++                    if (next != null) gain += pairFit(row, next)
++                    if (prev != null && next != null) gain -= pairFit(prev, next)
++                    if (gain > bestGain + 1e-9) { bestGain = gain; best = i }
++                }
++                best
++            }
++        }
++        _queue.update { it.toMutableList().also { l -> l.add(pos.coerceIn(0, l.size), row.id) } }
++        vm.preSeparate(row)
++        if (pos == 0 && job?.isActive == true && !_state.value.mixing) replaceWith = row.id
++        val where = when (place) { QueuePlace.NEXT -> "toca em seguida"; QueuePlace.LAST -> "depois da última da fila"; QueuePlace.BEST -> "na melhor posição para mixar" }
++        vm.say("${row.title}: $where (posição ${pos + 1} de ${_queue.value.size}).")
++    }
++
++    /** Reordena a fila inteira para as músicas mixarem bem uma na outra (andamento, tom e energia), a partir da que está tocando. */
++    fun sortQueueByMix() {
++        val lib = runCatching { kotlinx.coroutines.runBlocking { libraryNow() } }.getOrDefault(emptyList())
++        val left = _queue.value.mapNotNull { id -> lib.firstOrNull { it.id == id } }.toMutableList()
++        if (left.size < 2) { vm.say("Coloque ao menos 2 músicas na fila para ordenar."); return }
++        var prev: TrackRow? = lib.firstOrNull { it.id == playingTrackId() }
++        val out = ArrayList<TrackRow>()
++        if (prev == null) {
++            // sem nada tocando: começa pela de menor energia (aquecimento) e segue encadeando
++            val first = left.minByOrNull { if (it.energy < 0f) 0.5f else it.energy } ?: left.first()
++            left.remove(first); out.add(first); prev = first
++        }
++        while (left.isNotEmpty()) {
++            val p = prev
++            val n = if (p == null) left.first() else left.maxByOrNull { pairFit(p, it) } ?: left.first()
++            left.remove(n); out.add(n); prev = n
++        }
++        _queue.value = out.map { it.id }
++        vm.say("Fila ordenada para mixar melhor: ${out.size} músicas.")
++    }
++
+     /** Parar sozinho depois de N minutos de set (0 = nunca). */
+     private val _stopMinutes = MutableStateFlow(prefs.getInt("stopMinutes", 0))
+     val stopMinutes: StateFlow<Int> = _stopMinutes.asStateFlow()
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -296,7 +296,8 @@
+     val ready: StateFlow<ReadyUi> = _ready.asStateFlow()
+     val live: StateFlow<LiveUi> = _live.asStateFlow()
+ 
+-    private val _volumes = MutableStateFlow(List(DECKS) { 1f })
++    // os volumes dos decks começam em 70% (folga para subir); só no início do app
++    private val _volumes = MutableStateFlow(List(DECKS) { 0.7f })
+     val volumes: StateFlow<List<Float>> = _volumes.asStateFlow()
+     private val _crossfader = MutableStateFlow(0.5f)
+     val crossfader: StateFlow<Float> = _crossfader.asStateFlow()
+@@ -2206,12 +2207,17 @@
+     fun stemCacheMb(): Long = NeuralStems.cacheBytes(getApplication()) / (1024 * 1024)
+     fun clearStemCache() { NeuralStems.clearCache(getApplication()); preSkip.clear(); say("Stems guardados apagados.") }
+ 
++    private fun batteryPercent(): Int {
++        val bm = getApplication<Application>().getSystemService(android.content.Context.BATTERY_SERVICE) as android.os.BatteryManager
++        return bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
++    }
++
+     private fun isCharging(): Boolean {
+         val bm = getApplication<Application>().getSystemService(android.content.Context.BATTERY_SERVICE) as android.os.BatteryManager
+         return bm.isCharging
+     }
+ 
+-    /** Com o aparelho carregando e parado, separa a biblioteca aos poucos (favoritas e mais recentes primeiro; só com a bateria carregando). */
++    /** Com o aparelho parado (carregando ou com bateria acima de 60%), separa a biblioteca aos poucos (favoritas e mais recentes primeiro). */
+     private fun startLibraryPreSeparation() {
+         viewModelScope.launch(Dispatchers.IO) {
+             delay(90_000)
+@@ -2221,7 +2227,7 @@
+                 delay(20_000)
+                 if (!outPrefs.getBoolean("pre_stems", true)) continue
+                 if (!_neural.value.ready || !_neural.value.on) continue
+-                if (!isCharging()) continue
++                if (!isCharging() && batteryPercent() < 60) continue      // sem tomada, só com bateria boa
+                 if (_decks.value.any { it.playing || it.loading || it.stemProgress in 0f..0.999f }) continue
+                 if (preJob?.isActive == true) continue
+                 val ctx = getApplication<Application>()
+diff --git a/app/src/main/java/app/djfusion/audio/NeuralStems.kt b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+--- a/app/src/main/java/app/djfusion/audio/NeuralStems.kt
++++ b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+@@ -104,7 +104,9 @@
+         private val env = OrtEnvironment.getEnvironment()
+         private val opts = OrtSession.SessionOptions().apply {
+             // 4 fios com tudo parado (separa quase 2x mais rápido), 2 se algum deck toca: sobra processador ao som, ao prato e à tela
+-            setIntraOpNumThreads(if (deckPlaying()) 2 else 4)
++            // celulares de 8 núcleos (como o POCO X7 Pro) aguentam mais fios; tocando, 3 deixam sobra ao som
++            val cores = Runtime.getRuntime().availableProcessors()
++            setIntraOpNumThreads(if (deckPlaying()) 3 else if (cores >= 8) 6 else 4)
+             // devolve a memória depois de cada passo (quatro redes ao mesmo tempo); por reflexão para não depender da versão da biblioteca
+             runCatching { javaClass.getMethod("setCPUArenaAllocator", java.lang.Boolean.TYPE).invoke(this, false) }
+         }
+@@ -114,8 +116,8 @@
+         override fun run(input: FloatArray, out: Array<FloatArray>) {
+             val t0 = android.os.SystemClock.uptimeMillis()
+             runOnce(input, out)
+-            // tocando ao vivo: respira entre os blocos (a separação fica ~40% mais lenta, mas não disputa o processador com o áudio)
+-            if (deckPlaying()) { val dt = android.os.SystemClock.uptimeMillis() - t0; if (dt > 0) Thread.sleep((dt * 6 / 10).coerceAtMost(800)) }
++            // tocando ao vivo: respira um pouco entre os blocos (a separação fica ~20% mais lenta e não disputa o processador com o áudio)
++            if (deckPlaying()) { val dt = android.os.SystemClock.uptimeMillis() - t0; if (dt > 0) Thread.sleep((dt * 2 / 10).coerceAtMost(300)) }
+         }
+ 
+         private fun runOnce(input: FloatArray, out: Array<FloatArray>) {
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1718,3 +1718,15 @@
+ 38c091f1	删除已保存的分轨
+ 054e4ac9	已保存的分轨已删除。
+ 311f131b	正在分离 {1} 的人声…
++0752698b	自动分离
++4fff806d	放在哪里?
++b06a34a7	下一首
++d9be1a70	排在最后
++c22d60e2	最佳混音
++b300bf18	取消
++dc53335c	按混音排序
++95b69b88	队列中至少放入2首歌才能排序。
++5ee8e153	队列已按混音效果排序:{1} 首歌。
++7f0df786	{1}:接下来播放(第 {2}/{3} 位)。
++ca367725	{1}:排在队列最后(第 {2}/{3} 位)。
++e7c30041	{1}:位于最适合混音的位置(第 {2}/{3} 位)。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1718,3 +1718,15 @@
+ 38c091f1	ELIMINA STEMS SALVATI
+ 054e4ac9	Stems salvati eliminati.
+ 311f131b	Separazione delle voci di {1}…
++0752698b	SEPARA IN AUTOMATICO
++4fff806d	DOVE ENTRA?
++b06a34a7	PROSSIMA
++d9be1a70	DOPO L'ULTIMA
++c22d60e2	MIGLIOR MIX
++b300bf18	ANNULLA
++dc53335c	ORDINA MIX
++95b69b88	Metti almeno 2 brani in coda per ordinare.
++5ee8e153	Coda ordinata per mixare meglio: {1} brani.
++7f0df786	{1}: suona dopo (posizione {2} di {3}).
++ca367725	{1}: dopo l'ultimo in coda (posizione {2} di {3}).
++e7c30041	{1}: nella posizione migliore per mixare (posizione {2} di {3}).
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1718,3 +1718,15 @@
+ 38c091f1	DELETE SAVED STEMS
+ 054e4ac9	Saved stems deleted.
+ 311f131b	Separating the vocals of {1}…
++0752698b	SEPARATE AUTOMATICALLY
++4fff806d	WHERE DOES IT GO?
++b06a34a7	NEXT
++d9be1a70	AFTER THE LAST
++c22d60e2	BEST MIX
++b300bf18	CANCEL
++dc53335c	SORT BY MIX
++95b69b88	Put at least 2 songs in the queue to sort.
++5ee8e153	Queue sorted for better mixing: {1} songs.
++7f0df786	{1}: plays next (position {2} of {3}).
++ca367725	{1}: after the last in the queue (position {2} of {3}).
++e7c30041	{1}: in the best position to mix (position {2} of {3}).
+diff --git a/app/src/main/assets/i18n/templates.tsv b/app/src/main/assets/i18n/templates.tsv
+--- a/app/src/main/assets/i18n/templates.tsv
++++ b/app/src/main/assets/i18n/templates.tsv
+@@ -415,3 +415,7 @@
+ LOOP {}
+ PAD {}
+ Separando as vozes de {}…
++Fila ordenada para mixar melhor: {} músicas.
++{}: toca em seguida (posição {} de {}).
++{}: depois da última da fila (posição {} de {}).
++{}: na melhor posição para mixar (posição {} de {}).
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1718,3 +1718,15 @@
+ 38c091f1	保存したステムを削除
+ 054e4ac9	保存したステムを削除しました。
+ 311f131b	{1} のボーカルを分離中…
++0752698b	自動で分離
++4fff806d	どこに入れる?
++b06a34a7	次に
++d9be1a70	最後の後に
++c22d60e2	ベストミックス
++b300bf18	キャンセル
++dc53335c	ミックス順に並べる
++95b69b88	並べ替えにはキューに2曲以上必要です。
++5ee8e153	ミックスしやすい順に並べました:{1}曲。
++7f0df786	{1}:次に再生(キュー {2}/{3} 番目)。
++ca367725	{1}:キューの最後(キュー {2}/{3} 番目)。
++e7c30041	{1}:ミックスに最適な位置(キュー {2}/{3} 番目)。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1718,3 +1718,15 @@
+ 38c091f1	SUPPRIMER LES STEMS SAUVEGARDÉS
+ 054e4ac9	Stems sauvegardés supprimés.
+ 311f131b	Séparation des voix de {1}…
++0752698b	SÉPARER AUTOMATIQUEMENT
++4fff806d	OÙ L'AJOUTER ?
++b06a34a7	SUIVANT
++d9be1a70	APRÈS LA DERNIÈRE
++c22d60e2	MEILLEUR MIX
++b300bf18	ANNULER
++dc53335c	TRIER PAR MIX
++95b69b88	Mettez au moins 2 morceaux dans la file pour trier.
++5ee8e153	File triée pour mieux mixer : {1} morceaux.
++7f0df786	{1} : joue ensuite (position {2} sur {3}).
++ca367725	{1} : après la dernière de la file (position {2} sur {3}).
++e7c30041	{1} : à la meilleure position pour mixer (position {2} sur {3}).
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1718,3 +1718,15 @@
+ 38c091f1	BORRAR STEMS GUARDADOS
+ 054e4ac9	Stems guardados borrados.
+ 311f131b	Separando las voces de {1}…
++0752698b	SEPARAR SOLO
++4fff806d	¿DÓNDE ENTRA?
++b06a34a7	SIGUIENTE
++d9be1a70	DESPUÉS DE LA ÚLTIMA
++c22d60e2	MEJOR MEZCLA
++b300bf18	CANCELAR
++dc53335c	ORDENAR MEZCLA
++95b69b88	Pon al menos 2 canciones en la cola para ordenar.
++5ee8e153	Cola ordenada para mezclar mejor: {1} canciones.
++7f0df786	{1}: suena a continuación (posición {2} de {3}).
++ca367725	{1}: después de la última de la cola (posición {2} de {3}).
++e7c30041	{1}: en la mejor posición para mezclar (posición {2} de {3}).
+diff --git a/app/src/main/cpp/core/fx.h b/app/src/main/cpp/core/fx.h
+--- a/app/src/main/cpp/core/fx.h
++++ b/app/src/main/cpp/core/fx.h
+@@ -286,6 +286,14 @@
+       default:
+         break;
+     }
++    // compensação de volume: no máximo, eco/reverb/ping-pong/flanger/phaser somavam +4 a +8 dB (medido com programa de teste)
++    // e o limitador do master "amassava" a música inteira. Aqui cada efeito volta a ~+1 a +3 dB no máximo.
++    static const float kFull[kTypes] = {1.f, 0.56f, 0.70f, 0.60f, 1.f, 1.f, 0.70f, 1.f, 1.f, 1.f, 0.67f, 0.80f, 1.f};
++    if (type_ > 0 && type_ < kTypes) {
++      const float gc = 1.f - (1.f - kFull[type_]) * std::min(1.f, amount_);
++      l *= gc;
++      r *= gc;
++    }
+   }
+ 
+  private:
+diff --git a/ci/e2e.sh b/ci/e2e.sh
+--- a/ci/e2e.sh
++++ b/ci/e2e.sh
+@@ -67,6 +67,12 @@
+ else
+   echo "FALHA TESTES UNITÁRIOS (JUnit 4): $UNIT_N testes rodaram :: $(grep -E ' FAILED|AssertionError|e: |error:' e2e/unit-gradle.txt | head -8 | tr '\n' ' ' | cut -c1-700)" >> e2e/relatorio.txt
+ fi
++# efeitos de deck: teste numérico nativo (finitos, sem estouro de nível, mistura 0 = som seco)
++if g++ -O2 -std=c++17 fonte/ci/fx_test.cpp -o e2e/fx_test 2> e2e/fx-build.txt && e2e/fx_test > e2e/fx-saida.txt 2>&1; then
++  echo "OK    EFEITOS (teste nativo): $(tail -1 e2e/fx-saida.txt)" >> e2e/relatorio.txt
++else
++  echo "FALHA EFEITOS (teste nativo): $(head -c 400 e2e/fx-build.txt | tr '\n' ' ') $(head -5 e2e/fx-saida.txt | tr '\n' ' ')" >> e2e/relatorio.txt
++fi
+ # pacote da Play Store (.aab) junto com o resultado
+ cp fonte/app/build/outputs/bundle/release/*.aab e2e/ 2>/dev/null || true
+ set +x
+diff --git a/ci/fx_test.cpp b/ci/fx_test.cpp
+new file mode 100644
+--- /dev/null
++++ b/ci/fx_test.cpp
+@@ -0,0 +1,49 @@
++// Teste nativo dos efeitos de deck (fx.h): números finitos, nível sem estouro, sem estalo ao trocar de efeito.
++#include "../app/src/main/cpp/core/fx.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cmath>
++using namespace djf;
++int main() {
++  const int sr = 48000;
++  const char* names[] = {"Off","Echo","Flanger","Reverb","Trans","Crush","Phaser","FilterLfo","Wobble","Tremolo","PingPong","Stutter","Noise"};
++  int fails = 0, checks = 0;
++  for (int t = 1; t < 13; t++) {
++    for (float amt : {0.3f, 1.0f}) {
++      DeckFx fx(sr);
++      fx.set(t, amt, 0.5);
++      double peak = 0, sumIn = 0, sumOut = 0;
++      bool bad = false;
++      unsigned s = 1;
++      for (int i = 0; i < sr * 8; i++) {
++        double tt = (double)i / sr, ph = fmod(tt, 0.5);
++        float kick = (float)(0.6 * sin(2 * M_PI * (50 + 80 * exp(-ph * 30)) * ph) * exp(-ph * 8));
++        s = s * 1664525u + 1013904223u;
++        float n = ((s >> 8) / 16777216.f * 2 - 1) * 0.05f;
++        float l = kick + n + 0.15f * (float)sin(2 * M_PI * 440 * tt), r = kick + n + 0.15f * (float)sin(2 * M_PI * 660 * tt);
++        float il = l, ir = r;
++        fx.process(l, r, 0.002f);
++        if (!std::isfinite(l) || !std::isfinite(r)) bad = true;
++        peak = std::max(peak, (double)std::max(fabs(l), fabs(r)));
++        sumIn += il * il + ir * ir; sumOut += l * l + r * r;
++      }
++      double gainDb = 10 * log10(sumOut / sumIn);
++      checks++;
++      // o limitador do master cuida de picos, mas um efeito não pode somar mais de +4 dB nem passar de 1,6 de pico
++      if (bad || gainDb > 4.0 || peak > 1.6) {
++        fails++;
++        printf("FALHA %s quantidade %.1f: pico %.2f ganho %+.1f dB %s\n", names[t], amt, peak, gainDb, bad ? "(NaN)" : "");
++      }
++    }
++  }
++  // mistura 0 = som seco exato
++  for (int t = 1; t < 13; t++) {
++    DeckFx fx(sr); fx.set(t, 0.f, 0.5);
++    double maxDiff = 0;
++    for (int i = 0; i < sr; i++) { float l = 0.5f * (float)sin(2 * M_PI * 300 * i / sr), r = l, l0 = l; fx.process(l, r, 0.002f); maxDiff = std::max(maxDiff, (double)fabs(l - l0)); }
++    checks++;
++    if (maxDiff > 1e-4) { fails++; printf("FALHA %s com mistura 0 mudou o som (%.5f)\n", names[t], maxDiff); }
++  }
++  printf("%d verificações, %d falhas\n", checks, fails);
++  return fails ? 1 : 0;
++}
