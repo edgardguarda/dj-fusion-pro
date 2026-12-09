@@ -1,0 +1,12 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -790,7 +790,7 @@
+         NativeEngine.nativeSetCrossfaderCurve(1)
+         trace("mixagem começa (${style}, $beats batidas) · ${decksNow()}")
+         run {
+-            // pontos da mixagem em minutos:segundos de cada música (o diagnóstico mostra ONDE a virada caiu)
++            // pontos da mixagem em minutos:segundos de cada música (o diagnóstico mostra onde a virada caiu)
+             fun mmss(frames: Long): String { val s = (frames / sr).toInt(); return "%d:%02d".format(s / 60, s % 60) }
+             val inFrom = vm.live.value.decks[other].positionFrames
+             val outFrom = vm.live.value.decks[cur].positionFrames
