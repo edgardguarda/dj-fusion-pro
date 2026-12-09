@@ -1,0 +1,12 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -2150,7 +2150,7 @@
+                     val p = n.positionOnScreen
+                     android.graphics.Point((p.x + n.size.width / 2f).toInt(), (p.y + n.size.height / 2f).toInt())
+                 }
+-                if (pt == null) log("info  VARREDURA: não achou '$desc'") else device.click(pt.x, pt.y)
++                if (pt == null) { log("info  VARREDURA: não achou '$desc'"); shot("varredura_sem_" + desc.take(14).replace(' ', '_')) } else device.click(pt.x, pt.y)
+                 SystemClock.sleep(700)
+             }
+             for (t in listOf("DJ LIVE", "BIBLIOTECA", "AUTO DJ", "EFEITOS", "SAMPLERS")) { go(t); sweep(t) }
