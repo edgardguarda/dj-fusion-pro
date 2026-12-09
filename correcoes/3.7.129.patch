@@ -1,0 +1,23 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -422,8 +422,8 @@
+             vm.say("A música do deck ${AppViewModel.deckName(cur)} não tem andamento detectado. Escolha outra ou use ANALISAR.")
+             return
+         }
+-        vm.setVolume(0, 1f)
+-        vm.setVolume(1, 1f)
++        // respeita o fader do usuário (70% na abertura); só sobe se estiver quase fechado
++        for (d in 0..1) if (vm.volumes.value[d] < 0.5f) vm.setVolume(d, 0.7f)
+         // volumes iguais entre as músicas: o AUTO DJ liga o AUTO-GAIN
+         if (!vm.autoGain.value) vm.toggleAutoGain()
+         vm.setCrossfader(if (cur == 0) 0f else 1f)
+@@ -499,7 +499,7 @@
+             vm.setKeyLock(other, abs(newRate - 1f) > 0.02f)
+             vm.setRateExact(other, newRate)
+             vm.setEq(other, 0, 0f)               // entra sem graves: a troca dos graves é parte da mixagem
+-            vm.setVolume(other, 1f)
++            if (vm.volumes.value[other] < 0.5f) vm.setVolume(other, 0.7f)
+ 
+             val curKey = dc.shownKey
+             var nextKey = dn.key
