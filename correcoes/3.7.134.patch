@@ -1,0 +1,33 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -4029,7 +4029,7 @@
+ 
+     private fun hasAudioExtension(name: String): Boolean {
+         val ext = name.substringAfterLast('.', "").lowercase()
+-        return ext in setOf("mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus", "wma", "aif", "aiff", "mp4")
++        return ext in setOf("mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus", "wma", "aif", "aiff", "mp4", "mp2", "m4b", "3gp", "amr", "mka", "weba", "caf")
+     }
+ 
+     private suspend fun addUris(uris: List<Uri>) {
+@@ -4054,6 +4054,8 @@
+                 added++
+             } else {
+                 duplicated++
++                // o relatório lista o que foi tratado como repetida (para eu conferir se alguma música diferente foi barrada)
++                app.djfusion.ErrorLog.add("Importação", "Ignorada (já existe igual: ${meta.title} · ${meta.artist} · ${meta.durationMs / 1000} s): ${Uri.decode(uri.lastPathSegment ?: uri.toString())}")
+             }
+         }
+         libraryVersion.update { it + 1 }
+diff --git a/app/src/main/java/app/djfusion/data/LibraryDb.kt b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+--- a/app/src/main/java/app/djfusion/data/LibraryDb.kt
++++ b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+@@ -272,7 +272,7 @@
+         // o mesmo arquivo aberto por outro caminho (arquivo solto e depois a pasta) não entra duas vezes
+         if (durationMs > 0) {
+             readableDatabase.query(
+-                "tracks", arrayOf("id"), "title = ? AND artist = ? AND ABS(duration_ms - ?) < 1000",
++                "tracks", arrayOf("id"), "title = ? AND artist = ? AND ABS(duration_ms - ?) < 400",
+                 arrayOf(title, artist, durationMs.toString()), null, null, null,
+             ).use { if (it.moveToFirst()) return false }
+         }
