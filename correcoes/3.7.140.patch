@@ -1,0 +1,326 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -14,10 +14,7 @@
+ import androidx.compose.ui.test.click
+ import androidx.compose.ui.test.junit4.createAndroidComposeRule
+ import androidx.compose.ui.test.onAllNodesWithContentDescription
+-import androidx.compose.ui.test.onNodeWithContentDescription
+-import androidx.compose.ui.test.onNodeWithText
+ import androidx.compose.ui.test.onAllNodesWithText
+-import androidx.compose.ui.test.performClick
+ import androidx.compose.ui.test.performScrollTo
+ import androidx.compose.ui.test.performSemanticsAction
+ import androidx.compose.ui.test.performTouchInput
+diff --git a/app/src/main/java/app/djfusion/MainActivity.kt b/app/src/main/java/app/djfusion/MainActivity.kt
+--- a/app/src/main/java/app/djfusion/MainActivity.kt
++++ b/app/src/main/java/app/djfusion/MainActivity.kt
+@@ -7,7 +7,6 @@
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.WindowInsets
+ import androidx.compose.foundation.layout.displayCutout
+-import androidx.compose.foundation.layout.mandatorySystemGestures
+ import androidx.activity.viewModels
+ import androidx.core.view.WindowCompat
+ import androidx.core.view.WindowInsetsCompat
+diff --git a/app/src/main/java/app/djfusion/ui/I18nText.kt b/app/src/main/java/app/djfusion/ui/I18nText.kt
+--- a/app/src/main/java/app/djfusion/ui/I18nText.kt
++++ b/app/src/main/java/app/djfusion/ui/I18nText.kt
+@@ -5,7 +5,6 @@
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.setValue
+-import androidx.compose.ui.unit.sp
+ import androidx.compose.material3.LocalTextStyle
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
+diff --git a/app/src/main/java/app/djfusion/ui/GridEditor.kt b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+--- a/app/src/main/java/app/djfusion/ui/GridEditor.kt
++++ b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+@@ -7,12 +7,10 @@
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+-import androidx.compose.foundation.layout.fillMaxHeight
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.padding
+-import androidx.compose.foundation.layout.RowScope
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -2,7 +2,6 @@
+ 
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Arrangement
+-import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.Spacer
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -2,7 +2,6 @@
+ 
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+-import androidx.compose.foundation.BorderStroke
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.horizontalScroll
+diff --git a/app/src/main/java/app/djfusion/ui/FxScreen.kt b/app/src/main/java/app/djfusion/ui/FxScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/FxScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/FxScreen.kt
+@@ -1,8 +1,6 @@
+ package app.djfusion.ui
+ 
+ import androidx.compose.foundation.background
+-import androidx.compose.foundation.rememberScrollState
+-import androidx.compose.foundation.verticalScroll
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+@@ -21,7 +19,6 @@
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.text.font.FontWeight
+-import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -10,14 +10,11 @@
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.width
+-import androidx.compose.foundation.layout.widthIn
+ import androidx.compose.foundation.layout.WindowInsets
+ import androidx.compose.foundation.horizontalScroll
+ import androidx.compose.foundation.layout.displayCutout
+ import androidx.compose.foundation.layout.systemBars
+ import androidx.compose.foundation.layout.union
+-import androidx.compose.foundation.layout.mandatorySystemGestures
+-import androidx.compose.foundation.layout.only
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+@@ -30,7 +27,6 @@
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.foundation.layout.fillMaxHeight
+-import androidx.compose.foundation.layout.IntrinsicSize
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -10,10 +10,8 @@
+ import androidx.compose.foundation.layout.BoxScope
+ import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.fillMaxSize
+-import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
+-import androidx.compose.foundation.shape.CircleShape
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.animation.core.Animatable
+ import androidx.compose.animation.core.FastOutSlowInEasing
+@@ -44,16 +42,12 @@
+ import androidx.compose.ui.graphics.Brush
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.Paint
+-import androidx.compose.ui.graphics.PaintingStyle
+ import androidx.compose.ui.graphics.Path
+-import androidx.compose.ui.graphics.PointMode
+ import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.graphics.nativeCanvas
+ import androidx.compose.ui.graphics.StrokeCap
+ import androidx.compose.ui.graphics.drawscope.DrawScope
+ import androidx.compose.ui.graphics.drawscope.Stroke
+-import androidx.compose.ui.graphics.drawscope.clipRect
+-import androidx.compose.ui.graphics.drawscope.rotate
+ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.semantics.ProgressBarRangeInfo
+@@ -77,36 +71,11 @@
+ import kotlin.math.sin
+ import kotlin.math.sqrt
+ 
+-import androidx.compose.ui.unit.Dp
+-import androidx.compose.ui.unit.sp
+ import app.djfusion.harmony.TrackShape
+ import kotlin.math.abs
+ import kotlin.math.atan2
+ // ------------------------------------------------------------------ botões
+ 
+-/** Prata escovada: degradê de alumínio com fios horizontais finos, como a chapa de um toca-discos. */
+-internal fun DrawScope.drawBrushed(
+-    colors: List<Color>, corner: Float = 0f, lineAlpha: Float = 0.16f, dark: Boolean = false,
+-) {
+-    drawRoundRect(Brush.verticalGradient(colors), cornerRadius = CornerRadius(corner))
+-    val inset = corner * 0.45f
+-    var y = 2f
+-    var k = 0
+-    while (y < size.height - 2f) {
+-        val c = if (k % 2 == 0) {
+-            if (dark) Color.White.copy(alpha = lineAlpha * 0.5f) else Color.White.copy(alpha = lineAlpha)
+-        } else {
+-            Color.Black.copy(alpha = lineAlpha * 0.45f)
+-        }
+-        drawLine(c, Offset(inset, y), Offset(size.width - inset, y), 1f)
+-        y += 2.5f
+-        k++
+-    }
+-}
+-
+-private val SilverLight = listOf(Color(0xFFE4E7EA), Color(0xFFB3B9BF), Color(0xFFCBD0D5), Color(0xFFA2A9AF))
+-private val SilverPressed = listOf(Color(0xFF8D949B), Color(0xFFB0B6BC))
+-private val BlackBrushed = listOf(Color(0xFF232427), Color(0xFF131416), Color(0xFF1B1C1F))
+ 
+ /** Riscos finos horizontais de aço escovado (determinísticos: não "tremem" ao redesenhar). */
+ internal fun DrawScope.brushLines(step: Float, light: Float, dark: Float, seed: Int = 7) {
+@@ -504,12 +473,6 @@
+ private const val FRAMES_PER_BIN = 320      // 48000 / 150 picos por segundo
+ private const val VIEW_SECONDS = 8          // janela da onda rolante
+ 
+-private fun strokePaint(color: Color): Paint = Paint().apply {
+-    this.color = color
+-    style = PaintingStyle.Stroke
+-    isAntiAlias = false
+-}
+-
+ private fun amp(v: Byte): Float = sqrt((v.toInt() and 0xFF) / 255f)
+ 
+ /** Cores do espectro (como no Serato): graves vermelho/laranja, médios verde, agudos azul. */
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -24,13 +24,11 @@
+ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.runtime.Composable
+-import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.State
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+-import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.draw.drawBehind
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -35,10 +35,8 @@
+      * 8 reverb, 9 loop, 10 drop.
+      */
+     private val _styleChoice = MutableStateFlow(prefs.getInt("style", 0).coerceIn(0, 10))
+-    val styleChoice: StateFlow<Int> = _styleChoice.asStateFlow()
+     /** Duração: 0 automática, ou 8, 16, 32 batidas. */
+     private val _beatsChoice = MutableStateFlow(prefs.getInt("beats", 0))
+-    val beatsChoice: StateFlow<Int> = _beatsChoice.asStateFlow()
+     /** Ajusta o tom da música que entra (até ±2 semitons) quando os tons chocam. */
+     private val _autoKey = MutableStateFlow(prefs.getBoolean("autoKey", true))
+     val autoKey: StateFlow<Boolean> = _autoKey.asStateFlow()
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -205,7 +205,6 @@
+     val micPeak: Float = 0f,
+     /** Volume do master em LUFS (momentâneo) e quanto o limitador está baixando, em dB. */
+     val lufs: Float = -70f,
+-    val limDb: Float = 0f,
+ )
+ 
+ /**
+@@ -3941,11 +3940,6 @@
+         }
+     }
+ 
+-    fun forgetFolder(uri: String) {
+-        _folders.value = _folders.value - uri
+-        folderPrefs.edit().putStringSet("lista", _folders.value.toSet()).apply()
+-    }
+-
+     /**
+      * TOCAR PASTA: importa a pasta (e subpastas), analisa o que faltar e liga o AUTO DJ só com as músicas dela.
+      * Não precisa de mais nenhum toque: ele escolhe a ordem, carrega, sincroniza e mixa sozinho.
+@@ -4604,8 +4598,6 @@
+         setPrefs.edit().putString("ids", ids.joinToString(",")).apply()
+     }
+ 
+-    fun clearSet() { saveSet(emptyList()); _activePlaylist.value = null; say("Ordem do set apagada.") }
+-
+     // ------------------------------------------------------------------ PLAYLISTS
+     // A ordem do set é a playlist ativa (a que o AUTO DJ segue). Playlists salvas ficam guardadas pelo nome.
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/Browser.kt b/app/src/main/java/app/djfusion/ui/Browser.kt
+--- a/app/src/main/java/app/djfusion/ui/Browser.kt
++++ b/app/src/main/java/app/djfusion/ui/Browser.kt
+@@ -19,7 +19,6 @@
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.lazy.LazyColumn
+-import androidx.compose.foundation.lazy.items
+ import androidx.compose.foundation.lazy.itemsIndexed
+ import androidx.compose.foundation.border
+ import androidx.compose.foundation.shape.RoundedCornerShape
+diff --git a/app/src/main/java/app/djfusion/ui/theme/Theme.kt b/app/src/main/java/app/djfusion/ui/theme/Theme.kt
+--- a/app/src/main/java/app/djfusion/ui/theme/Theme.kt
++++ b/app/src/main/java/app/djfusion/ui/theme/Theme.kt
+@@ -3,7 +3,6 @@
+ // Gerado a partir de replica/design/tokens.json. Mudou o token, mude aqui.
+ // O nome do pacote é provisório e muda no /replica-brand.
+ 
+-import androidx.compose.foundation.isSystemInDarkTheme
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Typography
+ import androidx.compose.material3.darkColorScheme
+@@ -46,9 +45,6 @@
+     val Danger = Color(0xFFFF6B6B)
+     val Success = Color(0xFF4CD08A)
+     val Warning = Color(0xFFFFD166)
+-    val WaveLow = Color(0xFFFF3B30)
+-    val WaveMid = Color(0xFFC9CDD2)
+-    val WaveHigh = Color(0xFFFFFFFF)
+ 
+     /** Alumínio escovado: faixas horizontais claras e escuras. A textura fina é desenhada no Canvas. */
+     val BrushedPlate = Brush.verticalGradient(
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -13,7 +13,6 @@
+ 
+     /** Todas as faixas são decodificadas nesta taxa. */
+     const val SAMPLE_RATE = 48_000
+-    const val PEAKS_PER_SECOND = 150
+     /**
+      * Duração máxima de uma faixa, em segundos. Definida ao abrir o app conforme a memória do aparelho
+      * (cerca de 8% da memória total por faixa; 15 a 120 minutos). Faixas curtas não reservam nada a mais.
+diff --git a/app/src/main/java/app/djfusion/data/LibraryDb.kt b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+--- a/app/src/main/java/app/djfusion/data/LibraryDb.kt
++++ b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+@@ -184,15 +184,6 @@
+         return out
+     }
+ 
+-    /** Dados de análise de uma faixa da biblioteca, para escolher a próxima do AUTO DJ. */
+-    fun trackInfo(trackId: Long): TrackRow? {
+-        readableDatabase.query(
+-            "tracks", ROW_COLS,
+-            "id = ?", arrayOf(trackId.toString()), null, null, null,
+-        ).use { c -> if (c.moveToFirst()) return rowOf(c) }
+-        return null
+-    }
+-
+     private fun rowOf(c: android.database.Cursor): TrackRow {
+         val bpm = if (!c.isNull(6) && c.getFloat(6) >= 0.3f) c.getDouble(5) else 0.0
+         val tonic = if (c.isNull(7)) -1 else c.getInt(7)
