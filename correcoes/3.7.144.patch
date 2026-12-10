@@ -1,0 +1,403 @@
+diff --git a/app/src/test/java/app/djfusion/MixQualityTest.kt b/app/src/test/java/app/djfusion/MixQualityTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/MixQualityTest.kt
+@@ -0,0 +1,43 @@
++package app.djfusion
++
++import app.djfusion.ui.MixQuality
++import app.djfusion.ui.MixQuality.Metrics
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/** Nota de qualidade da transição: cada problema medido tira pontos e aparece na justificativa. */
++class MixQualityTest {
++    @Test fun trocaSemProblemasTiraNotaCheia() {
++        val r = MixQuality.evaluate(Metrics(phaseMeanBeats = 0.01, phaseMaxBeats = 0.05))
++        assertEquals(100, r.score)
++        assertTrue(r.reasons.isEmpty())
++    }
++
++    @Test fun vozesEGravesJuntosPesamNaNota() {
++        val r = MixQuality.evaluate(Metrics(bassClash = true, voiceClash = true, phaseMeanBeats = 0.0))
++        assertEquals(55, r.score)
++        assertEquals(2, r.reasons.size)
++    }
++
++    @Test fun desalinhamentoGrandeEPenalizadoAteOLimite() {
++        val r = MixQuality.evaluate(Metrics(phaseMeanBeats = 0.5, phaseMaxBeats = 0.6))
++        assertEquals(65, r.score)     // −25 (erro médio) −10 (pico)
++    }
++
++    @Test fun notaNuncaFicaForaDeZeroACem() {
++        val r = MixQuality.evaluate(Metrics(true, true, true, true, false, 0.9, 0.9, 40.0))
++        assertTrue(r.score in 0..100)
++    }
++
++    @Test fun semMedidaDeAlinhamentoAvisaNaJustificativa() {
++        val r = MixQuality.evaluate(Metrics())
++        assertEquals(100, r.score)
++        assertTrue(r.note.contains("não medido"))
++    }
++
++    @Test fun andamentoParecidoNaoPenaliza() {
++        val r = MixQuality.evaluate(Metrics(bpmGapPct = 2.5, phaseMeanBeats = 0.02))
++        assertEquals(100, r.score)
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/MixQuality.kt b/app/src/main/java/app/djfusion/ui/MixQuality.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/ui/MixQuality.kt
+@@ -0,0 +1,43 @@
++package app.djfusion.ui
++
++/**
++ * Nota de qualidade de uma transição do AUTO DJ (0 a 100), feita só com medidas reais da própria mixagem: erro de
++ * alinhamento das batidas medido pelo "ouvido", avisos de graves/vozes/estouro/andamento disparados durante a troca,
++ * diferença de andamento e compatibilidade de tom. Cada ponto perdido tem um motivo, e a lista de motivos acompanha
++ * a nota. É uma estimativa objetiva e NÃO substitui a avaliação de ouvido de um DJ.
++ */
++object MixQuality {
++    class Metrics(
++        val bassClash: Boolean = false,      // graves das duas músicas competindo durante a troca
++        val voiceClash: Boolean = false,     // duas vozes ao mesmo tempo
++        val clipping: Boolean = false,       // som estourando no master
++        val tempoWarn: Boolean = false,      // aviso de andamentos diferentes
++        val keyCompatible: Boolean = true,   // tons compatíveis (sem precisar de transição "de segurança")
++        val phaseMeanBeats: Double = Double.NaN,   // erro médio de alinhamento, em batidas (NaN = não medido)
++        val phaseMaxBeats: Double = Double.NaN,
++        val bpmGapPct: Double = 0.0,         // diferença de andamento entre as duas no início, em %
++        val djTookOver: Boolean = false,     // o DJ pegou o crossfader: a nota vale só para a parte automática
++    )
++
++    class Result(val score: Int, val reasons: List<String>, val note: String) {
++        fun text(): String = "nota $score/100" + (if (reasons.isEmpty()) " · sem problemas medidos" else " · " + reasons.joinToString("; ")) + (if (note.isNotEmpty()) " · $note" else "")
++    }
++
++    fun evaluate(m: Metrics): Result {
++        var s = 100
++        val why = ArrayList<String>()
++        fun pen(points: Int, reason: String) { if (points > 0) { s -= points; why.add("−$points $reason") } }
++        if (m.bassClash) pen(20, "graves competindo")
++        if (m.voiceClash) pen(25, "duas vozes juntas")
++        if (m.clipping) pen(15, "som estourando")
++        if (m.tempoWarn) pen(10, "andamentos diferentes")
++        if (!m.keyCompatible) pen(10, "tons sem compatibilidade")
++        if (!m.phaseMeanBeats.isNaN()) {
++            // 0 de perda até 0,03 batida (cerca de 14 ms a 128 BPM) e 25 a partir de 0,20 batida
++            pen((((m.phaseMeanBeats - 0.03) / 0.17) * 25).coerceIn(0.0, 25.0).toInt(), "batidas desalinhadas (erro médio %.2f batida)".format(java.util.Locale.ROOT, m.phaseMeanBeats))
++        }
++        if (!m.phaseMaxBeats.isNaN() && m.phaseMaxBeats > 0.25) pen(10, "pico de desalinhamento %.2f batida".format(java.util.Locale.ROOT, m.phaseMaxBeats))
++        if (m.bpmGapPct > 3.0) pen(((m.bpmGapPct - 3.0) * 3).coerceIn(0.0, 15.0).toInt(), "andamento %.1f%% diferente".format(java.util.Locale.ROOT, m.bpmGapPct))
++        return Result(s.coerceIn(0, 100), why, if (m.djTookOver) "o DJ assumiu o crossfader: vale só a parte automática" else if (m.phaseMeanBeats.isNaN()) "alinhamento não medido nesta troca" else "")
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -544,7 +544,7 @@
+ }
+ 
+ /** Nomes curtos e completos dos efeitos de deck (tipo 1 a 5). */
+-internal val FX_NAMES = listOf("ECO", "FLANGER", "REVERB", "TRANS", "BITCRUSH", "PHASER", "FILTRO LFO", "WOBBLE", "TREMOLO", "DELAY L/R", "STUTTER", "RUÍDO")
++internal val FX_NAMES = listOf("ECO", "FLANGER", "REVERB", "TRANS", "BITCRUSH", "PHASER", "FILTRO LFO", "WOBBLE", "TREMOLO", "DELAY L/R", "STUTTER", "RUÍDO", "AUTO PAN", "GATE", "ECO DUB")
+ private val FX_SHORT = listOf("ECO", "FLG", "REV", "TRS", "CRSH", "PHS")
+ private val PAD_MODES = listOf("CUES", "LOOP", "SAMPLER", "MANOBRAS", "ROLL", "SALTO", "GRADE", "SLICER")
+ /** Nome curto na aba (a tela do deck é estreita); a descrição para leitor de tela usa o nome inteiro. */
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -86,6 +86,10 @@
+     /** Valores da transição em andamento (sorteados do conjunto marcado a cada música). */
+     private var styleNow = 0
+     private var beatsNow = 0
++    private var lastKeyDist = 0
++    /** Nota (0 a 100) da última transição, ou -1 se ainda não houve. */
++    @Volatile var lastQuality = -1
++        private set
+ 
+     // ------------------------------------------------------------------ modos (perfis)
+ 
+@@ -563,6 +567,7 @@
+                 }
+             }
+             val dist = if (curKey != null && nextKey != null) Camelot.distance(curKey, nextKey) else 2
++            lastKeyDist = dist
+             // duração em frases musicais (16 batidas = 4 compassos): quanto mais combinam tom e andamento, mais longa a mistura.
+             // Em 124 BPM: 16 batidas ≈ 8 s, 32 ≈ 15 s, 64 ≈ 31 s.
+             val bpmClose = k != null && abs(dc.playedBpm - dn.bpm * k) / dc.playedBpm < 0.03
+@@ -834,6 +839,8 @@
+         val sr = NativeEngine.SAMPLE_RATE.toDouble()
+         val refBeat = 60.0 * sr / dc.bpm
+         val nBeat = 60.0 * sr / (dn.bpm * (k ?: 1.0))
++        val warnBefore = vm.mixWarnCounts()
++        val qualityKeyOk = lastKeyDist <= 2
+         val sec = MixRules.seconds(
+             when (style) { Style.CUT -> 5; Style.NONE -> 7; Style.BRAKE -> 14; Style.SPIN -> 15; else -> 0 }, beats, dc.playedBpm,
+         )
+@@ -1193,6 +1200,14 @@
+         status("Tocando: ${dn.title}")
+         val phTxt = if (phN > 0) String.format(java.util.Locale.ROOT, " · alinhamento: erro médio %.2f / máx %.2f batida (%d medidas)", phSum / phN, phMax, phN) else ""
+         trace("mixagem terminou$phTxt · ${decksNow()}")
++        val wa = vm.mixWarnCounts()
++        val gap = if (k != null && dc.playedBpm > 0.0) abs(dc.playedBpm - dn.bpm * k) / dc.playedBpm * 100.0 else 0.0
++        val q = MixQuality.evaluate(MixQuality.Metrics(
++            bassClash = wa[0] > warnBefore[0], voiceClash = wa[1] > warnBefore[1], clipping = wa[2] > warnBefore[2], tempoWarn = wa[3] > warnBefore[3],
++            keyCompatible = qualityKeyOk, phaseMeanBeats = if (phN > 0) phSum / phN else Double.NaN, phaseMaxBeats = if (phN > 0) phMax else Double.NaN,
++            bpmGapPct = gap, djTookOver = takeover))
++        lastQuality = q.score
++        trace("QUALIDADE DA TROCA: ${q.text()}")
+     }
+ 
+     /** O andamento volta devagar a 100% (0,5% por segundo), com key-lock ligado (o tom não muda). */
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -592,6 +592,9 @@
+     private var tempoWarns = 0
+     private var voiceWarns = 0
+ 
++    /** Contadores de aviso (graves, vozes, estouro, andamento): o AUTO DJ compara antes/depois de uma troca para dar a nota. */
++    fun mixWarnCounts(): IntArray = intArrayOf(bassWarns, voiceWarns, clipWarns, tempoWarns)
++
+     /** Confere o que pode estar errado agora (som, controladora, músicas, aparelho). */
+     fun checkProblems(): List<Problem> {
+         val out = ArrayList<Problem>()
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1754,3 +1754,6 @@
+ 7491a4f4	疑似半速:×2
+ 7e875b11	疑似倍速:÷2
+ c70173fb	过渡:人声分离完成后确定。
++08cccd2e	自动声像
++8ebe7520	门限
++508f3175	回声(Dub)
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1754,3 +1754,6 @@
+ 7491a4f4	SEMBRA LA METÀ: ×2
+ 7e875b11	SEMBRA IL DOPPIO: ÷2
+ c70173fb	Transizione: definita al termine della separazione delle voci.
++08cccd2e	AUTO PAN
++8ebe7520	GATE
++508f3175	ECO DUB
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1754,3 +1754,6 @@
+ 7491a4f4	LOOKS HALF-TIME: ×2
+ 7e875b11	LOOKS DOUBLE-TIME: ÷2
+ c70173fb	Transition: set when the vocal separation finishes.
++08cccd2e	AUTO PAN
++8ebe7520	GATE
++508f3175	DUB ECHO
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1754,3 +1754,6 @@
+ 7491a4f4	半分に見える:×2
+ 7e875b11	倍に見える:÷2
+ c70173fb	トランジション:ボーカル分離が終わったら決まります。
++08cccd2e	オートパン
++8ebe7520	ゲート
++508f3175	ダブエコー
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1754,3 +1754,6 @@
+ 7491a4f4	SEMBLE MOITIÉ : ×2
+ 7e875b11	SEMBLE DOUBLE : ÷2
+ c70173fb	Transition : définie à la fin de la séparation des voix.
++08cccd2e	AUTO PAN
++8ebe7520	GATE
++508f3175	ÉCHO DUB
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1754,3 +1754,6 @@
+ 7491a4f4	PARECE LA MITAD: ×2
+ 7e875b11	PARECE EL DOBLE: ÷2
+ c70173fb	Transición: se define cuando termine la separación de voces.
++08cccd2e	AUTO PAN
++8ebe7520	GATE
++508f3175	ECO DUB
+diff --git a/app/src/main/cpp/core/fx.h b/app/src/main/cpp/core/fx.h
+--- a/app/src/main/cpp/core/fx.h
++++ b/app/src/main/cpp/core/fx.h
+@@ -11,8 +11,8 @@
+ class DeckFx {
+  public:
+   enum Type { Off = 0, Echo = 1, Flanger = 2, Reverb = 3, Trans = 4, Crush = 5, Phaser = 6, FilterLfo = 7, Wobble = 8,
+-              Tremolo = 9, PingPong = 10, Stutter = 11, Noise = 12 };
+-  static constexpr int kTypes = 13;
++              Tremolo = 9, PingPong = 10, Stutter = 11, Noise = 12, AutoPan = 13, GateSeq = 14, DubEcho = 15 };
++  static constexpr int kTypes = 16;
+ 
+   explicit DeckFx(int sampleRate = 48000) : sr_(sampleRate) {
+     echoLen_ = sr_ * 2;  // até 2 s de eco
+@@ -308,19 +308,68 @@
+         r = in[1] + wet[1] * amount_;
+         break;
+       }
++      case AutoPan: {
++        // panorâmica automática no ritmo (um ciclo a cada 2 batidas), de potência constante: amount 0 = som seco exato
++        autoPh_ += 1.0 / (2.0 * beat_ * sr_);
++        if (autoPh_ >= 1.0) autoPh_ -= 1.0;
++        const double p = 0.5 + 0.5 * amount_ * std::sin(2.0 * 3.14159265358979 * autoPh_);
++        const float gL = static_cast<float>(std::cos(p * 1.57079632679)) * 1.41421356f;
++        const float gR = static_cast<float>(std::sin(p * 1.57079632679)) * 1.41421356f;
++        l = in[0] * gL;
++        r = in[1] * gR;
++        break;
++      }
++      case GateSeq: {
++        // portão rítmico: 16 passos de semicolcheia (padrão fixo de "trance gate"), com 2 ms de subida e descida para não estalar
++        static const float kPat[16] = {1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0};
++        gatePh_ += 4.0 / (beat_ * sr_);               // passos por amostra: 4 por batida
++        if (gatePh_ >= 16.0) gatePh_ -= 16.0;
++        const float tgt = kPat[static_cast<int>(gatePh_) & 15];
++        const float a = 1.f - std::exp(-1.f / (0.002f * static_cast<float>(sr_)));
++        gateG_ += (tgt - gateG_) * a;
++        const float g = 1.f - amount_ * (1.f - gateG_);   // quantidade = profundidade do corte
++        l = in[0] * g;
++        r = in[1] * g;
++        break;
++      }
++      case DubEcho: {
++        // eco de dub: atraso de 1 batida, repetições bem filtradas (escuras e sem graves) e com saturação, leve oscilação de fita
++        echoDelayCur_ += (std::min(1.9, std::max(0.15, beat_)) - echoDelayCur_) * 0.0004;
++        wowPh_ += 0.5 / sr_;
++        if (wowPh_ >= 1.0) wowPh_ -= 1.0;
++        const double dd = std::min(static_cast<double>(echoLen_ - 3), std::max(2.0, echoDelayCur_ * sr_ + 14.0 * std::sin(2.0 * 3.14159265358979 * wowPh_)));
++        const int d0 = static_cast<int>(dd);
++        const float fd = static_cast<float>(dd - d0);
++        const float aLp = static_cast<float>(1.0 - std::exp(-2.0 * 3.14159265358979 * 2200.0 / sr_));
++        const float aHp = static_cast<float>(1.0 - std::exp(-2.0 * 3.14159265358979 * 200.0 / sr_));
++        for (int c = 0; c < 2; ++c) {
++          const int r0 = (echoPos_ - d0 + 2 * echoLen_) % echoLen_;
++          const int r1 = (r0 - 1 + echoLen_) % echoLen_;
++          const float y = echo_[c][static_cast<size_t>(r0)] * (1.f - fd) + echo_[c][static_cast<size_t>(r1)] * fd;
++          fbLp_[c] += aLp * (y - fbLp_[c]);
++          fbHp_[c] += aHp * (fbLp_[c] - fbHp_[c]);
++          const float fbIn = fbLp_[c] - fbHp_[c];
++          echo_[c][static_cast<size_t>(echoPos_)] = in[c] + softSat(fbIn * (0.45f + 0.35f * amount_));
++          wet[c] = y;
++        }
++        echoPos_ = (echoPos_ + 1) % echoLen_;
++        l = in[0] + wet[0] * amount_ * 1.2f;
++        r = in[1] + wet[1] * amount_ * 1.2f;
++        break;
++      }
+       default:
+         break;
+     }
+     // compensação de volume: no máximo, eco/reverb/ping-pong/flanger/phaser somavam +4 a +8 dB (medido com programa de teste)
+     // e o limitador do master "amassava" a música inteira. Aqui cada efeito volta a ~+1 a +3 dB no máximo.
+-    static const float kFull[kTypes] = {1.f, 0.56f, 0.70f, 0.60f, 1.f, 1.f, 0.70f, 1.f, 1.f, 1.f, 0.67f, 0.80f, 1.f};
++    static const float kFull[kTypes] = {1.f, 0.56f, 0.70f, 0.60f, 1.f, 1.f, 0.70f, 1.f, 1.f, 1.f, 0.67f, 0.80f, 1.f, 1.f, 0.92f, 0.60f};
+     if (type_ > 0 && type_ < kTypes) {
+       const float gc = 1.f - (1.f - kFull[type_]) * std::min(1.f, amount_);
+       l *= gc;
+       r *= gc;
+     }
+     // efeitos que somam sinal: teto suave perto de 0 dBFS (arredonda o pico em vez de estourar no limitador do master)
+-    if (amount_ > 0.02f && (type_ == Echo || type_ == Reverb || type_ == PingPong || type_ == Flanger || type_ == Phaser || type_ == Noise)) {
++    if (amount_ > 0.02f && (type_ == Echo || type_ == Reverb || type_ == PingPong || type_ == Flanger || type_ == Phaser || type_ == Noise || type_ == DubEcho)) {
+       l = peakSoft(l);
+       r = peakSoft(r);
+     }
+@@ -345,6 +394,7 @@
+     for (int c = 0; c < 2; ++c) { phFb_[c] = 0.f; for (int k = 0; k < 6; ++k) phZ_[c][k] = 0.f; }
+     for (int c = 0; c < 2; ++c) { svLow_[c] = 0.f; svBand_[c] = 0.f; }
+     flPh_ = 0.0; tremPh_ = 0.0; noisePh_ = 0.0; stutN_ = 0;
++    autoPh_ = 0.0; gatePh_ = 0.0; gateG_ = 1.f; wowPh_ = 0.0;
+     for (int c = 0; c < 2; ++c) {
+       std::fill(echo_[c].begin(), echo_[c].end(), 0.f);
+       std::fill(flange_[c].begin(), flange_[c].end(), 0.f);
+@@ -383,6 +433,8 @@
+   float svLow_[2] = {0.f, 0.f}, svBand_[2] = {0.f, 0.f};
+   double tremPh_ = 0.0, noisePh_ = 0.0;
+   int stutN_ = 0;
++  double autoPh_ = 0.0, gatePh_ = 0.0, wowPh_ = 0.0;
++  float gateG_ = 1.f;
+   uint32_t noiseSeed_ = 22222u;
+   std::vector<float> ap_[2][kAps];
+   int apLen_[2][kAps] = {};
+diff --git a/ci/fx_test.cpp b/ci/fx_test.cpp
+--- a/ci/fx_test.cpp
++++ b/ci/fx_test.cpp
+@@ -6,9 +6,9 @@
+ using namespace djf;
+ int main() {
+   const int sr = 48000;
+-  const char* names[] = {"Off","Echo","Flanger","Reverb","Trans","Crush","Phaser","FilterLfo","Wobble","Tremolo","PingPong","Stutter","Noise"};
++  const char* names[] = {"Off","Echo","Flanger","Reverb","Trans","Crush","Phaser","FilterLfo","Wobble","Tremolo","PingPong","Stutter","Noise","AutoPan","GateSeq","DubEcho"};
+   int fails = 0, checks = 0;
+-  for (int t = 1; t < 13; t++) {
++  for (int t = 1; t < DeckFx::kTypes; t++) {
+     for (float amt : {0.3f, 1.0f}) {
+       DeckFx fx(sr);
+       fx.set(t, amt, 0.5);
+@@ -37,13 +37,57 @@
+     }
+   }
+   // mistura 0 = som seco exato
+-  for (int t = 1; t < 13; t++) {
++  for (int t = 1; t < DeckFx::kTypes; t++) {
+     DeckFx fx(sr); fx.set(t, 0.f, 0.5);
+     double maxDiff = 0;
+     for (int i = 0; i < sr; i++) { float l = 0.5f * (float)sin(2 * M_PI * 300 * i / sr), r = l, l0 = l; fx.process(l, r, 0.002f); maxDiff = std::max(maxDiff, (double)fabs(l - l0)); }
+     checks++;
+     if (maxDiff > 1e-4) { fails++; printf("FALHA %s com mistura 0 mudou o som (%.5f)\n", names[t], maxDiff); }
+   }
++  // efeitos novos: comportamento específico
++  {
++    // AUTO PAN: potência total quase constante (só move entre os lados) e o canal esquerdo varia de verdade
++    DeckFx fx(sr); fx.set(DeckFx::AutoPan, 1.0f, 0.5);
++    double sumIn = 0, sumOut = 0, minL = 9, maxL = 0;
++    for (int i = 0; i < sr * 4; i++) {
++      float l = 0.4f * (float)sin(2 * M_PI * 300 * i / sr), r = l, il = l, ir = r;
++      fx.process(l, r, 0.5f);
++      sumIn += il * il + ir * ir; sumOut += l * l + r * r;
++      if (i > sr) { double a = fabs(l) / (fabs(il) + 1e-9); if (fabs(il) > 0.2) { minL = std::min(minL, a); maxL = std::max(maxL, a); } }
++    }
++    double dDb = 10 * log10(sumOut / sumIn);
++    checks++;
++    if (fabs(dDb) > 1.0) { fails++; printf("FALHA AutoPan: potência mudou %+.2f dB\n", dDb); }
++    checks++;
++    if (maxL - minL < 0.5) { fails++; printf("FALHA AutoPan: a panorâmica quase não se move (%.2f a %.2f)\n", minL, maxL); }
++  }
++  {
++    // GATE SEQ: com profundidade total o sinal chega perto do silêncio em alguns passos e volta ao nível cheio em outros
++    DeckFx fx(sr); fx.set(DeckFx::GateSeq, 1.0f, 0.5);
++    double lo = 9, hi = 0;
++    for (int i = 0; i < sr * 4; i++) {
++      float l = 0.5f, r = 0.5f;
++      fx.process(l, r, 0.5f);
++      if (i > sr) { lo = std::min(lo, (double)l); hi = std::max(hi, (double)l); }
++    }
++    checks++;
++    if (lo > 0.05 || hi < 0.45) { fails++; printf("FALHA GateSeq: mínimo %.3f máximo %.3f\n", lo, hi); }
++  }
++  {
++    // ECO DE DUB: depois que a entrada para, a cauda continua audível por mais de 1 s e decai (não explode)
++    DeckFx fx(sr); fx.set(DeckFx::DubEcho, 1.0f, 0.5);
++    double tail1 = 0, tail2 = 0; bool bad = false;
++    for (int i = 0; i < sr * 6; i++) {
++      float x = i < sr / 2 ? 0.5f * (float)sin(2 * M_PI * 220 * i / sr) : 0.f;
++      float l = x, r = x;
++      fx.process(l, r, 0.5f);
++      if (!std::isfinite(l)) bad = true;
++      if (i >= sr && i < sr * 2) tail1 = std::max(tail1, (double)fabs(l));
++      if (i >= sr * 5) tail2 = std::max(tail2, (double)fabs(l));
++    }
++    checks++;
++    if (bad || tail1 < 0.01 || tail2 > tail1) { fails++; printf("FALHA DubEcho: cauda %.3f depois %.3f %s\n", tail1, tail2, bad ? "(NaN)" : ""); }
++  }
+   printf("%d verificações, %d falhas\n", checks, fails);
+   return fails ? 1 : 0;
+ }
