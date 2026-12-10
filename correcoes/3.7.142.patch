@@ -1,0 +1,12 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1808,6 +1808,8 @@
+         step("AUTO DJ: tela mostra a próxima com nota, motivo e alternativas") {
+             tab("AUTO DJ")
+             SystemClock.sleep(1500)   // com música tocando a tela nunca fica parada: espera um pouco em vez de waitForIdle
++            // a próxima só aparece depois de ser escolhida e carregada: espera o plano em vez de contar com um tempo fixo
++            waitFor(90_000, "plano da próxima música") { vm.autoDj.plan.value.next != null }
+             val pl = vm.autoDj.plan.value
+             log("info  próxima: ${pl.next?.row?.title} ${pl.next?.compat}% · ${pl.next?.why} · ${pl.style} · ${pl.beats} batidas · alternativas ${pl.alternatives.size}")
+             check(pl.next != null && pl.next.compat in 0..100 && pl.next.why.isNotEmpty(), "plano vazio")
