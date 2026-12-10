@@ -1,0 +1,133 @@
+diff --git a/app/src/main/java/app/djfusion/MainActivity.kt b/app/src/main/java/app/djfusion/MainActivity.kt
+--- a/app/src/main/java/app/djfusion/MainActivity.kt
++++ b/app/src/main/java/app/djfusion/MainActivity.kt
+@@ -73,6 +73,7 @@
+     }
+ 
+     override fun onCreate(savedInstanceState: Bundle?) {
++        SessionLog.init(this)
+         ErrorLog.installCrashHandler(this)
+         super.onCreate(savedInstanceState)
+         runCatching { updates.registerListener(updateListener) }
+diff --git a/app/src/main/java/app/djfusion/SessionLog.kt b/app/src/main/java/app/djfusion/SessionLog.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/SessionLog.kt
+@@ -0,0 +1,52 @@
++package app.djfusion
++
++import android.content.Context
++import java.io.File
++
++/**
++ * Diário que sobrevive ao fechar o app: grava avisos, erros e o diário do AUTO DJ num arquivo. Ao abrir de novo,
++ * a sessão anterior vira "sessão anterior" e entra no RELATÓRIO (antes, reabrir o app apagava tudo e o relatório
++ * chegava vazio, sem mostrar o que aconteceu na mixagem).
++ */
++object SessionLog {
++    private var cur: File? = null
++    private var prev: File? = null
++    private var lastStatusKey = ""
++    private val fmt = java.text.SimpleDateFormat("dd/MM HH:mm:ss", java.util.Locale.ROOT)
++
++    @Synchronized
++    fun init(context: Context) {
++        if (cur != null) return
++        runCatching {
++            val dir = context.applicationContext.filesDir
++            val c = File(dir, "sessao_atual.txt")
++            val p = File(dir, "sessao_anterior.txt")
++            // só vira "anterior" se teve conteúdo de verdade (abrir o app só para gerar o relatório não apaga a sessão que importa)
++            if (c.exists() && c.length() > 800) { p.delete(); c.renameTo(p) }
++            cur = c; prev = p
++        }
++    }
++
++    @Synchronized
++    fun add(tag: String, text: String) {
++        val f = cur ?: return
++        runCatching {
++            f.appendText("${fmt.format(java.util.Date())} [$tag] ${text.replace('\n', ' ').take(400)}\n")
++            if (f.length() > 120_000) f.writeText(f.readText().takeLast(70_000))
++        }
++    }
++
++    /** Estado do AUTO DJ: grava só quando muda de verdade (ignora os números que mudam a cada segundo). */
++    @Synchronized
++    fun status(text: String) {
++        val key = text.filter { !it.isDigit() }
++        if (key == lastStatusKey) return
++        lastStatusKey = key
++        add("estado", text)
++    }
++
++    /** Últimas linhas da sessão anterior (para o RELATÓRIO). */
++    @Synchronized
++    fun previous(maxLines: Int = 150): List<String> =
++        runCatching { prev?.takeIf { it.exists() }?.readLines()?.takeLast(maxLines) }.getOrNull().orEmpty()
++}
+diff --git a/app/src/main/java/app/djfusion/ErrorLog.kt b/app/src/main/java/app/djfusion/ErrorLog.kt
+--- a/app/src/main/java/app/djfusion/ErrorLog.kt
++++ b/app/src/main/java/app/djfusion/ErrorLog.kt
+@@ -18,6 +18,7 @@
+     fun add(where: String, text: String, e: Throwable? = null) {
+         val line = "${now()} [$where] $text" + (e?.let { " · ${it.javaClass.simpleName}: ${it.message ?: ""}" } ?: "")
+         if (items.peekFirst()?.substringAfter(' ')?.substringAfter(' ') == line.substringAfter(' ').substringAfter(' ')) return
++        SessionLog.add("erro", line)
+         items.addFirst(line)
+         while (items.size > 80) items.pollLast()
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -389,8 +389,9 @@
+     fun note(msg: String) = trace(msg)
+ 
+     @Synchronized private fun trace(msg: String) {
++        app.djfusion.SessionLog.add("auto dj", msg)
+         traceBuf.addLast(traceFmt.format(java.util.Date()) + " " + msg)
+-        while (traceBuf.size > 60) traceBuf.removeFirst()
++        while (traceBuf.size > 150) traceBuf.removeFirst()
+     }
+     @Synchronized fun traceText(): String = traceBuf.joinToString("\n") { "    $it" }
+     private fun decksNow(): String = (0..3).joinToString(" ") { i ->
+@@ -399,6 +400,7 @@
+     }
+ 
+     private fun status(text: String, mixing: Boolean = false) {
++        app.djfusion.SessionLog.status(text)
+         _state.value = State(true, text, mixing)
+     }
+ 
+@@ -504,7 +506,7 @@
+                 var w = 0
+                 delay(1200)      // dá tempo de a separação começar depois da análise
+                 while ((vm.decks.value[other].stemProgress in 0f..0.999f || vm.decks.value[cur].stemProgress in 0f..0.999f) &&
+-                    remainingSec(cur) > 75 && w < 2400) {
++                    remainingSec(cur) > 75 && vm.decks.value[cur].playing && w < 2400) {   // se a atual não toca, não espera: mixa já
+                     val pr = minOf(vm.decks.value[other].stemProgress.takeIf { it >= 0f } ?: 1f, vm.decks.value[cur].stemProgress.takeIf { it >= 0f } ?: 1f)
+                     status("Separando as vozes de ${next.title}… ${(pr * 100).toInt()}% (a música atual segue tocando)")
+                     delay(500); w++
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -983,6 +983,11 @@
+                 (NeuralStems.lastError?.let { " · último erro: $it" } ?: ""))
+             appendLine("AUTO DJ: ${if (autoDj.state.value.active) "ligado" else "desligado"} · ${autoDj.state.value.status}")
+             autoDj.traceText().takeIf { it.isNotBlank() }?.let { appendLine("  diário do AUTO DJ (mais antigo primeiro):"); appendLine(it) }
++            val ant = app.djfusion.SessionLog.previous()
++            if (ant.isNotEmpty()) {
++                appendLine("SESSÃO ANTERIOR (o que aconteceu antes de o app ser reaberto; últimas ${ant.size} linhas):")
++                for (l in ant) appendLine("  $l")
++            }
+             appendLine("MENSAGENS DO APP (mais recente primeiro):")
+             val sl = synchronized(sayLog) { sayLog.toList() }
+             if (sl.isEmpty()) appendLine("  nenhuma")
+@@ -2491,6 +2496,7 @@
+     private val sayLog by lazy { java.util.ArrayDeque<String>() }   // lazy: say() pode ser chamado no init, antes desta linha
+     fun say(text: String) {
+         _message.value = text
++        app.djfusion.SessionLog.add("aviso", text)
+         synchronized(sayLog) {
+             sayLog.addFirst(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date()) + "  " + text)
+             while (sayLog.size > 60) sayLog.pollLast()
