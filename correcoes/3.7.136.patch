@@ -1,0 +1,151 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -65,7 +65,7 @@
+     androidx.compose.runtime.CompositionLocalProvider(
+         androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, d.fontScale * extra),
+     ) {
+-        Box(Modifier.fillMaxSize()) {
++        Box(Modifier.fillMaxSize().filmGrain()) {
+             AppRootInner(vm)
+             LockOverlay(vm)
+         }
+@@ -124,6 +124,7 @@
+                                 androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(dens.density * k, 1f),
+                             ) {
+                                 Box(Modifier.weight(1f).fillMaxWidth()) {
++                                    androidx.compose.runtime.key(screen) { ScreenEnter {
+                                     when (screen) {
+                                         Screen.LIBRARY -> LibraryScreen(vm)
+                                         Screen.MIDI -> MidiScreen(vm)
+@@ -133,6 +134,7 @@
+                                         Screen.SETTINGS -> SettingsScreen(vm)
+                                         else -> {}
+                                     }
++                                    } }
+                                 }
+                             }
+                         }
+@@ -201,6 +203,7 @@
+                 ),
+             )
+             Box(Modifier.weight(1f).fillMaxWidth()) {
++                androidx.compose.runtime.key(screen) { ScreenEnter {
+                 when (screen) {
+                     Screen.LIVE -> DjLiveScreen(vm)
+                     Screen.LIBRARY -> LibraryScreen(vm)
+@@ -210,6 +213,7 @@
+                     Screen.AUTODJ -> AutoDjScreen(vm)
+                     Screen.SETTINGS -> SettingsScreen(vm)
+                 }
++                } }
+                 browser?.let { QuickBrowser(vm, it) }
+                 CueEditOverlay(vm)
+                 // assistente da controladora: botão sem função ou controladora reconhecida pelo jeito de tocar
+@@ -245,11 +249,19 @@
+ 
+ @Composable
+ private fun Tab(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+-    val color = when {
+-        !enabled -> Color(0xFF6B747D)
+-        selected -> Metal.DeckA
+-        else -> Metal.TextMuted
+-    }
++    val color by androidx.compose.animation.animateColorAsState(
++        when {
++            !enabled -> Color(0xFF6B747D)
++            selected -> Metal.DeckA
++            else -> Metal.TextMuted
++        },
++        androidx.compose.animation.core.tween(180), label = "tabcolor",
++    )
++    // o filete da aba cresce do centro para as pontas (mola curta) em vez de aparecer de uma vez
++    val ind by androidx.compose.animation.core.animateFloatAsState(
++        if (selected) 1f else 0f,
++        androidx.compose.animation.core.spring(dampingRatio = 0.7f, stiffness = 500f), label = "tabind",
++    )
+     Box(
+         Modifier.heightIn(min = 44.dp)
+             .semantics {
+@@ -259,7 +271,10 @@
+             }
+             .clickable(enabled = enabled, onClick = onClick)
+             .drawBehind {
+-                if (selected) drawRect(Metal.DeckA, Offset(0f, size.height - 3.dp.toPx()), Size(size.width, 3.dp.toPx()))
++                if (ind > 0.01f) {
++                    val w = size.width * ind.coerceAtMost(1f)
++                    drawRect(Metal.DeckA, Offset((size.width - w) / 2f, size.height - 3.dp.toPx()), Size(w, 3.dp.toPx()))
++                }
+             }
+             .padding(horizontal = 4.dp),
+         contentAlignment = Alignment.Center,
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -15,6 +15,19 @@
+ import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.shape.CircleShape
+ import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.animation.core.Animatable
++import androidx.compose.animation.core.FastOutSlowInEasing
++import androidx.compose.animation.core.Spring
++import androidx.compose.animation.core.spring
++import androidx.compose.animation.core.tween
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.graphics.ImageBitmap
++import androidx.compose.ui.graphics.ImageShader
++import androidx.compose.ui.graphics.ShaderBrush
++import androidx.compose.ui.graphics.TileMode
++import androidx.compose.ui.graphics.asAndroidBitmap
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+@@ -181,8 +194,14 @@
+     val releaseCb = rememberUpdatedState(onRelease)
+     val disabledCb = rememberUpdatedState(onDisabledPress)
+     val shape = RoundedCornerShape(10.dp)
++    // microinteração: o botão "afunda" um pouco ao apertar e volta com uma mola curta
++    val press by animateFloatAsState(
++        if (pressed) 0.968f else 1f,
++        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh), label = "press",
++    )
+     Box(
+         modifier = modifier
++            .graphicsLayer { scaleX = press; scaleY = press }
+             .semantics {
+                 contentDescription = I18n.tr(description)
+                 role = Role.Button
+@@ -1266,3 +1285,31 @@
+         center()
+     }
+ }
++
++
++/** Grão fino de filme sobre toda a tela: tira o "plástico" do preto liso e dá matéria (um bloco 96x96 repetido; custo mínimo). */
++private val grainTile: ImageBitmap by lazy {
++    val n = 96
++    val px = IntArray(n * n)
++    val r = java.util.Random(7)
++    for (i in px.indices) {
++        val v = r.nextInt(256)
++        val a = r.nextInt(46)
++        px[i] = (a shl 24) or (v shl 16) or (v shl 8) or v
++    }
++    ImageBitmap(n, n).also { it.asAndroidBitmap().setPixels(px, 0, n, 0, 0, n, n) }
++}
++
++fun Modifier.filmGrain(alpha: Float = 0.45f): Modifier = drawWithContent {
++    drawContent()
++    drawRect(brush = ShaderBrush(ImageShader(grainTile, TileMode.Repeated, TileMode.Repeated)), alpha = alpha)
++}
++
++/** Entrada de tela: surge com fade e sobe uns 10 dp em 200 ms (curva de desaceleração), sem duplicar a tela. */
++@Composable
++fun ScreenEnter(content: @Composable () -> Unit) {
++    val t = remember { Animatable(0f) }
++    LaunchedEffect(Unit) { t.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) }
++    val rise = with(LocalDensity.current) { 10.dp.toPx() }
++    Box(Modifier.fillMaxSize().graphicsLayer { alpha = t.value; translationY = (1f - t.value) * rise }) { content() }
++}
