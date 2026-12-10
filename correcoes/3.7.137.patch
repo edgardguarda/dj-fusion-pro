@@ -1,0 +1,98 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -95,11 +95,11 @@
+                 }
+             }
+         }
+-        val playing = decks.firstOrNull { it.playing }
++        val playing = decks.firstOrNull { it.playing } ?: decks.firstOrNull { !it.title.isNullOrBlank() }
+         Panel("PRÓXIMA TRANSIÇÃO") {
+             val n = plan.next
+             if (n == null) {
+-                Text("Quando o AUTO DJ estiver ligado, aqui aparece a próxima música, a nota de compatibilidade e como ele vai mixar.", color = Metal.TextMuted, fontSize = 12.sp)
++                Text(if (auto.active) "Preparando a próxima música: aqui aparecem a nota de compatibilidade e como ele vai mixar assim que ela estiver pronta." else "Quando o AUTO DJ estiver ligado, aqui aparece a próxima música, a nota de compatibilidade e como ele vai mixar.", color = Metal.TextMuted, fontSize = 12.sp)
+             } else {
+                 Text("Tocando: ${playing?.title ?: "—"}", color = Metal.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                 Row(verticalAlignment = Alignment.CenterVertically) {
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -297,7 +297,7 @@
+         description = if (since != null) "Parar a gravação do set e salvar" else "Gravar o set: tudo o que sai no som geral vira um arquivo WAV",
+         onPress = { vm.toggleRecording() },
+         led = Metal.DeckA, ledOn = since != null,
+-        modifier = Modifier.width(88.dp).height(44.dp),
++        modifier = Modifier.width(100.dp).height(44.dp),
+     ) {
+         val label = if (since != null) {
+             val s = ((now - since) / 1000).coerceAtLeast(0)
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -464,6 +464,7 @@
+             if (!_keepTempo.value) easeRateToNormal(cur)
+ 
+             library = libraryNow()
++            _plan.value = Plan()   // não mostra a previsão da troca anterior enquanto escolhe a próxima
+             status("Escolhendo a próxima música…")
+             // com set harmonizado, segue a ordem dele; senão escolhe a melhor agora
+             val setId = vm.nextInSet(vm.decks.value[cur].trackId, history)
+@@ -504,7 +505,8 @@
+                 delay(1200)      // dá tempo de a separação começar depois da análise
+                 while ((vm.decks.value[other].stemProgress in 0f..0.999f || vm.decks.value[cur].stemProgress in 0f..0.999f) &&
+                     remainingSec(cur) > 75 && w < 2400) {
+-                    status("Separando as vozes de ${next.title}…")
++                    val pr = minOf(vm.decks.value[other].stemProgress.takeIf { it >= 0f } ?: 1f, vm.decks.value[cur].stemProgress.takeIf { it >= 0f } ?: 1f)
++                    status("Separando as vozes de ${next.title}… ${(pr * 100).toInt()}% (a música atual segue tocando)")
+                     delay(500); w++
+                 }
+             }
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1749,3 +1749,4 @@
+ e31401e9	速度混合:混音期间,退出歌曲的速度逐渐变为进入歌曲的速度
+ 553e6e65	自动DJ:DJ功能
+ 7ea6f0a0	风格:舞池(能量递增、入场果断)和柔和(Deep、长混音)。过渡:新增上升音效(Drop前的噪声张力)。速度混合:退出歌曲的速度逐渐变为进入歌曲的速度。你操作,它跟随:混音中推动推子,自动DJ会放手并等你。这次混音不好:在糟糕的混音后立刻点击;报告会记录确切时间,自动DJ会避开这一组合。在队列中,▶▶按钮会询问加入位置(下一首、最后一首之后或最佳混音),按混音排序会重新整理整个队列。
++b682d5e7	正在准备下一首:准备好后,这里会显示兼容性评分和混音方式。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1749,3 +1749,4 @@
+ e31401e9	Tempo blend: durante il mix il tempo del brano in uscita raggiunge quello del brano in ingresso
+ 553e6e65	AUTO DJ: FUNZIONI DA DJ
+ 7ea6f0a0	STILI: CLUB (energia crescente, ingressi decisi) e MORBIDO (deep, mix lunghi). TRANSIZIONI: include RISER (tensione di rumore prima del drop). TEMPO BLEND: il tempo del brano in uscita raggiunge quello del brano in ingresso. TU MUOVI, LUI SEGUE: se muovi il crossfader durante il mix, l'AUTO DJ lascia il controllo e ti aspetta. QUESTO MIX ERA CATTIVO: tocca subito dopo un mix cattivo; il rapporto conserva il momento esatto e l'AUTO DJ evita quella coppia. Nella coda, il pulsante ▶▶ chiede DOVE ENTRA? (prossimo, dopo l'ultimo o miglior mix) e ORDINA PER MIX riorganizza tutta la coda.
++b682d5e7	Preparo il brano successivo: il punteggio di compatibilità e come verrà mixato appariranno qui appena pronto.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1749,3 +1749,4 @@
+ e31401e9	Tempo blend: during the mix the outgoing track's tempo moves to the incoming one's
+ 553e6e65	AUTO DJ: DJ FEATURES
+ 7ea6f0a0	STYLES: CLUB (rising energy, decisive entries) and SMOOTH (deep, long mixes). TRANSITIONS: includes RISER (noise tension before the drop). TEMPO BLEND: the outgoing track's tempo moves to the incoming one's. YOU MOVE, IT FOLLOWS: if you move the crossfader during a mix, AUTO DJ lets go and waits for you. THIS MIX WAS BAD: tap right after a bad mix; the report keeps the exact moment and AUTO DJ avoids that pair. In the queue, the ▶▶ button asks WHERE DOES IT ENTER? (next, after the last, or best mix) and SORT BY MIX reorders the whole queue.
++b682d5e7	Preparing the next track: the compatibility score and how it will mix appear here as soon as it is ready.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1749,3 +1749,4 @@
+ e31401e9	テンポブレンド:ミックス中に、出ていく曲のテンポが入ってくる曲のテンポへ移ります
+ 553e6e65	AUTO DJ:DJ機能
+ 7ea6f0a0	スタイル:クラブ(エネルギー上昇、思い切った入り)とスムース(ディープ、長いミックス)。トランジション:ライザー(ドロップ前のノイズの緊張感)を追加。テンポブレンド:出ていく曲のテンポが入ってくる曲へ移ります。あなたが操作、AUTO DJが追従:ミックス中にクロスフェーダーを動かすと、AUTO DJは手を離して待ちます。このミックスは悪かった:悪いミックスの直後に押すと、レポートに正確な時刻が残り、AUTO DJはその組み合わせを避けます。キューでは▶▶ボタンが「どこに入れる?」(次、最後の後、最適ミックス)を尋ね、ミックス順に並べ替えでキュー全体を並べ直します。
++b682d5e7	次の曲を準備中:準備ができ次第、相性スコアとミックス方法がここに表示されます。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1749,3 +1749,4 @@
+ e31401e9	Tempo blend : pendant le mix, le tempo du morceau sortant rejoint celui du morceau entrant
+ 553e6e65	AUTO DJ : FONCTIONS DE DJ
+ 7ea6f0a0	STYLES : CLUB (énergie montante, entrées franches) et DOUX (deep, longs mix). TRANSITIONS : inclut RISER (tension de bruit avant le drop). TEMPO BLEND : le tempo du morceau sortant rejoint celui du morceau entrant. VOUS JOUEZ, IL SUIT : si vous bougez le crossfader pendant un mix, l'AUTO DJ lâche la main et vous attend. CE MIX ÉTAIT MAUVAIS : appuyez juste après un mauvais mix ; le rapport garde l'instant exact et l'AUTO DJ évite cette paire. Dans la file, le bouton ▶▶ demande OÙ ENTRE-T-IL ? (suivant, après le dernier ou meilleur mix) et TRIER PAR MIX réorganise toute la file.
++b682d5e7	Préparation du morceau suivant : la note de compatibilité et la façon de mixer s'afficheront ici dès qu'il sera prêt.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1749,3 +1749,4 @@
+ e31401e9	Tempo blend: durante la mezcla el tempo de la pista que sale va hasta el de la que entra
+ 553e6e65	AUTO DJ: FUNCIONES DE DJ
+ 7ea6f0a0	ESTILOS: PISTA (energía creciente, entradas decididas) y SUAVE (deep, mezclas largas). TRANSICIONES: incluye RISER (tensión de ruido antes del drop). TEMPO BLEND: el tempo del tema que sale va hasta el del que entra. TÚ MUEVES, ÉL ACOMPAÑA: si mueves el crossfader durante la mezcla, el AUTO DJ suelta el control y te espera. ESTA MEZCLA FUE MALA: toca justo después de una mezcla mala; el informe guarda el momento exacto y el AUTO DJ evita ese par. En la cola, el botón ▶▶ pregunta ¿DÓNDE ENTRA? (siguiente, después de la última o mejor mezcla) y ORDENAR MEZCLA reorganiza toda la cola.
++b682d5e7	Preparando el siguiente tema: aquí aparecen la nota de compatibilidad y cómo va a mezclar en cuanto esté listo.
