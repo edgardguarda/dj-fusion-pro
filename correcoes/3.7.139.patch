@@ -1,0 +1,22 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -633,7 +633,8 @@
+             while (true) {
+                 val now = vm.decks.value[cur]
+                 if (mixNowFlag && !lockedNow) { locked = nextBar(cur, beatsWanted); lockedNow = true }
+-                plan = locked ?: planStart(cur, beatsWanted)
++                // a conta pesada (análise da forma da música) sai da thread da tela: a interface não engasga com o AUTO DJ
++                plan = locked ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planStart(cur, beatsWanted) }
+                 if (style == Style.NONE && !mixNowFlag) {
+                     // sem mixagem: a próxima entra quando a atual acabar
+                     val left = remainingSec(cur)
+@@ -938,7 +939,7 @@
+             }
+             if (k != null && System.nanoTime() >= listenNextNs && tClock < (if (style == Style.EQ || style == Style.STEMS) 0.6 else 0.95) && vm.decks.value[other].playing && vm.decks.value[cur].playing) {
+                 listenNextNs = System.nanoTime() + 2_400_000_000L
+-                if (NativeEngine.nativeListen(cur, other, 2200, maxLag, listenCur)) {
++                if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { NativeEngine.nativeListen(cur, other, 2200, maxLag, listenCur) }) {
+                     if (listenSettle) {
+                         // a janela ainda pega o trecho de antes da correção: só registra
+                         listenSettle = false
