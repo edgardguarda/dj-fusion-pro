@@ -1,0 +1,143 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -107,7 +107,8 @@
+                     CompatBadge(n.compat)
+                 }
+                 Text(n.why, color = Metal.Text, fontSize = 12.sp)
+-                Text("Transição: ${plan.style} · ${plan.beats} batidas · batidas travadas (sync) do começo ao fim", color = Metal.TextMuted, fontSize = 12.sp)
++                if (plan.beats > 0) Text("Transição: ${plan.style} · ${plan.beats} batidas · batidas travadas (sync) do começo ao fim", color = Metal.TextMuted, fontSize = 12.sp)
++                else Text("Transição: definida quando a separação das vozes terminar.", color = Metal.TextMuted, fontSize = 12.sp)
+                 Row(Modifier.fillMaxWidth().height(44.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                     MetalButton("Trocar a próxima música pela melhor alternativa", { vm.autoDj.skipNext() }, enabled = auto.active && plan.alternatives.isNotEmpty(), modifier = Modifier.weight(1f).fillMaxHeight()) {
+                         Text("TROCAR PRÓXIMA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+diff --git a/app/src/main/java/app/djfusion/ui/GridEditor.kt b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+--- a/app/src/main/java/app/djfusion/ui/GridEditor.kt
++++ b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+@@ -11,6 +11,7 @@
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
+@@ -56,8 +57,22 @@
+             Text(name, color = color, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+             Text(
+                 if (ui.hasBpm) String.format(java.util.Locale.ROOT, "%.2f BPM", ui.bpm) else "---",
+-                color = Metal.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
++                color = Metal.Text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold,
+             )
++            if (ui.hasBpm) {
++                // confiança da detecção: verde (boa), amarelo (confira a grade), vermelho (provavelmente errada)
++                val conf = (ui.bpmConfidence * 100).toInt().coerceIn(0, 100)
++                val confColor = when { conf >= 70 -> Metal.Success; conf >= 40 -> Metal.Warning; else -> Metal.DeckA }
++                Text("CONFIANÇA", color = Metal.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
++                Text("$conf%", color = confColor, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
++                // andamento abaixo de 75 ou acima de 175 BPM quase sempre é metade ou dobro do real: sugere a correção com um toque
++                if (ui.bpm in 20.0..75.0) {
++                    EdBtn("PARECE METADE: ×2", "O andamento ${"%.1f".format(java.util.Locale.ROOT, ui.bpm)} parece metade do real. Tocar para dobrar para ${"%.1f".format(java.util.Locale.ROOT, ui.bpm * 2)}", Modifier.width(190.dp), true) { vm.scaleBpm(deck, 2.0) }
++                } else if (ui.bpm > 175.0) {
++                    EdBtn("PARECE O DOBRO: ÷2", "O andamento ${"%.1f".format(java.util.Locale.ROOT, ui.bpm)} parece o dobro do real. Tocar para dividir para ${"%.1f".format(java.util.Locale.ROOT, ui.bpm / 2)}", Modifier.width(190.dp), true) { vm.scaleBpm(deck, 0.5) }
++                }
++            }
++            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+             EdBtn("FECHAR", "Fechar o editor da grade", Modifier) { vm.closeGridEditor() }
+         }
+         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp))) {
+@@ -93,10 +108,12 @@
+             EdBtn("ZOOM +", "Menos segundos na tela", Modifier.weight(1f)) { zoom = (zoom / 1.5f).coerceAtLeast(2f) }
+         }
+         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++            EdBtn("−1", "BPM da grade menos 1", Modifier.weight(0.8f)) { vm.adjustBpm(deck, -1.0) }
+             EdBtn("−0,1", "BPM da grade menos 0,1", Modifier.weight(1f)) { vm.adjustBpm(deck, -0.1) }
+             EdBtn("−0,01", "BPM da grade menos 0,01", Modifier.weight(1f)) { vm.adjustBpm(deck, -0.01) }
+             EdBtn("+0,01", "BPM da grade mais 0,01", Modifier.weight(1f)) { vm.adjustBpm(deck, 0.01) }
+             EdBtn("+0,1", "BPM da grade mais 0,1", Modifier.weight(1f)) { vm.adjustBpm(deck, 0.1) }
++            EdBtn("+1", "BPM da grade mais 1", Modifier.weight(0.8f)) { vm.adjustBpm(deck, 1.0) }
+             EdBtn("÷2", "Dividir o andamento por 2", Modifier.weight(1f)) { vm.scaleBpm(deck, 0.5) }
+             EdBtn("×2", "Dobrar o andamento", Modifier.weight(1f)) { vm.scaleBpm(deck, 2.0) }
+             EdBtn("1 AQUI", "Marcar o 1 do compasso no ponto atual da música", Modifier.weight(1.4f)) { vm.downbeatHere(deck) }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -498,6 +498,12 @@
+             }
+             failures = 0
+             remember(next.id)
++            // já mostra a próxima escolhida (nota e motivo) enquanto as vozes separam; o estilo e a duração entram quando ficam prontos
++            run {
++                val rk = rank(cur, library)
++                val me = rk.firstOrNull { it.row.id == next.id } ?: Ranked(next, 50, "escolhida pela ordem da lista")
++                _plan.value = Plan(me, "", 0, other, rk.filter { it.row.id != next.id }.take(3), poolName)
++            }
+             // os stems começam a separar ao carregar (ou vêm do cache). Espera terminarem, para a mixagem poder trocar
+             // vozes e baixos; só espera enquanto sobra tempo na atual (no máximo até faltarem ~75 s).
+             run {
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1750,3 +1750,7 @@
+ 553e6e65	自动DJ:DJ功能
+ 7ea6f0a0	风格:舞池(能量递增、入场果断)和柔和(Deep、长混音)。过渡:新增上升音效(Drop前的噪声张力)。速度混合:退出歌曲的速度逐渐变为进入歌曲的速度。你操作,它跟随:混音中推动推子,自动DJ会放手并等你。这次混音不好:在糟糕的混音后立刻点击;报告会记录确切时间,自动DJ会避开这一组合。在队列中,▶▶按钮会询问加入位置(下一首、最后一首之后或最佳混音),按混音排序会重新整理整个队列。
+ b682d5e7	正在准备下一首:准备好后,这里会显示兼容性评分和混音方式。
++5c1fda5f	可信度
++7491a4f4	疑似半速:×2
++7e875b11	疑似倍速:÷2
++c70173fb	过渡:人声分离完成后确定。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1750,3 +1750,7 @@
+ 553e6e65	AUTO DJ: FUNZIONI DA DJ
+ 7ea6f0a0	STILI: CLUB (energia crescente, ingressi decisi) e MORBIDO (deep, mix lunghi). TRANSIZIONI: include RISER (tensione di rumore prima del drop). TEMPO BLEND: il tempo del brano in uscita raggiunge quello del brano in ingresso. TU MUOVI, LUI SEGUE: se muovi il crossfader durante il mix, l'AUTO DJ lascia il controllo e ti aspetta. QUESTO MIX ERA CATTIVO: tocca subito dopo un mix cattivo; il rapporto conserva il momento esatto e l'AUTO DJ evita quella coppia. Nella coda, il pulsante ▶▶ chiede DOVE ENTRA? (prossimo, dopo l'ultimo o miglior mix) e ORDINA PER MIX riorganizza tutta la coda.
+ b682d5e7	Preparo il brano successivo: il punteggio di compatibilità e come verrà mixato appariranno qui appena pronto.
++5c1fda5f	AFFIDABILITÀ
++7491a4f4	SEMBRA LA METÀ: ×2
++7e875b11	SEMBRA IL DOPPIO: ÷2
++c70173fb	Transizione: definita al termine della separazione delle voci.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1750,3 +1750,7 @@
+ 553e6e65	AUTO DJ: DJ FEATURES
+ 7ea6f0a0	STYLES: CLUB (rising energy, decisive entries) and SMOOTH (deep, long mixes). TRANSITIONS: includes RISER (noise tension before the drop). TEMPO BLEND: the outgoing track's tempo moves to the incoming one's. YOU MOVE, IT FOLLOWS: if you move the crossfader during a mix, AUTO DJ lets go and waits for you. THIS MIX WAS BAD: tap right after a bad mix; the report keeps the exact moment and AUTO DJ avoids that pair. In the queue, the ▶▶ button asks WHERE DOES IT ENTER? (next, after the last, or best mix) and SORT BY MIX reorders the whole queue.
+ b682d5e7	Preparing the next track: the compatibility score and how it will mix appear here as soon as it is ready.
++5c1fda5f	CONFIDENCE
++7491a4f4	LOOKS HALF-TIME: ×2
++7e875b11	LOOKS DOUBLE-TIME: ÷2
++c70173fb	Transition: set when the vocal separation finishes.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1750,3 +1750,7 @@
+ 553e6e65	AUTO DJ:DJ機能
+ 7ea6f0a0	スタイル:クラブ(エネルギー上昇、思い切った入り)とスムース(ディープ、長いミックス)。トランジション:ライザー(ドロップ前のノイズの緊張感)を追加。テンポブレンド:出ていく曲のテンポが入ってくる曲へ移ります。あなたが操作、AUTO DJが追従:ミックス中にクロスフェーダーを動かすと、AUTO DJは手を離して待ちます。このミックスは悪かった:悪いミックスの直後に押すと、レポートに正確な時刻が残り、AUTO DJはその組み合わせを避けます。キューでは▶▶ボタンが「どこに入れる?」(次、最後の後、最適ミックス)を尋ね、ミックス順に並べ替えでキュー全体を並べ直します。
+ b682d5e7	次の曲を準備中:準備ができ次第、相性スコアとミックス方法がここに表示されます。
++5c1fda5f	信頼度
++7491a4f4	半分に見える:×2
++7e875b11	倍に見える:÷2
++c70173fb	トランジション:ボーカル分離が終わったら決まります。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1750,3 +1750,7 @@
+ 553e6e65	AUTO DJ : FONCTIONS DE DJ
+ 7ea6f0a0	STYLES : CLUB (énergie montante, entrées franches) et DOUX (deep, longs mix). TRANSITIONS : inclut RISER (tension de bruit avant le drop). TEMPO BLEND : le tempo du morceau sortant rejoint celui du morceau entrant. VOUS JOUEZ, IL SUIT : si vous bougez le crossfader pendant un mix, l'AUTO DJ lâche la main et vous attend. CE MIX ÉTAIT MAUVAIS : appuyez juste après un mauvais mix ; le rapport garde l'instant exact et l'AUTO DJ évite cette paire. Dans la file, le bouton ▶▶ demande OÙ ENTRE-T-IL ? (suivant, après le dernier ou meilleur mix) et TRIER PAR MIX réorganise toute la file.
+ b682d5e7	Préparation du morceau suivant : la note de compatibilité et la façon de mixer s'afficheront ici dès qu'il sera prêt.
++5c1fda5f	FIABILITÉ
++7491a4f4	SEMBLE MOITIÉ : ×2
++7e875b11	SEMBLE DOUBLE : ÷2
++c70173fb	Transition : définie à la fin de la séparation des voix.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1750,3 +1750,7 @@
+ 553e6e65	AUTO DJ: FUNCIONES DE DJ
+ 7ea6f0a0	ESTILOS: PISTA (energía creciente, entradas decididas) y SUAVE (deep, mezclas largas). TRANSICIONES: incluye RISER (tensión de ruido antes del drop). TEMPO BLEND: el tempo del tema que sale va hasta el del que entra. TÚ MUEVES, ÉL ACOMPAÑA: si mueves el crossfader durante la mezcla, el AUTO DJ suelta el control y te espera. ESTA MEZCLA FUE MALA: toca justo después de una mezcla mala; el informe guarda el momento exacto y el AUTO DJ evita ese par. En la cola, el botón ▶▶ pregunta ¿DÓNDE ENTRA? (siguiente, después de la última o mejor mezcla) y ORDENAR MEZCLA reorganiza toda la cola.
+ b682d5e7	Preparando el siguiente tema: aquí aparecen la nota de compatibilidad y cómo va a mezclar en cuanto esté listo.
++5c1fda5f	CONFIANZA
++7491a4f4	PARECE LA MITAD: ×2
++7e875b11	PARECE EL DOBLE: ÷2
++c70173fb	Transición: se define cuando termine la separación de voces.
