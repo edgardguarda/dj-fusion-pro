@@ -85,7 +85,8 @@ Regra de honestidade: módulo testado mas **não ligado** ao motor/AUTO DJ não 
 | Auto headroom (ganho para o alvo sem passar o teto) | A | leva −20 a −14 LUFS respeitando o teto de pico verdadeiro |
 | Compressor multibanda 3 bandas (LR4) | A | resposta plana ±0,3 dB; redução 4:1 dos graves ±1,2 dB; agudos intactos |
 | Limitador de pico verdadeiro ligado ao master do motor (botão LIMITADOR PICO, desligado por padrão) | C | 3.7.147: experimental; desligar volta ao caminho antigo sem alteração; som a validar no aparelho |
-| Ligar multibanda/auto headroom ao motor | F | não feito: sem como ouvir o resultado aqui |
+| Compressor multibanda ligado ao master do motor (botão MULTIBANDA, desligado por padrão, antes do limitador) | C | implementado e compilado; o algoritmo é testado no laboratório, mas o efeito no motor ao vivo só se valida ouvindo no aparelho |
+| Ligar auto headroom ao motor | F | não feito: depende de medir a faixa antes de tocar |
 
 ### Análise musical
 
