@@ -8,15 +8,15 @@ Regra de honestidade: módulo testado mas **não ligado** ao motor/AUTO DJ não 
 
 ## Totais
 
-- Requisitos listados: **77**
-- A — Implementado e validado computacionalmente: **51**
+- Requisitos listados: **78**
+- A — Implementado e validado computacionalmente: **52**
 - B — Implementado, compilado e aguardando validação física: **8**
 - C — Experimental, com fallback seguro: **4**
 - D — Parcialmente implementado: **10**
 - E — Bloqueado por impedimento técnico demonstrável: **0**
 - F — Não implementado: **4**
 - Implementação (A+B+C, sem contar parciais como concluídos): **82%**; parciais (D): 13%; não implementados (F): 5%
-- Validação computacional (A): **66%**
+- Validação computacional (A): **67%**
 - Bloqueios (E): nenhum demonstrado. O que ficou como F foi por escopo/tempo ou por exigir mexer no callback de áudio em tempo real sem poder ouvir o resultado; cada linha diz o motivo.
 
 ## Testes (evidência real do GitHub Actions; resultados mais recentes: run 48783343653, versão 3.7.149, branch guarda-pro — 0 falhas no emulador, JUnit 78/0, laboratório DSP 216582/216574/216574 com 0 falhas; SYNC corrigido na 3.7.148)
@@ -159,6 +159,7 @@ Tabela da primeira avaliação (run 48668265327, versão 3.7.145):
 | Testes de integridade de buffers | A | canários nas bordas, blocos de 0/1/63/64/65/1000 |
 | Testes de concorrência | A | SPSC 200 mil itens em ordem; 4 decks em threads = sequencial; TSan |
 | Testes de estabilidade | A | 30 s de FX com troca aleatória; sem NaN |
+| CENSURA feita dentro do motor de áudio (tempo em quadros de áudio, volta exata, cancela com seek/prato/pausa) | A | teste do motor real: desvio 0,0 ms em 3 velocidades × 3 posições com blocos irregulares; 10 censuras seguidas sem acumular erro; normal, ASan+UBSan e TSan. Substitui a versão com relógio do app e 3 comandos, que falhou em parte das rodadas do emulador |
 | Testes de recuperação | A | vocoder após entrada ruim; NaN na entrada do stem mixer |
 | AddressSanitizer + UBSan no CI | A | passo próprio no e2e.sh |
 | ThreadSanitizer no CI | A | passo próprio no e2e.sh |
