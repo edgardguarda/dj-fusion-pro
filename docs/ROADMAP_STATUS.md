@@ -8,18 +8,20 @@ Regra de honestidade: módulo testado mas **não ligado** ao motor/AUTO DJ não 
 
 ## Totais
 
-- Requisitos listados: **74**
+- Requisitos listados: **76**
 - A — Implementado e validado computacionalmente: **50**
 - B — Implementado, compilado e aguardando validação física: **7**
-- C — Experimental, com fallback seguro: **1**
+- C — Experimental, com fallback seguro: **3**
 - D — Parcialmente implementado: **10**
 - E — Bloqueado por impedimento técnico demonstrável: **0**
 - F — Não implementado: **6**
-- Implementação (A+B+C, sem contar parciais como concluídos): **78%**; parciais (D): 14%; não implementados (F): 8%
-- Validação computacional (A): **68%**
+- Implementação (A+B+C, sem contar parciais como concluídos): **79%**; parciais (D): 13%; não implementados (F): 8%
+- Validação computacional (A): **66%**
 - Bloqueios (E): nenhum demonstrado. O que ficou como F foi por escopo/tempo ou por exigir mexer no callback de áudio em tempo real sem poder ouvir o resultado; cada linha diz o motivo.
 
-## Testes (evidência real do GitHub Actions, run 48668265327, versão 3.7.145, branch guarda-pro)
+## Testes (evidência real do GitHub Actions; resultados mais recentes: run 48783343653, versão 3.7.149, branch guarda-pro — 0 falhas no emulador, JUnit 78/0, laboratório DSP 216582/216574/216574 com 0 falhas; SYNC corrigido na 3.7.148)
+
+Tabela da primeira avaliação (run 48668265327, versão 3.7.145):
 
 | Suíte | Resultado |
 |---|---|
