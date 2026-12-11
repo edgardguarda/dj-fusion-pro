@@ -8,14 +8,14 @@ Regra de honestidade: módulo testado mas **não ligado** ao motor/AUTO DJ não 
 
 ## Totais
 
-- Requisitos listados: **76**
-- A — Implementado e validado computacionalmente: **50**
-- B — Implementado, compilado e aguardando validação física: **7**
-- C — Experimental, com fallback seguro: **3**
+- Requisitos listados: **77**
+- A — Implementado e validado computacionalmente: **51**
+- B — Implementado, compilado e aguardando validação física: **8**
+- C — Experimental, com fallback seguro: **4**
 - D — Parcialmente implementado: **10**
 - E — Bloqueado por impedimento técnico demonstrável: **0**
-- F — Não implementado: **6**
-- Implementação (A+B+C, sem contar parciais como concluídos): **79%**; parciais (D): 13%; não implementados (F): 8%
+- F — Não implementado: **4**
+- Implementação (A+B+C, sem contar parciais como concluídos): **82%**; parciais (D): 13%; não implementados (F): 5%
 - Validação computacional (A): **66%**
 - Bloqueios (E): nenhum demonstrado. O que ficou como F foi por escopo/tempo ou por exigir mexer no callback de áudio em tempo real sem poder ouvir o resultado; cada linha diz o motivo.
 
@@ -61,7 +61,8 @@ Tabela da primeira avaliação (run 48668265327, versão 3.7.145):
 | Pitch shifting aprimorado (módulo) | A | ±8 cents em -5/+3/+7 semitons, duração igual |
 | Preservação de transientes (reinício de fase) | D | implementado e MEDIDO: piorou o pré-eco (0,29 vs 0,17); fica desligado por padrão. Falta um método melhor (posicionamento de quadros em ataques) |
 | Latência e custo do vocoder medidos | A | latência 1536 amostras (32 ms a 48 kHz); ~50x tempo real no CI |
-| Integração do vocoder ao motor em tempo real (flag + fallback WSOLA) | F | o módulo é offline; ligar ao motor exige ring buffer incremental e validação no aparelho |
+| Vocoder de fase em fluxo (pvstream.h): hop a hop, sem alocar, compensação de latência pela posição do deck | A | tom ±5 cents (3 frequências × 3 taxas), nível ±0,04, sem estalos, taxa variável sem buracos, reinício completo na hora, fora da faixa sem NaN; alinhamento de bumbo 60 Hz até 11,3 ms (resolução da medição ≈ 1 ciclo); 18x tempo real com 4 decks no CI |
+| Vocoder em fluxo ligado ao motor (botão VOCODER, desligado por padrão, só com key-lock e sem troca de tom; fallback WSOLA) | C | teste do motor real (Engine) com e sem vocoder, troca no meio, ASan+UBSan; o som só se valida ouvindo no aparelho |
 | Signalsmith Stretch / Rubber Band (avaliar e integrar) | F | não avaliado nesta sessão: sem acesso de rede para baixar e checar licença/código; alternativa própria entregue |
 
 ### Stems
@@ -137,7 +138,7 @@ Tabela da primeira avaliação (run 48668265327, versão 3.7.145):
 | Aprendizado de rejeição de estilos de transição | B | 3.7.143: persistido, evita estilo após 2 marcas; E2E de regressão no CI |
 | Preference Learning Engine completo (skips, duração, horário) | F | não implementado |
 | Automation Timeline Engine (motor) | D | linhas de automação por stem; sem timeline global nem editor |
-| Editor de transições (interface) | F | não implementado |
+| Editor de transições: prévia simulada com o áudio real dos dois decks, alternativas com nota e botão USAR gravando no par (somado ao editor de duração/estilo por par já existente) | B | implementado e compilado; a nota é previsão por medidas, não audição; sem editor de curvas/automação por tempo |
 | Planejador de set: ordem da fila por busca em feixe (setplan.h) | A | recupera a cadeia ideal (custo 35,9 = ideal), nunca pior que o guloso, primeira faixa fixa, 200 faixas em 0,02 s |
 | Planejador de set ligado ao botão ORDENAR MIXAGEM (JNI, fallback guloso antigo) | B | 3.7.146; passo E2E confere que a ordenação mantém todas as músicas; validação com sua biblioteca pendente |
 | Set Intelligence completo (arco de energia automático, lacunas da biblioteca) | D | arco de energia implementado no algoritmo (testado), não exposto na interface |
@@ -180,6 +181,6 @@ Tabela da primeira avaliação (run 48668265327, versão 3.7.145):
 ## Como continuar
 
 1. Ler o último run em guarda-pro (`gh run list`); `success` não significa zero falhas: procurar `RESUMO falhas=` e `FALHA` no log do job.
-2. Prioridades que dependem só de código: (a) integrar o vocoder de fase ao motor em tempo real com chave experimental e fallback WSOLA; (b) ligar o mixer de stems/FX por stem ao callback; (c) ligar o limitador de pico verdadeiro como opção; (d) usar structure.h no AUTO DJ como segunda opinião; (e) coletar notas de DJs para calibrar `MixWeights`.
+2. Prioridades que dependem só de código: (a) [feito na 3.7.150: vocoder em fluxo com chave experimental e fallback WSOLA]; (b) ligar o mixer de stems/FX por stem ao callback; (c) ligar o limitador de pico verdadeiro como opção; (d) usar structure.h no AUTO DJ como segunda opinião; (e) coletar notas de DJs para calibrar `MixWeights`.
 3. Prioridades que dependem do aparelho: ouvir os WAVs de `e2e-resultado.zip/audio`, comparar a nota do simulador com a nota medida no diário (`o simulador tinha previsto N`), validar CENSURA, SYNC e os três efeitos novos.
 4. Regras: novo `correcoes/<versão>.patch` a cada versão; nunca force push; nunca publicar no Google Play; nunca commitar arquivos de assinatura/segredos.
