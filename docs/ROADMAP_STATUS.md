@@ -84,7 +84,8 @@ Regra de honestidade: módulo testado mas **não ligado** ao motor/AUTO DJ não 
 | Volume integrado LUFS (BS.1770, portão duplo) | A | referência −20,0 LUFS exata a 48 kHz |
 | Auto headroom (ganho para o alvo sem passar o teto) | A | leva −20 a −14 LUFS respeitando o teto de pico verdadeiro |
 | Compressor multibanda 3 bandas (LR4) | A | resposta plana ±0,3 dB; redução 4:1 dos graves ±1,2 dB; agudos intactos |
-| Ligar limitador/multibanda/headroom ao motor | F | o motor tem limitador próprio já em uso; trocar exige teste de som no aparelho |
+| Limitador de pico verdadeiro ligado ao master do motor (botão LIMITADOR PICO, desligado por padrão) | C | 3.7.147: experimental; desligar volta ao caminho antigo sem alteração; som a validar no aparelho |
+| Ligar multibanda/auto headroom ao motor | F | não feito: sem como ouvir o resultado aqui |
 
 ### Análise musical
 
