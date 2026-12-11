@@ -9,14 +9,14 @@ Regra de honestidade: módulo testado mas **não ligado** ao motor/AUTO DJ não 
 ## Totais
 
 - Requisitos listados: **74**
-- A — Implementado e validado computacionalmente: **49**
+- A — Implementado e validado computacionalmente: **50**
 - B — Implementado, compilado e aguardando validação física: **7**
 - C — Experimental, com fallback seguro: **1**
-- D — Parcialmente implementado: **11**
+- D — Parcialmente implementado: **10**
 - E — Bloqueado por impedimento técnico demonstrável: **0**
 - F — Não implementado: **6**
-- Implementação (A+B+C, sem contar parciais como concluídos): **77%**; parciais (D): 15%; não implementados (F): 8%
-- Validação computacional (A): **66%**
+- Implementação (A+B+C, sem contar parciais como concluídos): **78%**; parciais (D): 14%; não implementados (F): 8%
+- Validação computacional (A): **68%**
 - Bloqueios (E): nenhum demonstrado. O que ficou como F foi por escopo/tempo ou por exigir mexer no callback de áudio em tempo real sem poder ouvir o resultado; cada linha diz o motivo.
 
 ## Testes (evidência real do GitHub Actions, run 48668265327, versão 3.7.145, branch guarda-pro)
@@ -32,7 +32,19 @@ Regra de honestidade: módulo testado mas **não ligado** ao motor/AUTO DJ não 
 | E2E no emulador Android (123 passos) | 121 OK, **2 reprovados**: SYNC travado (correção de fase) e CENSURA — os dois são testes de tempo que oscilam no emulador lento do GitHub (já apareciam em execuções anteriores da base 3.7.142, que teve 5 reprovações em conjuntos diferentes); a CENSURA continua precisando de confirmação no aparelho |
 | Desempenho (x tempo real, CI) | vocoder de fase 65x · mixer de 4 stems 110x · simulador de transição 366x · limitador de pico verdadeiro 243x · multibanda 259x · estrutura 1306x · motor headless de 4 decks 14x |
 
-Versão 3.7.146 (planejador de set, passos E2E novos, análise estática no CI) foi enviada depois; o resultado dela deve ser lido no próprio run do GitHub Actions antes de ser tratado como validado.
+### Run 48674832054, versão 3.7.146 (planejador de set, passos E2E novos, análise estática)
+
+| Suíte | Resultado |
+|---|---|
+| Compilação | OK |
+| JUnit 4 | 78 testes, 0 falhas |
+| Efeitos de deck | 49 verificações, 0 falhas |
+| Laboratório de DSP normal / ASan+UBSan / TSan | 216.582 / 216.574 / 216.574 verificações, 0 falhas |
+| Análise estática clang -Werror | OK |
+| E2E no emulador | 124 OK, 2 reprovados (SYNC travado e CENSURA, testes de tempo que oscilam no emulador) |
+| Passo PLANEJADOR (JNI) | OK: 3 alternativas em 1480 ms no emulador (lento, 2 CPUs) |
+| Passo ORDENAR MIXAGEM | OK: 6 músicas, nenhuma perdida |
+
 
 ## Requisitos
 
@@ -145,7 +157,7 @@ Versão 3.7.146 (planejador de set, passos E2E novos, análise estática no CI) 
 | Testes de recuperação | A | vocoder após entrada ruim; NaN na entrada do stem mixer |
 | AddressSanitizer + UBSan no CI | A | passo próprio no e2e.sh |
 | ThreadSanitizer no CI | A | passo próprio no e2e.sh |
-| Análise estática (clang -Wall -Wextra) | D | limpo localmente; passo de CI adicionado na 3.7.146 (aguarda o primeiro resultado do CI) |
+| Análise estática (clang -Wall -Wextra -Werror) | A | passo de CI na 3.7.146: módulos de DSP e testes sem avisos |
 
 ### Diagnóstico
 
