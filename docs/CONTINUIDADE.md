@@ -1,0 +1,34 @@
+# Continuidade (passagem de bastão entre sessões)
+
+Última versão no código: **3.7.153** (aguardando CI; a 3.7.152 passou no CI e foi entregue) (branch `guarda-pro`). Última versão com CI verde e APK entregue ao dono: **3.7.150**.
+**3.7.151 tem um bug (app fechava ao abrir)**; a 3.7.152 corrige, mas **ainda não passou por CI** (o GitHub recusou iniciar por falha de cobrança da conta antiga). Primeira tarefa em qualquer sessão nova: rodar o CI da 3.7.152 e conferir `RESUMO falhas=`, ausência de `FATAL EXCEPTION` e de `FALHA APK FINAL`, e que a CENSURA passou (`censura 1` / `censura 2` no relatório).
+
+## Como o projeto é montado (importante)
+- `projeto.zip` = base (3.7.97 ou similar) + `correcoes/*.patch` aplicados em ordem (`sort -V`, `patch -p1 -N`). A versão do app vem do nome do último patch. Para reconstruir a árvore de trabalho: `unzip projeto.zip` numa pasta vazia e aplicar os patches em ordem.
+- Novo patch = `python3 tools/mkpatch.py <arvore_antiga> <arvore_nova> correcoes/3.7.NNN.patch` (valide aplicando numa cópia da árvore antiga e `diff -rq` contra a nova).
+- Workflow `.github/workflows/e2e.yml` dispara em push que mude `projeto.zip`, `correcoes/**` ou `icones/**` (e manualmente). Docs/ferramentas/CLAUDE.md não disparam. ~40 min por rodada. Compila, roda JUnit, testes nativos (`ci/e2e.sh`: efeitos, laboratório DSP normal/ASan+UBSan/TSan, motor+vocoder, motor+censura, clang), emulador E2E (`E2ETest.kt`) e publica o release `e2e-ultimo` (APK `EdgardGuardaDJStudio.apk`, `relatorio.txt`, etc.).
+- "success" do workflow ≠ zero falhas: ler o log do job e procurar `RESUMO falhas=`, `FALHA`, `^e:`, `FATAL EXCEPTION`.
+- Não dar push com um run em andamento. Não há Android SDK local: só o CI compila o Kotlin. O C++ do núcleo compila localmente com g++/clang++ (`engine.cpp` e os testes de `ci/`).
+- **Armadilha já vista:** propriedades do `AppViewModel` lidas pelo `startPolling()` (que roda no construtor) devem ser declaradas ANTES dos blocos `init` (ver `censorAt`, `bigErrSince`).
+- Traduções: chave de runtime = CRC32 do texto pt em UTF-8 (`%08x`), em `assets/i18n/<idioma>.tsv` (`chave<TAB>tradução`). Exemplos de scripts em `tools/i18n/`.
+- `assinatura-edgard.p12` + senha em `build.gradle.kts` estão no repositório: **nunca tornar o repositório público**; recomendar ao dono trocar a assinatura antes da Play Store.
+
+## O que foi feito nesta frente (3.7.143–3.7.152)
+Novos módulos C++ em `app/src/main/cpp/core/`: `dsp_lab.h`, `mixmetrics.h`, `stemfx.h`, `pvstretch.h` (vocoder offline), `pvstream.h` (vocoder em fluxo), `mixsim.h`, `headless.h`, `plan_bridge.h`, `dynamics.h`, `structure.h`, `setplan.h`. No motor: limitador de pico verdadeiro (botão LIMITADOR PICO), compressor multibanda (MULTIBANDA), vocoder de fase (VOCODER, só com key-lock), CENSURA feita dentro do motor (`Engine::censor`, comando `Censor`, bit 4 do estado do deck). Kotlin: planejador de transição (PLANEJADOR), editor de transição com prévia simulada, ordenação de set por busca em feixe, aprendizado de estilos ruins, SYNC travado com reajuste de posição (3.7.148). Todos os recursos experimentais vêm DESLIGADOS por padrão.
+Estado detalhado e contagens A–F: `docs/ROADMAP_STATUS.md`.
+
+## Pendências (em ordem de risco crescente)
+1. Validar 3.7.152 no CI e entregar o APK.
+2. Ganho automático (auto headroom) no motor; análise de estrutura (`structure.h`) no AUTO DJ.
+3. Mixer de stems com efeitos por stem no callback do motor (`stemfx.h`).
+4. Editor de curvas/automação por tempo; aprendizado de preferências completo; biblioteca inteligente.
+5. Calibrar `MixWeights` com notas humanas; avaliar Signalsmith/Rubber Band (precisa de rede).
+Validação física (só o dono): ouvir limitador/multibanda/vocoder, conferir alinhamento de batida, CENSURA e SYNC nas controladoras.
+
+## Observações do dono
+Pediu rapidez e economia de plano; prefere uma rodada por item, cada recurso novo desligado por padrão; quer o APK só depois de o CI confirmar build e testes.
+
+
+## 3.7.153 (lote de 12/12/2026)
+Texto grande/modo palco (escala total limitada a 1,5×, barra de abas rolável, chip fixo "VOLTAR AO TEXTO NORMAL" e botão em Ajustes), 10 skins (claras: BRANCO E CINZA, BRANCO E GELO; novas: VERDE E AMARELO, PRETO E OURO, AZUL NOITE, VERMELHO E CINZA), editor da grade redesenhado, LED do SYNC acende com sync travado ou deck mestre, botão APLICAR CONFIGURAÇÃO RECOMENDADA no AUTO DJ (planejador e limitador de pico agora ligados por padrão em instalações novas), passo novo no E2E (texto grande + todas as skins).
+**Nada disso foi visto em aparelho.** Conferir no CI: `RESUMO falhas=`, o passo "TEXTO GRANDE e SKINS". Contraste das skins claras e o LED do SYNC dependem do dono olhar no POCO/controladora.

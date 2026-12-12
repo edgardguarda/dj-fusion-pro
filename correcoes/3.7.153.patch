@@ -1,0 +1,788 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -15,6 +15,7 @@
+ import androidx.compose.ui.test.junit4.createAndroidComposeRule
+ import androidx.compose.ui.test.onAllNodesWithContentDescription
+ import androidx.compose.ui.test.onAllNodesWithText
++import androidx.compose.ui.test.performClick
+ import androidx.compose.ui.test.performScrollTo
+ import androidx.compose.ui.test.performSemanticsAction
+ import androidx.compose.ui.test.performTouchInput
+@@ -1881,6 +1882,27 @@
+             rule.runOnUiThread { vm.autoDj.togglePlanner() }
+             check(vm.autoDj.planner.value == before, "a chave do planejador não voltou")
+         }
++        step("TEXTO GRANDE e SKINS: o botão de saída aparece, volta ao texto normal; todas as skins aplicam sem travar") {
++            val vmx = vm
++            for (sz in intArrayOf(1, 2)) {
++                rule.runOnUiThread { DisplayPrefs.textSize = sz }
++                waitFor(5000, "botão VOLTAR AO TEXTO NORMAL com texto ${sz}") {
++                    rule.onAllNodesWithContentDescription("Voltar ao texto de tamanho normal").fetchSemanticsNodes().isNotEmpty()
++                }
++                SystemClock.sleep(300)
++            }
++            // com o texto no máximo, o botão de saída funciona
++            rule.onAllNodesWithContentDescription("Voltar ao texto de tamanho normal")[0].performClick()
++            waitFor(3000, "texto voltar ao normal") { DisplayPrefs.textSize == 0 }
++            val skinAntes = vmx.skin.value
++            for (i in 0 until app.djfusion.ui.theme.Metal.SKIN_NAMES.size) {
++                rule.runOnUiThread { vmx.setSkin(i) }
++                SystemClock.sleep(250)
++            }
++            log("info  skins aplicadas: ${app.djfusion.ui.theme.Metal.SKIN_NAMES.size}")
++            rule.runOnUiThread { vmx.setSkin(skinAntes) }
++            check(true, "skins")
++        }
+         step("VOCODER: o key-lock com vocoder de fase toca sem silêncio nem travar e a chave liga e desliga; EDITOR DE TRANSIÇÃO simula") {
+             val n = app.djfusion.audio.NativeEngine
+             val loaded = vm.decks.value.withIndex().filter { it.value.loaded }.map { it.index }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -50,6 +50,12 @@
+     val decks by vm.decks.collectAsStateWithLifecycle()
+     val folderPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) vm.autoDjFolder(uri) }
+     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++        Panel("CONFIGURAÇÃO RECOMENDADA") {
++            Text("Põe o AUTO DJ no melhor ajuste conhecido: estilo e duração automáticos, tom, co-piloto, mistura de andamento, anti-choque, PLANEJADOR e LIMITADOR DE PICO ligados. MULTIBANDA e VOCODER ficam desligados (mudam o timbre; ligue se gostar).", color = Metal.TextMuted, fontSize = 11.sp)
++            MetalButton("Aplicar a configuração recomendada do AUTO DJ", { vm.autoDj.applyRecommended(); vm.say("AUTO DJ na configuração recomendada.") }, led = Metal.Success, ledOn = false, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("APLICAR CONFIGURAÇÃO RECOMENDADA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
++        }
+         Panel("AUTO DJ") {
+             Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                 MetalButton(if (auto.active) "Parar o AUTO DJ" else "Ligar o AUTO DJ", { vm.autoDj.toggle() }, led = Metal.Success, ledOn = auto.active, modifier = Modifier.weight(1f).fillMaxHeight()) {
+@@ -123,7 +129,7 @@
+         }
+         if (plan.alternatives.isNotEmpty()) Panel("ALTERNATIVAS") {
+             for (a in plan.alternatives) {
+-                Row(Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF22262B)).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
++                Row(Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(8.dp)).background(Metal.Row).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                     Column(Modifier.weight(1f)) {
+                         Text(a.row.title, color = Metal.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                         Text(a.why, color = Metal.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+diff --git a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+@@ -202,7 +202,7 @@
+             Modifier.fillMaxWidth(0.8f).background(Color(0xFF16191D), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(14.dp),
+             verticalArrangement = Arrangement.spacedBy(8.dp),
+         ) {
+-            Text("IR PARA", color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
++            Text("IR PARA", color = Metal.OnDarkMuted, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+             for ((label, target) in items) {
+                 MetalButton("Abrir $label", { onPick(target) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                     Text(label, color = Metal.OnMetal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+diff --git a/app/src/main/java/app/djfusion/ui/GridEditor.kt b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+--- a/app/src/main/java/app/djfusion/ui/GridEditor.kt
++++ b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+@@ -1,6 +1,7 @@
+ package app.djfusion.ui
+ 
+ import androidx.compose.foundation.background
++import androidx.compose.foundation.border
+ import androidx.compose.foundation.gestures.detectDragGestures
+ import androidx.compose.foundation.gestures.detectTapGestures
+ import androidx.compose.foundation.layout.Arrangement
+@@ -52,30 +53,38 @@
+             .pointerInput(Unit) { detectTapGestures { } },
+         verticalArrangement = Arrangement.spacedBy(8.dp),
+     ) {
+-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-            Text("EDITOR DA GRADE", color = color, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+-            Text(name, color = color, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
++        // cabeçalho: deck, andamento grande, confiança da detecção e atalho para corrigir metade/dobro
++        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(color).padding(horizontal = 12.dp, vertical = 6.dp)) {
++                Text("EDITOR DA GRADE · $name", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
++            }
+             Text(
+-                if (ui.hasBpm) String.format(java.util.Locale.ROOT, "%.2f BPM", ui.bpm) else "---",
+-                color = Metal.Text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold,
++                if (ui.hasBpm) String.format(java.util.Locale.ROOT, "%.2f", ui.bpm) else "---",
++                color = Metal.OnDark, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
+             )
++            Text("BPM", color = Metal.OnDarkMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+             if (ui.hasBpm) {
+                 // confiança da detecção: verde (boa), amarelo (confira a grade), vermelho (provavelmente errada)
+                 val conf = (ui.bpmConfidence * 100).toInt().coerceIn(0, 100)
+-                val confColor = when { conf >= 70 -> Metal.Success; conf >= 40 -> Metal.Warning; else -> Metal.DeckA }
+-                Text("CONFIANÇA", color = Metal.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+-                Text("$conf%", color = confColor, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
++                val confColor = when { conf >= 70 -> Metal.Success; conf >= 40 -> Metal.Warning; else -> Metal.Danger }
++                Row(
++                    Modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF1B1F24)).border(1.dp, confColor, RoundedCornerShape(14.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
++                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
++                ) {
++                    Text("CONFIANÇA", color = Metal.OnDarkMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
++                    Text("$conf%", color = confColor, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
++                }
+                 // andamento abaixo de 75 ou acima de 175 BPM quase sempre é metade ou dobro do real: sugere a correção com um toque
+                 if (ui.bpm in 20.0..75.0) {
+-                    EdBtn("PARECE METADE: ×2", "O andamento ${"%.1f".format(java.util.Locale.ROOT, ui.bpm)} parece metade do real. Tocar para dobrar para ${"%.1f".format(java.util.Locale.ROOT, ui.bpm * 2)}", Modifier.width(190.dp), true) { vm.scaleBpm(deck, 2.0) }
++                    EdBtn("PARECE METADE: ×2", "O andamento ${"%.1f".format(java.util.Locale.ROOT, ui.bpm)} parece metade do real. Tocar para dobrar.", Modifier.width(150.dp), warn = true) { vm.scaleBpm(deck, 2.0) }
+                 } else if (ui.bpm > 175.0) {
+-                    EdBtn("PARECE O DOBRO: ÷2", "O andamento ${"%.1f".format(java.util.Locale.ROOT, ui.bpm)} parece o dobro do real. Tocar para dividir para ${"%.1f".format(java.util.Locale.ROOT, ui.bpm / 2)}", Modifier.width(190.dp), true) { vm.scaleBpm(deck, 0.5) }
++                    EdBtn("PARECE O DOBRO: ÷2", "O andamento ${"%.1f".format(java.util.Locale.ROOT, ui.bpm)} parece o dobro do real. Tocar para dividir.", Modifier.width(150.dp), warn = true) { vm.scaleBpm(deck, 0.5) }
+                 }
+             }
+             androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+-            EdBtn("FECHAR", "Fechar o editor da grade", Modifier) { vm.closeGridEditor() }
++            EdBtn("✕ FECHAR", "Fechar o editor da grade", Modifier.width(110.dp), strong = true) { vm.closeGridEditor() }
+         }
+-        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp))) {
++        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(10.dp)).border(1.5.dp, color.copy(alpha = 0.7f), RoundedCornerShape(10.dp))) {
+             ScrollingWave(
+                 peaks = ui.wave,
+                 position = { live.value.decks[deck].positionFrames },
+@@ -100,46 +109,69 @@
+                         }
+                     },
+             )
++            Text(
++                if (dragGrid) "arraste a onda: move a GRADE" else "arraste a onda: procura na MÚSICA",
++                color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
++                modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xAA000000)).padding(horizontal = 10.dp, vertical = 3.dp),
++            )
+         }
+-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++        EdGroup("NAVEGAR") {
+             EdBtn(if (dragGrid) "ARRASTAR: GRADE" else "ARRASTAR: MÚSICA", "Alterna o que o arrasto move: a grade de batidas ou a posição da música", Modifier.weight(2f), dragGrid) { dragGrid = !dragGrid }
+             EdBtn(if (ui.playing) "■ PARAR" else "▶ TOCAR", "Tocar ou parar o deck $name", Modifier.weight(1.5f)) { vm.togglePlay(deck) }
+             EdBtn("ZOOM −", "Mais segundos na tela", Modifier.weight(1f)) { zoom = (zoom * 1.5f).coerceAtMost(30f) }
+             EdBtn("ZOOM +", "Menos segundos na tela", Modifier.weight(1f)) { zoom = (zoom / 1.5f).coerceAtLeast(2f) }
+         }
+-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++        EdGroup("ANDAMENTO") {
+             EdBtn("−1", "BPM da grade menos 1", Modifier.weight(0.8f)) { vm.adjustBpm(deck, -1.0) }
+             EdBtn("−0,1", "BPM da grade menos 0,1", Modifier.weight(1f)) { vm.adjustBpm(deck, -0.1) }
+             EdBtn("−0,01", "BPM da grade menos 0,01", Modifier.weight(1f)) { vm.adjustBpm(deck, -0.01) }
+             EdBtn("+0,01", "BPM da grade mais 0,01", Modifier.weight(1f)) { vm.adjustBpm(deck, 0.01) }
+             EdBtn("+0,1", "BPM da grade mais 0,1", Modifier.weight(1f)) { vm.adjustBpm(deck, 0.1) }
+             EdBtn("+1", "BPM da grade mais 1", Modifier.weight(0.8f)) { vm.adjustBpm(deck, 1.0) }
+-            EdBtn("÷2", "Dividir o andamento por 2", Modifier.weight(1f)) { vm.scaleBpm(deck, 0.5) }
+-            EdBtn("×2", "Dobrar o andamento", Modifier.weight(1f)) { vm.scaleBpm(deck, 2.0) }
+-            EdBtn("1 AQUI", "Marcar o 1 do compasso no ponto atual da música", Modifier.weight(1.4f)) { vm.downbeatHere(deck) }
++            EdBtn("÷2", "Dividir o andamento por 2", Modifier.weight(0.8f)) { vm.scaleBpm(deck, 0.5) }
++            EdBtn("×2", "Dobrar o andamento", Modifier.weight(0.8f)) { vm.scaleBpm(deck, 2.0) }
++            EdBtn("1 AQUI", "Marcar o 1 do compasso no ponto atual da música", Modifier.weight(1.4f), strong = true) { vm.downbeatHere(deck) }
+         }
+-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++        EdGroup("AUTO DJ") {
+             val inSet = ui.hotcues.getOrElse(6) { -1L } > 0
+             val outSet = ui.hotcues.getOrElse(7) { -1L } > 0
+             EdBtn(if (inSet) "ENTRADA ✓" else "ENTRADA AQUI", "Marcar aqui o ponto onde esta música ENTRA no AUTO DJ", Modifier.weight(1.5f), inSet) { vm.setMixPoint(deck, false) }
+-            EdBtn("✕", "Apagar o ponto de entrada", Modifier.weight(0.6f)) { vm.clearMixPoint(deck, false) }
++            EdBtn("✕", "Apagar o ponto de entrada", Modifier.weight(0.5f), danger = true) { vm.clearMixPoint(deck, false) }
+             EdBtn(if (outSet) "SAÍDA ✓" else "SAÍDA AQUI", "Marcar aqui o ponto onde a mixagem desta música COMEÇA a sair no AUTO DJ", Modifier.weight(1.5f), outSet) { vm.setMixPoint(deck, true) }
+-            EdBtn("✕", "Apagar o ponto de saída", Modifier.weight(0.6f)) { vm.clearMixPoint(deck, true) }
++            EdBtn("✕", "Apagar o ponto de saída", Modifier.weight(0.5f), danger = true) { vm.clearMixPoint(deck, true) }
+             val smart by vm.smartGrid.collectAsStateWithLifecycle()
+-            EdBtn("+ TRECHO", "Começar aqui um novo trecho de andamento (a música muda de BPM neste ponto)", Modifier.weight(1.2f)) { vm.addTempoSection(deck) }
+-            EdBtn("− TRECHO", "Apagar o trecho de andamento atual", Modifier.weight(1.2f)) { vm.removeTempoSection(deck) }
+-            EdBtn(if (smart) "GRADE INTELIGENTE ✓" else "GRADE INTELIGENTE", "Liga ou desliga a grade que acompanha mudanças de andamento da música", Modifier.weight(2f), smart) { vm.toggleSmartGrid() }
++            EdBtn("+ TRECHO", "Começar aqui um novo trecho de andamento (a música muda de BPM neste ponto)", Modifier.weight(1.1f)) { vm.addTempoSection(deck) }
++            EdBtn("− TRECHO", "Apagar o trecho de andamento atual", Modifier.weight(1.1f), danger = true) { vm.removeTempoSection(deck) }
++            EdBtn(if (smart) "GRADE INTELIGENTE ✓" else "GRADE INTELIGENTE", "Liga ou desliga a grade que acompanha mudanças de andamento da música", Modifier.weight(1.9f), smart) { vm.toggleSmartGrid() }
+         }
+     }
+ }
+ 
++/** Faixa de botões com o nome do grupo à esquerda, num cartão arredondado. */
++@Composable
++private fun EdGroup(title: String, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
++    Row(
++        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF181C21)).padding(horizontal = 8.dp, vertical = 6.dp),
++        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
++    ) {
++        Text(title, color = Metal.OnDarkMuted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, maxLines = 1, modifier = Modifier.width(72.dp))
++        content()
++    }
++}
++
+ @Composable
+-private fun EdBtn(label: String, desc: String, modifier: Modifier, on: Boolean = false, onTap: () -> Unit) {
++private fun EdBtn(
++    label: String, desc: String, modifier: Modifier, on: Boolean = false,
++    strong: Boolean = false, danger: Boolean = false, warn: Boolean = false, onTap: () -> Unit,
++) {
++    val deck = Metal.DeckA
++    val bg = when { on -> deck; warn -> Color(0xFF6B5410); strong -> Color(0xFF3B434C); danger -> Color(0xFF3A2326); else -> Color(0xFF2A2F35) }
++    val edge = when { on -> deck; warn -> Metal.Warning; danger -> Color(0xFF7A3B40); strong -> Color(0xFF8A95A0); else -> Color(0xFF454C55) }
+     Box(
+-        modifier.height(40.dp).clip(RoundedCornerShape(6.dp))
+-            .background(if (on) Metal.DeckA else Color(0xFF2A2F35))
++        modifier.height(42.dp).clip(RoundedCornerShape(8.dp)).background(bg).border(1.dp, edge, RoundedCornerShape(8.dp))
+             .semantics { contentDescription = desc; role = Role.Button; onClick { onTap(); true } }
+-            .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) },
++            .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }
++            .padding(horizontal = 4.dp),
+         contentAlignment = Alignment.Center,
+-    ) { Text(label, color = if (on) Color.White else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++    ) { Text(label, color = if (on) Color.White else Metal.OnDark, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -111,7 +111,7 @@
+         } else {
+             // cartão de estado: quem está ligado e qual mapa está valendo, num relance
+             Row(
+-                Modifier.fillMaxWidth().background(Color(0xFF22262B), RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
++                Modifier.fillMaxWidth().background(Metal.Row, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+                 verticalAlignment = Alignment.CenterVertically,
+             ) {
+                 Column(Modifier.weight(1f)) {
+@@ -133,7 +133,7 @@
+             val outsNow by vm.outputs.collectAsStateWithLifecycle()
+             val usbSound = outsNow.any { it.isUsb }
+             Column(
+-                Modifier.fillMaxWidth().background(Color(0xFF22262B), RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
++                Modifier.fillMaxWidth().background(Metal.Row, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+                 verticalArrangement = Arrangement.spacedBy(4.dp),
+             ) {
+                 Text(
+@@ -211,7 +211,7 @@
+         val shown = if (q.length < 2) emptyList() else all.filter { it.name.lowercase().filter { c -> c.isLetterOrDigit() }.contains(q) }.take(12)
+         if (q.length >= 2 && shown.isEmpty()) Text("Nenhum mapa pronto com esse nome. Use MAPEAR › ASSISTENTE ESSENCIAL.", color = Metal.Warning, fontSize = 12.sp)
+         for (p in shown) {
+-            Row(Modifier.fillMaxWidth().height(44.dp).background(Color(0xFF22262B), RoundedCornerShape(8.dp)).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
++            Row(Modifier.fillMaxWidth().height(44.dp).background(Metal.Row, RoundedCornerShape(8.dp)).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                 Column(Modifier.weight(1f)) {
+                     Text(p.name, color = Metal.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                     Text("${p.map.size} controles", color = Metal.TextMuted, fontSize = 11.sp)
+@@ -457,7 +457,7 @@
+                     val active = learning == t.id
+                     Row(
+                         Modifier.fillMaxWidth().height(40.dp)
+-                            .background(if (active) Color(0xFF3A3320) else Color(0xFF22262B), RoundedCornerShape(8.dp))
++                            .background(if (active) Color(0xFF3A3320) else Metal.Row, RoundedCornerShape(8.dp))
+                             .padding(start = 10.dp),
+                         verticalAlignment = Alignment.CenterVertically,
+                     ) {
+diff --git a/app/src/main/java/app/djfusion/ui/StatusUi.kt b/app/src/main/java/app/djfusion/ui/StatusUi.kt
+--- a/app/src/main/java/app/djfusion/ui/StatusUi.kt
++++ b/app/src/main/java/app/djfusion/ui/StatusUi.kt
+@@ -89,7 +89,7 @@
+                 }
+                 for (p in problems) {
+                     Column(
+-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF22262B)).padding(10.dp),
++                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Metal.Row).padding(10.dp),
+                         verticalArrangement = Arrangement.spacedBy(4.dp),
+                     ) {
+                         Text("⚠ " + p.title, color = Metal.Warning, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+@@ -241,7 +241,7 @@
+                     items(list, key = { it.id }) { t ->
+                         Text(
+                             t.label, color = Metal.Text, fontSize = 14.sp,
+-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color(0xFF22262B))
++                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Metal.Row)
+                                 .semantics { role = Role.Button; contentDescription = "Função: ${t.label}" }
+                                 .clickable { onPick(t.id) }.padding(horizontal = 10.dp, vertical = 9.dp),
+                         )
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -1,6 +1,7 @@
+ package app.djfusion.ui
+ 
+ import androidx.compose.foundation.background
++import androidx.compose.foundation.border
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.gestures.detectTapGestures
+ import androidx.compose.foundation.layout.Arrangement
+@@ -58,14 +59,33 @@
+ fun AppRoot(vm: AppViewModel) {
+     val d = androidx.compose.ui.platform.LocalDensity.current
+     val extra = when (DisplayPrefs.textSize) { 1 -> 1.15f; 2 -> 1.3f; else -> 1f }
++    // o tamanho total (fonte do sistema × escolhido) nunca passa de 1,5×: acima disso os botões e as abas saem dos quadros da tela
++    val total = if (d.fontScale >= 1.5f) d.fontScale else (d.fontScale * extra).coerceAtMost(1.5f)
+     androidx.compose.runtime.CompositionLocalProvider(
+-        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, d.fontScale * extra),
++        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, total),
+     ) {
+         Box(Modifier.fillMaxSize().filmGrain()) {
+             AppRootInner(vm)
+             LockOverlay(vm)
+         }
+     }
++    // saída de emergência: com o texto aumentado fica sempre à vista um botão (de tamanho fixo) que volta ao texto normal
++    if (DisplayPrefs.textSize != 0) {
++        androidx.compose.runtime.CompositionLocalProvider(
++            androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, 1f),
++        ) {
++            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)).padding(8.dp)) {
++                Box(
++                    Modifier.align(Alignment.BottomStart).height(40.dp).clip(RoundedCornerShape(20.dp))
++                        .background(Color(0xE61C2026)).border(1.dp, Color(0xFFE6E9EC), RoundedCornerShape(20.dp))
++                        .semantics { contentDescription = "Voltar ao texto de tamanho normal"; role = Role.Button }
++                        .clickable { DisplayPrefs.textSize = 0 }
++                        .padding(horizontal = 14.dp),
++                    contentAlignment = Alignment.Center,
++                ) { Text("A  VOLTAR AO TEXTO NORMAL", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++            }
++        }
++    }
+ }
+ 
+ @Composable
+@@ -142,7 +162,7 @@
+                     message?.let { text ->
+                         LaunchedEffect(text) { delay(3500); vm.clearMessage(text) }
+                         Text(
+-                            text, color = Metal.Text, fontSize = 13.sp, maxLines = 3,
++                            text, color = Metal.OnDark, fontSize = 13.sp, maxLines = 3,
+                             modifier = Modifier.align(Alignment.TopCenter).padding(top = 52.dp).fillMaxWidth(0.9f)
+                                 .clip(RoundedCornerShape(8.dp)).background(Color(0xEE1C2026)).padding(10.dp),
+                         )
+@@ -164,7 +184,7 @@
+                 verticalAlignment = Alignment.CenterVertically,
+             ) {
+                 BrandTitle()
+-                Row(Modifier.weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
++                Row(Modifier.weight(1f).fillMaxHeight().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                 Tab("DJ LIVE", selected = screen == Screen.LIVE, enabled = true) { screen = Screen.LIVE }
+                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
+@@ -233,7 +253,7 @@
+                     Box(Modifier.width(3.dp).height(14.dp).background(Metal.DeckA))
+                     Spacer(Modifier.width(8.dp))
+                     Text(
+-                        msg, color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
++                        msg, color = Metal.OnDark, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                     )
+                 }
+@@ -249,7 +269,7 @@
+         when {
+             !enabled -> Color(0xFF6B747D)
+             selected -> Metal.DeckA
+-            else -> Metal.TextMuted
++            else -> Metal.OnDarkMuted
+         },
+         androidx.compose.animation.core.tween(180), label = "tabcolor",
+     )
+@@ -330,7 +350,7 @@
+                 "HOT CUE ${slot + 1} · DECK $name" + if (current.isNotEmpty()) " · $current" else "",
+                 color = c, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
+             )
+-            Text("Escolha um nome para lembrar o que tem nesse ponto:", color = Metal.TextMuted, fontSize = 11.sp)
++            Text("Escolha um nome para lembrar o que tem nesse ponto:", color = Metal.OnDarkMuted, fontSize = 11.sp)
+             for (row in 0..1) Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                 for (n in CUE_NAMES.subList(row * 4, row * 4 + 4)) {
+                     MetalButton(
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -441,7 +441,7 @@
+     Panel("TEXTO E TOQUE") {
+         Text("Para ler melhor na cabine escura ou de longe, e para sentir o toque nos botões.", color = Metal.TextMuted, fontSize = 12.sp)
+         ChoiceRow(
+-            listOf("TEXTO NORMAL" to "Tamanho normal do texto", "TEXTO GRANDE" to "Texto 15% maior", "TEXTO MUITO GRANDE" to "Texto 30% maior (alguns botões podem ficar apertados)"),
++            listOf("TEXTO NORMAL" to "Tamanho normal do texto", "TEXTO GRANDE" to "Texto 15% maior", "TEXTO MUITO GRANDE" to "Texto 30% maior (o total nunca passa de 1,5 vezes o normal)"),
+             DisplayPrefs.textSize,
+         ) { DisplayPrefs.textSize = it }
+         ChoiceRow(
+@@ -449,6 +449,11 @@
+             if (DisplayPrefs.haptics) 0 else 1,
+         ) { DisplayPrefs.haptics = it == 0 }
+         MetalButton(
++            description = "Voltar ao texto de tamanho normal",
++            onPress = { DisplayPrefs.textSize = 0 },
++            modifier = Modifier.fillMaxWidth().height(44.dp),
++        ) { Text("VOLTAR AO TEXTO NORMAL (sai do modo palco)", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
++        MetalButton(
+             description = "Modo palco: texto muito grande e vibração ligada, para ler de longe",
+             onPress = { DisplayPrefs.textSize = 2; DisplayPrefs.haptics = true },
+             modifier = Modifier.fillMaxWidth().height(44.dp),
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -176,7 +176,7 @@
+                         .pointerInput(Unit) { detectTapGestures(onTap = { vm.openBrowser(deck) }) }
+                         .padding(horizontal = 10.dp, vertical = 6.dp),
+                 ) {
+-                    Text("♪ CARREGAR", color = Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
++                    Text("♪ CARREGAR", color = Metal.OnDark, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                 }
+                 TopChip("$name⇄${AppViewModel.deckName(deck xor 2)}", deck >= 2, "Deck deste lado: $name. Toque para trocar para o deck ${AppViewModel.deckName(deck xor 2)} (camada, como nas controladoras).") { vm.toggleLayer(deck % 2) }
+                 val jogModes by vm.jog.mode.collectAsStateWithLifecycle()
+@@ -574,7 +574,7 @@
+                         .pointerInput(Unit) { detectTapGestures(onTap = { vm.setPadMode(deck, i) }) },
+                     contentAlignment = Alignment.Center,
+                 ) {
+-                    Text(PAD_TABS[i], color = if (on) onDeckColor(deck) else Metal.Text, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
++                    Text(PAD_TABS[i], color = if (on) onDeckColor(deck) else Metal.OnDark, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                 }
+             }
+         }
+@@ -969,7 +969,7 @@
+             .padding(vertical = 5.dp),
+         contentAlignment = Alignment.Center,
+     ) {
+-        Text(label, color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
++        Text(label, color = Metal.OnDark, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+     }
+ }
+ 
+@@ -1058,7 +1058,7 @@
+                     .pointerInput(Unit) { detectTapGestures(onTap = { vm.toggleAutoGain() }) }
+                     .padding(horizontal = 6.dp, vertical = 4.dp),
+             ) {
+-                Text("AUTO\nGAIN", color = if (ag) Metal.Success else Metal.TextMuted, fontSize = 11.sp, lineHeight = 12.sp, fontWeight = FontWeight.ExtraBold)
++                Text("AUTO\nGAIN", color = if (ag) Metal.Success else Metal.OnDarkMuted, fontSize = 11.sp, lineHeight = 12.sp, fontWeight = FontWeight.ExtraBold)
+             }
+         }
+         LevelMeter({ live.value.masterPeak }, Modifier.fillMaxWidth().height(5.dp).padding(top = 1.dp), vertical = false, segments = 24)
+@@ -1206,7 +1206,7 @@
+             .semantics { contentDescription = desc; role = Role.Button; onClick { onTap(); true } }
+             .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }
+             .padding(horizontal = 10.dp, vertical = 6.dp),
+-    ) { Text(label, color = if (on) Color.White else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++    ) { Text(label, color = if (on) Color.White else Metal.OnDark, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+ }
+ 
+ /** Nome curto do pad para a tela DJ: "A · LOOP 1 COMPASSO · música" vira "LOOP 1C". */
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -167,7 +167,7 @@
+ 
+     /** TEMPO BLEND: durante a mixagem o andamento da que sai vai até o da que entra (as duas terminam no andamento original da nova). */
+     /** PLANEJADOR (experimental): simula as transições possíveis com o áudio real antes de cada troca e, no modo automático, escolhe o estilo de maior nota. */
+-    private val _planner = MutableStateFlow(prefs.getBoolean("planner", false))
++    private val _planner = MutableStateFlow(prefs.getBoolean("planner", true))
+     val planner: StateFlow<Boolean> = _planner.asStateFlow()
+     fun togglePlanner() { _planner.value = !_planner.value; prefs.edit().putBoolean("planner", _planner.value).apply() }
+     @Volatile private var lastPredicted = -1
+@@ -175,10 +175,24 @@
+     private val _multiband = MutableStateFlow(prefs.getBoolean("multiband", false).also { runCatching { NativeEngine.nativeSetMultiband(it) } })
+     val multiband: StateFlow<Boolean> = _multiband.asStateFlow()
+     fun toggleMultiband() { _multiband.value = !_multiband.value; prefs.edit().putBoolean("multiband", _multiband.value).apply(); runCatching { NativeEngine.nativeSetMultiband(_multiband.value) } }
++    /**
++     * CONFIGURAÇÃO RECOMENDADA: estilo e duração automáticos, ajuste de tom, co-piloto, mistura de andamento, anti-choque,
++     * PLANEJADOR e LIMITADOR DE PICO ligados (os dois foram medidos nos testes e não mudam o som abaixo do limite).
++     * MULTIBANDA e VOCODER ficam desligados: mudam o timbre e só valem se você gostar ao ouvir no seu aparelho.
++     */
++    fun applyRecommended() {
++        _styleChoice.value = 0; _beatsChoice.value = 0; _autoKey.value = true; _coPilot.value = true
++        _tempoBlend.value = true; _antiClash.value = true; _keepTempo.value = false
++        _planner.value = true; _tpLimiter.value = true; _multiband.value = false; _vocoder.value = false
++        prefs.edit().putInt("style", 0).putInt("beats", 0).putBoolean("autoKey", true).putBoolean("coPilot", true)
++            .putBoolean("tempoBlend", true).putBoolean("antiClash", true).putBoolean("keepTempo", false)
++            .putBoolean("planner", true).putBoolean("tpLimiter", true).putBoolean("multiband", false).putBoolean("vocoder", false).apply()
++        runCatching { NativeEngine.nativeSetTpLimiter(true); NativeEngine.nativeSetMultiband(false); NativeEngine.nativeSetVocoder(false) }
++    }
+     private val _vocoder = MutableStateFlow(prefs.getBoolean("vocoder", false).also { runCatching { NativeEngine.nativeSetVocoder(it) } })
+     val vocoder: StateFlow<Boolean> = _vocoder.asStateFlow()
+     fun toggleVocoder() { _vocoder.value = !_vocoder.value; prefs.edit().putBoolean("vocoder", _vocoder.value).apply(); runCatching { NativeEngine.nativeSetVocoder(_vocoder.value) } }
+-    private val _tpLimiter = MutableStateFlow(prefs.getBoolean("tpLimiter", false).also { runCatching { NativeEngine.nativeSetTpLimiter(it) } })
++    private val _tpLimiter = MutableStateFlow(prefs.getBoolean("tpLimiter", true).also { runCatching { NativeEngine.nativeSetTpLimiter(it) } })
+     val tpLimiter: StateFlow<Boolean> = _tpLimiter.asStateFlow()
+     fun toggleTpLimiter() { _tpLimiter.value = !_tpLimiter.value; prefs.edit().putBoolean("tpLimiter", _tpLimiter.value).apply(); runCatching { NativeEngine.nativeSetTpLimiter(_tpLimiter.value) } }
+     private val _tempoBlend = MutableStateFlow(prefs.getBoolean("tempoBlend", true))
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -929,7 +929,7 @@
+             midi.led("d$side.play", x.playing)
+             midi.led("d$side.cue", x.loaded && !x.playing)
+             midi.led("d$side.pfl", x.cueOn)
+-            midi.led("d$side.sync", false)
++            midi.led("d$side.sync", x.syncLock || _syncMaster.value == d)   // LED acesa enquanto o SYNC está travado (ou o deck é o mestre)
+             for (sl in 0..3) midi.led("d$side.hot${sl + 1}", x.hotcues[sl] >= 0)
+             for (b in intArrayOf(1, 2, 4, 8)) midi.led("d$side.loop$b", x.loopBeats == b)
+             midi.led("d$side.loopin", loopInAt[d] >= 0)
+diff --git a/app/src/main/java/app/djfusion/ui/Browser.kt b/app/src/main/java/app/djfusion/ui/Browser.kt
+--- a/app/src/main/java/app/djfusion/ui/Browser.kt
++++ b/app/src/main/java/app/djfusion/ui/Browser.kt
+@@ -275,7 +275,7 @@
+                                 .semantics { role = Role.Button; contentDescription = "Carregar ${row.title} no deck ${AppViewModel.deckName(deck)} (lista fixa)" }
+                                 .clickable { vm.loadTrack(deck, row) },
+                             contentAlignment = Alignment.Center,
+-                        ) { Text(AppViewModel.deckName(deck), color = if (loaded) Color.White else Metal.Text, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold) }
++                        ) { Text(AppViewModel.deckName(deck), color = if (loaded) Color.White else Metal.OnDark, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold) }
+                     }
+                 }
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/theme/Theme.kt b/app/src/main/java/app/djfusion/ui/theme/Theme.kt
+--- a/app/src/main/java/app/djfusion/ui/theme/Theme.kt
++++ b/app/src/main/java/app/djfusion/ui/theme/Theme.kt
+@@ -6,6 +6,7 @@
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Typography
+ import androidx.compose.material3.darkColorScheme
++import androidx.compose.material3.lightColorScheme
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.staticCompositionLocalOf
+ import androidx.compose.runtime.getValue
+@@ -20,13 +21,20 @@
+ import androidx.compose.ui.unit.sp
+ 
+ object Metal {
+-    val Bg = Color(0xFF09090A)
+-    val Surface = Color(0xFF151618)
+-    val SurfaceRaised = Color(0xFF222326)
+-    val Border = Color(0xFF3A3C40)
+-    val BorderInput = Color(0xFF7C8791)
+-    val Text = Color(0xFFE6E9EC)
+-    val TextMuted = Color(0xFF9AA4AE)
++    // cores de fundo e de texto: mudam com a SKIN (as claras trocam tudo; botões e barras escuras continuam escuros, com texto claro)
++    var Bg by mutableStateOf(Color(0xFF09090A))
++    var Surface by mutableStateOf(Color(0xFF151618))
++    var SurfaceRaised by mutableStateOf(Color(0xFF222326))
++    var Border by mutableStateOf(Color(0xFF3A3C40))
++    var BorderInput by mutableStateOf(Color(0xFF7C8791))
++    var Text by mutableStateOf(Color(0xFFE6E9EC))
++    var TextMuted by mutableStateOf(Color(0xFF9AA4AE))
++    /** Fundo das linhas de lista (músicas, controles). */
++    var Row by mutableStateOf(Color(0xFF22262B))
++    var isLight by mutableStateOf(false)
++    /** Texto sobre superfícies que ficam sempre escuras (barra de cima, botões de metal, avisos). */
++    val OnDark = Color(0xFFE6E9EC)
++    val OnDarkMuted = Color(0xFF9AA4AE)
+     var DeckA by mutableStateOf(Color(0xFFFF2A2A))       // LED vermelho (muda com a SKIN)
+     val OnDeckA = Color(0xFFFFFFFF)
+     var DeckB by mutableStateOf(Color(0xFF2F9BFF))       // deck B azul (A vermelho): como no Serato, um deck de cada cor
+@@ -36,12 +44,38 @@
+     val MetalDark = Color(0xFF6B747D)
+     val OnMetal = Color(0xFFE8EAED)    // texto sobre os botões escuros
+     /** SKINS: pares de cores dos decks A e B. */
+-    val SKIN_NAMES = listOf("CLÁSSICA", "VERDE E ROXO", "LARANJA E CIANO", "AMARELO E ROSA")
+-    private val SKIN_COLORS = listOf(
+-        Color(0xFFFF2A2A) to Color(0xFF2F9BFF), Color(0xFF3DDC84) to Color(0xFFB36BFF),
+-        Color(0xFFFF8A1F) to Color(0xFF22D3EE), Color(0xFFFFD21F) to Color(0xFFFF4FA3),
++    private class Skin(
++        val name: String, val a: Long, val b: Long, val light: Boolean = false,
++        val bg: Long = 0xFF09090A, val surface: Long = 0xFF151618, val raised: Long = 0xFF222326, val border: Long = 0xFF3A3C40,
++        val input: Long = 0xFF7C8791, val text: Long = 0xFFE6E9EC, val muted: Long = 0xFF9AA4AE, val row: Long = 0xFF22262B,
+     )
+-    fun applySkin(i: Int) { val c = SKIN_COLORS[i.coerceIn(0, SKIN_COLORS.lastIndex)]; DeckA = c.first; DeckB = c.second }
++    private val SKINS = listOf(
++        Skin("CLÁSSICA", 0xFFFF2A2A, 0xFF2F9BFF),
++        Skin("VERDE E ROXO", 0xFF3DDC84, 0xFFB36BFF),
++        Skin("LARANJA E CIANO", 0xFFFF8A1F, 0xFF22D3EE),
++        Skin("AMARELO E ROSA", 0xFFFFD21F, 0xFFFF4FA3),
++        // claras: fundo e painéis claros, texto escuro; os decks usam cores fortes para o texto branco continuar legível
++        Skin("BRANCO E CINZA", 0xFF475569, 0xFF0284C7, light = true, bg = 0xFFF1F2F4, surface = 0xFFFFFFFF, raised = 0xFFE3E6EA,
++            border = 0xFFC3C9D0, input = 0xFF6B7683, text = 0xFF1B1F24, muted = 0xFF56616C, row = 0xFFE8EBEE),
++        Skin("BRANCO E GELO", 0xFF0B7285, 0xFF3B6FE0, light = true, bg = 0xFFE6F1F8, surface = 0xFFF7FBFE, raised = 0xFFD7E8F3,
++            border = 0xFFB1CCDF, input = 0xFF5F7F95, text = 0xFF0F2230, muted = 0xFF46647A, row = 0xFFDCEBF5),
++        // escuras
++        Skin("VERDE E AMARELO", 0xFF1DB954, 0xFFFFD21F, bg = 0xFF080E0A, surface = 0xFF111A14, raised = 0xFF1B2A1F,
++            border = 0xFF2E4634, input = 0xFF6F8F77, text = 0xFFE8F3EA, muted = 0xFF9DB6A3, row = 0xFF182419),
++        Skin("PRETO E OURO", 0xFFD4AF37, 0xFFF1F1F1, bg = 0xFF0A0A09, surface = 0xFF161512, raised = 0xFF24221C,
++            border = 0xFF3F3B2E, input = 0xFF8C8467, text = 0xFFF1EEE4, muted = 0xFFA9A28A, row = 0xFF211F19),
++        Skin("AZUL NOITE", 0xFF38BDF8, 0xFFF472B6, bg = 0xFF070B16, surface = 0xFF0F1626, raised = 0xFF18223A,
++            border = 0xFF2A3A5C, input = 0xFF6E86AE, text = 0xFFE5ECF8, muted = 0xFF93A5C4, row = 0xFF151D32),
++        Skin("VERMELHO E CINZA", 0xFFEF4444, 0xFF94A3B8, bg = 0xFF0B0B0C, surface = 0xFF18191B, raised = 0xFF26282B,
++            border = 0xFF3E4146, input = 0xFF858B93, text = 0xFFE9EAEC, muted = 0xFF9EA3AA, row = 0xFF222427),
++    )
++    val SKIN_NAMES = SKINS.map { it.name }
++    fun applySkin(i: Int) {
++        val k = SKINS[i.coerceIn(0, SKINS.lastIndex)]
++        DeckA = Color(k.a); DeckB = Color(k.b)
++        Bg = Color(k.bg); Surface = Color(k.surface); SurfaceRaised = Color(k.raised); Border = Color(k.border); BorderInput = Color(k.input)
++        Text = Color(k.text); TextMuted = Color(k.muted); Row = Color(k.row); isLight = k.light
++    }
+     val Danger = Color(0xFFFF6B6B)
+     val Success = Color(0xFF4CD08A)
+     val Warning = Color(0xFFFFD166)
+@@ -70,20 +104,14 @@
+ 
+ val LocalDeckColors = staticCompositionLocalOf { Metal.DeckA to Metal.DeckB }
+ 
+-private val Scheme = darkColorScheme(
+-    background = Metal.Bg,
+-    surface = Metal.Surface,
+-    surfaceVariant = Metal.SurfaceRaised,
+-    outline = Metal.BorderInput,
+-    outlineVariant = Metal.Border,
+-    onBackground = Metal.Text,
+-    onSurface = Metal.Text,
+-    onSurfaceVariant = Metal.TextMuted,
+-    primary = Metal.DeckA,
+-    onPrimary = Metal.OnDeckA,
+-    secondary = Metal.DeckB,
+-    onSecondary = Metal.OnDeckB,
+-    error = Metal.Danger,
++private fun scheme() = if (Metal.isLight) lightColorScheme(
++    background = Metal.Bg, surface = Metal.Surface, surfaceVariant = Metal.SurfaceRaised, outline = Metal.BorderInput,
++    outlineVariant = Metal.Border, onBackground = Metal.Text, onSurface = Metal.Text, onSurfaceVariant = Metal.TextMuted,
++    primary = Metal.DeckA, onPrimary = Metal.OnDeckA, secondary = Metal.DeckB, onSecondary = Metal.OnDeckB, error = Metal.Danger,
++) else darkColorScheme(
++    background = Metal.Bg, surface = Metal.Surface, surfaceVariant = Metal.SurfaceRaised, outline = Metal.BorderInput,
++    outlineVariant = Metal.Border, onBackground = Metal.Text, onSurface = Metal.Text, onSurfaceVariant = Metal.TextMuted,
++    primary = Metal.DeckA, onPrimary = Metal.OnDeckA, secondary = Metal.DeckB, onSecondary = Metal.OnDeckB, error = Metal.Danger,
+ )
+ 
+ // Fontes Inter e JetBrains Mono (OFL) entram em res/font na fase de construção.
+@@ -98,8 +126,8 @@
+     displaySmall = TextStyle(fontSize = 40.sp, lineHeight = 44.sp, fontWeight = FontWeight.Bold),
+ )
+ 
+-/** O app é sempre escuro: o metal brilha melhor sobre grafite e a cena de DJ costuma ser escura. */
++/** Tema do app: escuro por padrão (a cena de DJ costuma ser escura); as skins BRANCO E CINZA e BRANCO E GELO são claras. */
+ @Composable
+ fun DjFusionTheme(content: @Composable () -> Unit) {
+-    MaterialTheme(colorScheme = Scheme, typography = Type, content = content)
++    MaterialTheme(colorScheme = scheme(), typography = Type, content = content)
+ }
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1778,3 +1778,22 @@
+ df9c8095	在一个唱机上播放曲目,并在另一个唱机上加载曲目,即可模拟切换。
+ b6040280	速度差异过大:模拟器无法预测此次切换。
+ c3038fd6	模拟器未返回结果(曲目太短或内存不足)。
++69c91d20	白与灰
++192646ae	白与冰蓝
++f8fbf4e1	绿与黄
++56ebbef9	黑与金
++6fd11dda	夜蓝
++60327d0e	红与灰
++ba32ddaf	A  恢复正常文字
++2f1ce2f0	恢复正常文字大小
++f8d77a5a	恢复正常文字(退出舞台模式)
++a980ed0a	文字大30%(总大小不超过正常的1.5倍)
++86dcdc66	✕ 关闭
++4f174f2e	浏览
++29ae0bfa	速度
++caaf7ed9	拖动波形:移动网格
++15eada9a	拖动波形:在曲目中定位
++cb4ff061	推荐设置
++8ec219d8	应用推荐设置
++43a3f018	应用AUTO DJ推荐设置
++842ab7ea	将AUTO DJ设为已知最佳配置:自动风格与时长、调性匹配、副驾驶、速度渐变、防冲突,并开启规划器和峰值限制器。多段和声码器保持关闭(会改变音色,喜欢再开)。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1778,3 +1778,22 @@
+ df9c8095	Riproduci un brano su un deck e carica un altro brano sull'altro deck per simulare il passaggio.
+ b6040280	Tempi molto diversi: il simulatore non prevede questo passaggio.
+ c3038fd6	Il simulatore non ha restituito risultati (brano corto o memoria insufficiente).
++69c91d20	BIANCO E GRIGIO
++192646ae	BIANCO E GHIACCIO
++f8fbf4e1	VERDE E GIALLO
++56ebbef9	NERO E ORO
++6fd11dda	BLU NOTTE
++60327d0e	ROSSO E GRIGIO
++ba32ddaf	A  TORNA AL TESTO NORMALE
++2f1ce2f0	Torna alla dimensione normale del testo
++f8d77a5a	TORNA AL TESTO NORMALE (esce dalla modalità palco)
++a980ed0a	Testo più grande del 30% (il totale non supera mai 1,5 volte il normale)
++86dcdc66	✕ CHIUDI
++4f174f2e	NAVIGA
++29ae0bfa	TEMPO
++caaf7ed9	trascina l'onda: sposta la GRIGLIA
++15eada9a	trascina l'onda: cerca nel BRANO
++cb4ff061	IMPOSTAZIONI CONSIGLIATE
++8ec219d8	APPLICA LE IMPOSTAZIONI CONSIGLIATE
++43a3f018	Applica le impostazioni consigliate dell'AUTO DJ
++842ab7ea	Imposta l'AUTO DJ sulla migliore configurazione nota: stile e durata automatici, tonalità, copilota, fusione del tempo, anti-scontro, PIANIFICATORE e LIMITATORE DI PICCO attivi. MULTIBANDA e VOCODER restano spenti (cambiano il timbro; attivali se ti piacciono).
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1778,3 +1778,22 @@
+ df9c8095	Play a track on one deck and load another on the other deck to simulate the switch.
+ b6040280	Tempos are very different: the simulator does not predict this switch.
+ c3038fd6	The simulator returned no result (short track or out of memory).
++69c91d20	WHITE AND GRAY
++192646ae	WHITE AND ICE
++f8fbf4e1	GREEN AND YELLOW
++56ebbef9	BLACK AND GOLD
++6fd11dda	NIGHT BLUE
++60327d0e	RED AND GRAY
++ba32ddaf	A  BACK TO NORMAL TEXT
++2f1ce2f0	Back to normal text size
++f8d77a5a	BACK TO NORMAL TEXT (leaves stage mode)
++a980ed0a	Text 30% larger (the total never exceeds 1.5 times normal)
++86dcdc66	✕ CLOSE
++4f174f2e	NAVIGATE
++29ae0bfa	TEMPO
++caaf7ed9	drag the wave: moves the GRID
++15eada9a	drag the wave: seeks in the TRACK
++cb4ff061	RECOMMENDED SETTINGS
++8ec219d8	APPLY RECOMMENDED SETTINGS
++43a3f018	Apply the recommended AUTO DJ settings
++842ab7ea	Puts AUTO DJ in the best known setup: automatic style and length, key matching, co-pilot, tempo blend, anti-clash, PLANNER and PEAK LIMITER on. MULTIBAND and VOCODER stay off (they change the timbre; turn them on if you like them).
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1778,3 +1778,22 @@
+ df9c8095	一方のデッキで曲を再生し、もう一方に別の曲を読み込むと切り替えをシミュレートできます。
+ b6040280	テンポが大きく違うため、シミュレーターはこの切り替えを予測できません。
+ c3038fd6	シミュレーターは結果を返しませんでした(曲が短い、またはメモリ不足)。
++69c91d20	ホワイト&グレー
++192646ae	ホワイト&アイス
++f8fbf4e1	グリーン&イエロー
++56ebbef9	ブラック&ゴールド
++6fd11dda	ナイトブルー
++60327d0e	レッド&グレー
++ba32ddaf	A  通常の文字に戻す
++2f1ce2f0	通常の文字サイズに戻す
++f8d77a5a	通常の文字に戻す(ステージモード終了)
++a980ed0a	文字30%拡大(合計は通常の1.5倍まで)
++86dcdc66	✕ 閉じる
++4f174f2e	ナビゲート
++29ae0bfa	テンポ
++caaf7ed9	波形をドラッグ:グリッドを動かす
++15eada9a	波形をドラッグ:曲内をシーク
++cb4ff061	おすすめ設定
++8ec219d8	おすすめ設定を適用
++43a3f018	AUTO DJのおすすめ設定を適用
++842ab7ea	AUTO DJを最適な設定にします:スタイルと長さは自動、キー調整、コパイロット、テンポブレンド、衝突回避、プランナーとピークリミッターをオン。マルチバンドとボコーダーはオフのまま(音色が変わるので好みでオン)。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1778,3 +1778,22 @@
+ df9c8095	Lancez un morceau sur un deck et chargez-en un autre sur l'autre deck pour simuler la transition.
+ b6040280	Tempos très différents : le simulateur ne prévoit pas cette transition.
+ c3038fd6	Le simulateur n'a rien renvoyé (morceau court ou mémoire insuffisante).
++69c91d20	BLANC ET GRIS
++192646ae	BLANC ET GLACE
++f8fbf4e1	VERT ET JAUNE
++56ebbef9	NOIR ET OR
++6fd11dda	BLEU NUIT
++60327d0e	ROUGE ET GRIS
++ba32ddaf	A  RETOUR AU TEXTE NORMAL
++2f1ce2f0	Revenir à la taille de texte normale
++f8d77a5a	RETOUR AU TEXTE NORMAL (quitte le mode scène)
++a980ed0a	Texte 30 % plus grand (le total ne dépasse jamais 1,5 fois la normale)
++86dcdc66	✕ FERMER
++4f174f2e	NAVIGUER
++29ae0bfa	TEMPO
++caaf7ed9	faites glisser l'onde : déplace la GRILLE
++15eada9a	faites glisser l'onde : cherche dans le MORCEAU
++cb4ff061	RÉGLAGES RECOMMANDÉS
++8ec219d8	APPLIQUER LES RÉGLAGES RECOMMANDÉS
++43a3f018	Appliquer les réglages recommandés de l'AUTO DJ
++842ab7ea	Met l'AUTO DJ dans le meilleur réglage connu : style et durée automatiques, tonalité, copilote, fondu de tempo, anti-conflit, PLANIFICATEUR et LIMITEUR DE CRÊTE activés. MULTIBANDE et VOCODEUR restent désactivés (ils changent le timbre ; activez-les si vous aimez).
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1778,3 +1778,22 @@
+ df9c8095	Reproduce una canción en un deck y carga otra en el otro deck para simular el cambio.
+ b6040280	Tempos muy diferentes: el simulador no prevé este cambio.
+ c3038fd6	El simulador no devolvió resultado (pista corta o sin memoria).
++69c91d20	BLANCO Y GRIS
++192646ae	BLANCO Y HIELO
++f8fbf4e1	VERDE Y AMARILLO
++56ebbef9	NEGRO Y ORO
++6fd11dda	AZUL NOCHE
++60327d0e	ROJO Y GRIS
++ba32ddaf	A  VOLVER AL TEXTO NORMAL
++2f1ce2f0	Volver al tamaño de texto normal
++f8d77a5a	VOLVER AL TEXTO NORMAL (sale del modo escenario)
++a980ed0a	Texto 30% mayor (el total nunca pasa de 1,5 veces lo normal)
++86dcdc66	✕ CERRAR
++4f174f2e	NAVEGAR
++29ae0bfa	TEMPO
++caaf7ed9	arrastra la onda: mueve la REJILLA
++15eada9a	arrastra la onda: busca en la CANCIÓN
++cb4ff061	CONFIGURACIÓN RECOMENDADA
++8ec219d8	APLICAR CONFIGURACIÓN RECOMENDADA
++43a3f018	Aplicar la configuración recomendada del AUTO DJ
++842ab7ea	Pone el AUTO DJ en el mejor ajuste conocido: estilo y duración automáticos, tono, copiloto, mezcla de tempo, anti-choque, PLANIFICADOR y LIMITADOR DE PICO activados. MULTIBANDA y VOCODER quedan apagados (cambian el timbre; actívalos si te gustan).

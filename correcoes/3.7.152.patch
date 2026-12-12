@@ -1,0 +1,35 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -261,6 +261,13 @@
+     /** Faixa do pitch com que os decks começam (AJUSTES). */
+     val defaultPitch: StateFlow<Int> = _defaultPitch.asStateFlow()
+     private val _decks = MutableStateFlow(List(DECKS) { DeckUi(pitchRange = _defaultPitch.value) })
++    // Declarados aqui, antes de qualquer bloco init: o monitoramento (startPolling) começa dentro do construtor e lê estas listas.
++    // Declarar depois dele as deixava nulas no primeiro ciclo (o app fechava ao abrir).
++    /** CENSURA em andamento no motor: [censorAt] = quando começou (0 = nenhuma); [censorSeen] = o motor já confirmou que começou. */
++    private val censorAt = LongArray(DECKS)
++    private val censorSeen = BooleanArray(DECKS)
++    /** SYNC travado: desde quando o desvio de fase está grande (0 = não está). */
++    private val bigErrSince = LongArray(DECKS)
+     val decks: StateFlow<List<DeckUi>> = _decks.asStateFlow()
+ 
+     /** Deck mostrado em cada lado da tela: esquerda = A ou C, direita = B ou D (como as camadas de uma controladora). */
+@@ -2106,9 +2113,6 @@
+         NativeEngine.nativeCensor(deck, (beatSec * 2 * NativeEngine.SAMPLE_RATE).toLong(), d.rate)
+     }
+ 
+-    /** CENSURA em andamento no motor: [censorAt] = quando começou (0 = nenhuma); [censorSeen] = o motor já confirmou que começou. */
+-    private val censorAt = LongArray(DECKS)
+-    private val censorSeen = BooleanArray(DECKS)
+ 
+     // ------------------------------------------------------------------ STEMS
+ 
+@@ -3240,7 +3244,6 @@
+     // ------------------------------------------------------------------ SYNC travado (trava de fase)
+ 
+     private val lockSent = FloatArray(DECKS)
+-    private val bigErrSince = LongArray(DECKS)
+     /** OUVIDO: correção de fase (ms) que o AUTO DJ mede no som real e soma ao SYNC; positivo = o deck adianta. */
+     val phaseTrimMs = DoubleArray(DECKS)
+ 

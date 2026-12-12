@@ -1,0 +1,39 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -3235,6 +3235,7 @@
+     // ------------------------------------------------------------------ SYNC travado (trava de fase)
+ 
+     private val lockSent = FloatArray(DECKS)
++    private val bigErrSince = LongArray(DECKS)
+     /** OUVIDO: correção de fase (ms) que o AUTO DJ mede no som real e soma ao SYNC; positivo = o deck adianta. */
+     val phaseTrimMs = DoubleArray(DECKS)
+ 
+@@ -3339,6 +3340,18 @@
+             }
+             // ganho 1,2 por segundo (constante de tempo ~0,8 s); até 3,5% de empurrão para desvios grandes, como no Serato
+             val adj = if (kotlin.math.abs(err) < 0.004) 0.0 else (err * beatSec * 1.2).coerceIn(-0.035, 0.035)
++            // desvio grande que a correção suave não resolveu em 1,5 s: reajusta a posição de uma vez (como o SYNC de
++            // controladoras); só vale para mais de 0,08 batida, então o ajuste fino continua suave
++            val nowMs = android.os.SystemClock.elapsedRealtime()
++            if (kotlin.math.abs(err) > 0.08) {
++                if (bigErrSince[d] == 0L) bigErrSince[d] = nowMs
++                else if (nowMs - bigErrSince[d] > 1500) {
++                    val dFrames = (err * 60.0 * sr / me.bpm / k).toLong()
++                    NativeEngine.nativeSeek(d, (pm.toLong() + dFrames).coerceAtLeast(0L))
++                    bigErrSince[d] = 0L
++                    continue
++                }
++            } else bigErrSince[d] = 0L
+             val send = (target * (1.0 + adj)).toFloat()
+             if (kotlin.math.abs(send - lockSent[d]) > 0.0002f) {
+                 lockSent[d] = send
+@@ -3489,7 +3502,7 @@
+     /** Liga a trava de fase sem mensagem (usado pelo AUTO DJ durante a mixagem). */
+     fun setSyncLock(deck: Int, on: Boolean) {
+         setDeck(deck) { it.copy(syncLock = on) }
+-        lockSent[deck] = 0f
++        lockSent[deck] = 0f; bigErrSince[deck] = 0L
+         if (!on) NativeEngine.nativeSetRate(deck, _decks.value[deck].rate)
+     }
+ 

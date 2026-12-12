@@ -1,0 +1,781 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1870,6 +1870,43 @@
+             rule.runOnUiThread { vm.autoDj.togglePlanner() }
+             check(vm.autoDj.planner.value == before, "a chave do planejador não voltou")
+         }
++        step("VOCODER: o key-lock com vocoder de fase toca sem silêncio nem travar e a chave liga e desliga; EDITOR DE TRANSIÇÃO simula") {
++            val n = app.djfusion.audio.NativeEngine
++            val loaded = vm.decks.value.withIndex().filter { it.value.loaded }.map { it.index }
++            if (loaded.isEmpty()) { log("info  vocoder: nenhum deck carregado; passo só registra") } else {
++                val d = loaded[0]
++                n.nativeSeek(d, 48_000L * 6)
++                rule.runOnUiThread { vm.setKeyLock(d, true); vm.setRateExact(d, 0.94f) }
++                n.nativeSetVocoder(true)
++                n.nativePlay(d)
++                SystemClock.sleep(2500)
++                val p1 = vm.live.value.decks[d].positionFrames
++                val peak = n.nativeDeckPeak(d)
++                n.nativeSetVocoder(false)
++                SystemClock.sleep(800)
++                n.nativeSetVocoder(true)
++                SystemClock.sleep(800)
++                val p2 = vm.live.value.decks[d].positionFrames
++                n.nativePause(d)
++                n.nativeSetVocoder(vm.autoDj.vocoder.value)
++                rule.runOnUiThread { vm.setKeyLock(d, false); vm.setRateExact(d, 1f) }
++                log("info  vocoder no motor: pico ${"%.3f".format(peak)} · andou ${p2 - p1} quadros em 1,6 s com troca de modo")
++                check(peak > 0.01f, "vocoder: sem som no deck (pico $peak)")
++                check(p2 - p1 > 48_000L, "vocoder: o deck não avançou (${p2 - p1})")
++            }
++            val vb = vm.autoDj.vocoder.value
++            rule.runOnUiThread { vm.autoDj.toggleVocoder() }
++            check(vm.autoDj.vocoder.value == !vb, "a chave do vocoder não mudou")
++            rule.runOnUiThread { vm.autoDj.toggleVocoder() }
++            check(vm.autoDj.vocoder.value == vb, "a chave do vocoder não voltou")
++            rule.runOnUiThread { vm.autoDj.previewTransition() }
++            waitFor(20000, "prévia do editor") { vm.autoDj.preview.value?.msg != "Simulando…" && vm.autoDj.preview.value != null }
++            val pv = vm.autoDj.preview.value!!
++            log("info  editor de transição: ${pv.alts.size} alternativa(s) · msg='${pv.msg}'")
++            check(pv.alts.isNotEmpty() || pv.msg.isNotEmpty(), "o editor não devolveu alternativas nem mensagem")
++            for (alt in pv.alts) check(alt.score in 0..100 && alt.style in 1..6, "alternativa inválida: ${alt.name} ${alt.score} ${alt.style}")
++            rule.runOnUiThread { vm.autoDj.clearPreview() }
++        }
+         step("AUTO DJ: ORDENAR MIXAGEM usa o planejador de set e mantém todas as músicas da fila") {
+             val rows = vm.tracks.value.filter { it.bpm > 0 }.take(6)
+             if (rows.size < 3) { log("info  ordenar fila: menos de 3 músicas analisadas; passo só registra") } else {
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -161,6 +161,8 @@
+     val plannerOn by a.planner.collectAsStateWithLifecycle()
+     val tpOn by a.tpLimiter.collectAsStateWithLifecycle()
+     val mbOn by a.multiband.collectAsStateWithLifecycle()
++    val pvOn by a.vocoder.collectAsStateWithLifecycle()
++    val prev by a.preview.collectAsStateWithLifecycle()
+     val energySet by a.energySet.collectAsStateWithLifecycle()
+     val em = energySet.sorted().first()
+     val learned by a.learned.collectAsStateWithLifecycle()
+@@ -204,6 +206,33 @@
+             }
+             Text("Com várias opções marcadas (transição, duração, energia), o AUTO DJ alterna entre elas a cada música. Sem compatibilidade de tom ou andamento, ele usa uma transição segura (eco) em vez de forçar.", color = Metal.TextMuted, fontSize = 11.sp)
+         }
++        Panel("EDITOR DE TRANSIÇÃO") {
++            val tracksP by vm.tracks.collectAsStateWithLifecycle()
++            Text("Simula a troca do deck que toca para a música do outro deck, com o áudio real, e mostra as alternativas com a nota prevista (0 a 100). É uma previsão por medidas, não é o que você ouve. USAR grava a escolha para esse par de músicas.", color = Metal.TextMuted, fontSize = 11.sp)
++            MetalButton("Simular a próxima transição com o áudio dos dois decks", { a.previewTransition() }, led = Metal.Success, ledOn = prev != null, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("SIMULAR A PRÓXIMA TRANSIÇÃO", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
++            val pv = prev
++            if (pv != null) {
++                if (pv.msg.isNotEmpty()) Text(pv.msg, color = Metal.TextMuted, fontSize = 11.sp)
++                else {
++                    val tA = tracksP.firstOrNull { it.id == pv.idA }?.title ?: "música atual"
++                    val tB = tracksP.firstOrNull { it.id == pv.idB }?.title ?: "próxima música"
++                    Text("$tA  →  $tB", color = Metal.Text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                    for (alt in pv.alts) {
++                        Row(Modifier.fillMaxWidth().height(34.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
++                            Text("${alt.name} · ${alt.beats} ♩ · ${alt.score}/100", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(2f).align(Alignment.CenterVertically))
++                            MetalButton("Usar ${alt.name} com ${alt.beats} batidas neste par", {
++                                a.setOverride(pv.idA, pv.idB, alt.beats, alt.style)
++                                vm.say("Transição gravada para este par: ${alt.name}, ${alt.beats} batidas.")
++                            }, led = Metal.Success, ledOn = false, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                                Text("USAR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                            }
++                        }
++                    }
++                }
++            }
++        }
+         Panel("LINHA DO TEMPO DO SET") {
+             val order by vm.setOrder.collectAsStateWithLifecycle()
+             val tick by a.overrideTick.collectAsStateWithLifecycle()
+@@ -273,6 +302,9 @@
+             MetalButton("Planejador (experimental): simula as trocas possíveis com o áudio real antes de cada mixagem e escolhe a de maior nota (só no modo automático)", { a.togglePlanner() }, led = Metal.Success, ledOn = plannerOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("PLANEJADOR: ${if (plannerOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
++            MetalButton("Vocoder de fase (experimental): o key-lock passa a usar vocoder de fase em vez do WSOLA, com a batida alinhada; liga só com key-lock", { a.toggleVocoder() }, led = Metal.Success, ledOn = pvOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("VOCODER: ${if (pvOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
+             MetalButton("Multibanda (experimental): compressor suave de 3 bandas no master (grave, médio, agudo), taxa 2:1, para uniformizar a mixagem", { a.toggleMultiband() }, led = Metal.Success, ledOn = mbOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("MULTIBANDA: ${if (mbOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -175,6 +175,9 @@
+     private val _multiband = MutableStateFlow(prefs.getBoolean("multiband", false).also { runCatching { NativeEngine.nativeSetMultiband(it) } })
+     val multiband: StateFlow<Boolean> = _multiband.asStateFlow()
+     fun toggleMultiband() { _multiband.value = !_multiband.value; prefs.edit().putBoolean("multiband", _multiband.value).apply(); runCatching { NativeEngine.nativeSetMultiband(_multiband.value) } }
++    private val _vocoder = MutableStateFlow(prefs.getBoolean("vocoder", false).also { runCatching { NativeEngine.nativeSetVocoder(it) } })
++    val vocoder: StateFlow<Boolean> = _vocoder.asStateFlow()
++    fun toggleVocoder() { _vocoder.value = !_vocoder.value; prefs.edit().putBoolean("vocoder", _vocoder.value).apply(); runCatching { NativeEngine.nativeSetVocoder(_vocoder.value) } }
+     private val _tpLimiter = MutableStateFlow(prefs.getBoolean("tpLimiter", false).also { runCatching { NativeEngine.nativeSetTpLimiter(it) } })
+     val tpLimiter: StateFlow<Boolean> = _tpLimiter.asStateFlow()
+     fun toggleTpLimiter() { _tpLimiter.value = !_tpLimiter.value; prefs.edit().putBoolean("tpLimiter", _tpLimiter.value).apply(); runCatching { NativeEngine.nativeSetTpLimiter(_tpLimiter.value) } }
+@@ -760,6 +763,53 @@
+ 
+     private class Advice(val tech: Int, val beats: Int, val score: Int, val objective: Int)
+ 
++    // ---------------------------------------------------------------- editor de transição (prévia simulada)
++    /** Uma alternativa simulada: [style] é o índice do estilo do AUTO DJ (para gravar no par), [score] a nota prevista (0 a 100). */
++    class PreviewAlt(val style: Int, val name: String, val beats: Int, val score: Int)
++    /** Resultado da simulação do par dos decks: ids das músicas, alternativas (melhor primeiro) ou uma mensagem. */
++    class PreviewUi(val idA: Long, val idB: Long, val alts: List<PreviewAlt>, val msg: String)
++    private val _preview = MutableStateFlow<PreviewUi?>(null)
++    val preview: StateFlow<PreviewUi?> = _preview.asStateFlow()
++    fun clearPreview() { _preview.value = null }
++
++    /** Simula a transição do deck que toca para o outro deck carregado (com o áudio real) e mostra as alternativas com a nota prevista. */
++    fun previewTransition() {
++        scope.launch {
++            _preview.value = PreviewUi(-1, -1, emptyList(), "Simulando…")
++            _preview.value = try { buildPreview() } catch (e: Throwable) { PreviewUi(-1, -1, emptyList(), "Não foi possível simular (${e.javaClass.simpleName}).") }
++        }
++    }
++
++    private suspend fun buildPreview(): PreviewUi {
++        val ds = vm.decks.value
++        val cur = ds.indices.firstOrNull { ds[it].playing && ds[it].loaded && ds[it].hasBpm }
++            ?: return PreviewUi(-1, -1, emptyList(), "Toque uma música em um deck e carregue outra no outro deck para simular a troca.")
++        val other = ds.indices.firstOrNull { it != cur && ds[it].loaded && ds[it].hasBpm }
++            ?: return PreviewUi(-1, -1, emptyList(), "Toque uma música em um deck e carregue outra no outro deck para simular a troca.")
++        val dc = ds[cur]; val dn = ds[other]
++        var k = 1.0; var best = Double.MAX_VALUE
++        for (m in doubleArrayOf(1.0, 2.0, 0.5)) { val e = abs(dc.playedBpm / (dn.bpm * m) - 1.0); if (e < best) { best = e; k = m } }
++        if (best > 0.12) return PreviewUi(-1, -1, emptyList(), "Andamentos muito diferentes: o simulador não prevê esta troca.")
++        val dist = if (dc.shownKey != null && dn.key != null) Camelot.distance(dc.shownKey!!, dn.key!!) else 2
++        val bpmClose = best < 0.03
++        val beats = MixRules.beatsFor(k, dist, bpmClose)
++        val alts = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
++            val sr = NativeEngine.SAMPLE_RATE.toDouble()
++            val exitSec = planStart(cur, beats).first / sr
++            val entrySec = vm.live.value.decks[other].positionFrames / sr
++            val out = DoubleArray(12)
++            val n = NativeEngine.nativePlanTransition(cur, other, dc.playedBpm, dn.bpm * k, exitSec, entrySec, dist.coerceIn(0, 6), out)
++            (0 until maxOf(n, 0)).map { i ->
++                val tech = out[4 * i].toInt()
++                val style = when (tech) { 0 -> 6; 1 -> 1; 2 -> 2; 3 -> 3; 4 -> 5; 5 -> 4; else -> 0 }
++                val nm = when (tech) { 0 -> "FADE"; 1 -> "EQ"; 2 -> "FILTRO"; 3 -> "ECO"; 4 -> "CORTE"; 5 -> "STEMS"; else -> "?" }
++                PreviewAlt(style, nm, out[4 * i + 1].toInt(), out[4 * i + 2].toInt().coerceIn(0, 100))
++            }.filter { it.style > 0 }
++        }
++        if (alts.isEmpty()) return PreviewUi(-1, -1, emptyList(), "O simulador não devolveu resultado (faixa curta ou sem memória).")
++        return PreviewUi(dc.trackId, dn.trackId, alts, "")
++    }
++
+     private fun styleFromTech(t: Int): Style? = when (t) {
+         0 -> Style.FADE; 1 -> Style.EQ; 2 -> Style.FILTER; 3 -> Style.ECHO; 4 -> Style.CUT; 5 -> Style.STEMS; else -> null
+     }
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -162,6 +162,7 @@
+      *  (técnica, batidas, nota total, nota objetiva), mínimo 12. Devolve quantas alternativas (0 = sem resultado). */
+     @JvmStatic external fun nativePlanTransition(a: Int, b: Int, bpmA: Double, bpmB: Double, exitSec: Double, entrySec: Double, keyDist: Int, out: DoubleArray): Int
+     /** PLANEJADOR DE SET: devolve em out a ordem (índices) de menor custo de transição; fixedFirst >= 0 trava a primeira. false = falhou (use a ordenação antiga). */
++    @JvmStatic external fun nativeSetVocoder(on: Boolean)
+     @JvmStatic external fun nativeSetMultiband(on: Boolean)
+     @JvmStatic external fun nativeSetTpLimiter(on: Boolean)
+     @JvmStatic external fun nativePlanSet(bpm: DoubleArray, pos: IntArray, minor: IntArray, energy: DoubleArray, fixedFirst: Int, beam: Int, out: IntArray): Boolean
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1766,3 +1766,15 @@
+ ad67466c	多段:开
+ 360b367e	多段:关
+ 0fbc4a01	多段(实验性):主输出上的柔和三段压缩器(低、中、高),压缩比2:1,使混音更均匀
++9fafbdc8	声码器:开
++8a8db104	声码器:关
++dea83d53	相位声码器(实验性):键锁使用相位声码器代替WSOLA,并保持节拍对齐;仅在开启键锁时生效
++f26dfe56	过渡编辑器
++190c56ac	模拟下一次过渡
++7d3ff7af	用两个唱机的音频模拟下一次过渡
++93bfca1f	用真实音频模拟从正在播放的唱机切换到另一唱机的曲目,并显示带预测评分(0到100)的备选方案。这是基于测量的预测,不等于实际听感。点击“使用”会为这对曲目保存该选择。
++df6afef9	使用
++bc58df7b	正在模拟…
++df9c8095	在一个唱机上播放曲目,并在另一个唱机上加载曲目,即可模拟切换。
++b6040280	速度差异过大:模拟器无法预测此次切换。
++c3038fd6	模拟器未返回结果(曲目太短或内存不足)。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1766,3 +1766,15 @@
+ ad67466c	MULTIBANDA: ATTIVO
+ 360b367e	MULTIBANDA: SPENTO
+ 0fbc4a01	Multibanda (sperimentale): compressore morbido a 3 bande sul master (bassi, medi, alti), rapporto 2:1, per uniformare il mix
++9fafbdc8	VOCODER: ATTIVO
++8a8db104	VOCODER: SPENTO
++dea83d53	Vocoder di fase (sperimentale): il key-lock usa un vocoder di fase invece del WSOLA, con il beat allineato; attivo solo con il key-lock
++f26dfe56	EDITOR DI TRANSIZIONE
++190c56ac	SIMULA LA PROSSIMA TRANSIZIONE
++7d3ff7af	Simula la prossima transizione con l'audio dei due deck
++93bfca1f	Simula il passaggio dal deck in riproduzione al brano dell'altro deck con l'audio reale e mostra le alternative con un punteggio previsto (0-100). È una previsione basata su misure, non ciò che ascolti. USA salva la scelta per questa coppia di brani.
++df6afef9	USA
++bc58df7b	Simulazione…
++df9c8095	Riproduci un brano su un deck e carica un altro brano sull'altro deck per simulare il passaggio.
++b6040280	Tempi molto diversi: il simulatore non prevede questo passaggio.
++c3038fd6	Il simulatore non ha restituito risultati (brano corto o memoria insufficiente).
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1766,3 +1766,15 @@
+ ad67466c	MULTIBAND: ON
+ 360b367e	MULTIBAND: OFF
+ 0fbc4a01	Multiband (experimental): gentle 3-band compressor on the master (low, mid, high), 2:1 ratio, to even out the mix
++9fafbdc8	VOCODER: ON
++8a8db104	VOCODER: OFF
++dea83d53	Phase vocoder (experimental): key-lock uses a phase vocoder instead of WSOLA, with the beat kept aligned; only active with key-lock
++f26dfe56	TRANSITION EDITOR
++190c56ac	SIMULATE THE NEXT TRANSITION
++7d3ff7af	Simulate the next transition with the audio of both decks
++93bfca1f	Simulates the switch from the playing deck to the other deck's track using the real audio, and shows the alternatives with a predicted score (0 to 100). It is a prediction from measurements, not what you hear. USE saves the choice for this pair of tracks.
++df6afef9	USE
++bc58df7b	Simulating…
++df9c8095	Play a track on one deck and load another on the other deck to simulate the switch.
++b6040280	Tempos are very different: the simulator does not predict this switch.
++c3038fd6	The simulator returned no result (short track or out of memory).
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1766,3 +1766,15 @@
+ ad67466c	マルチバンド:オン
+ 360b367e	マルチバンド:オフ
+ 0fbc4a01	マルチバンド(実験的):マスターの3バンドソフトコンプレッサー(低・中・高)、比率2:1でミックスを均一化
++9fafbdc8	ボコーダー:オン
++8a8db104	ボコーダー:オフ
++dea83d53	フェーズボコーダー(実験的):キーロックがWSOLAの代わりにフェーズボコーダーを使い、ビートを揃えます。キーロック時のみ有効
++f26dfe56	トランジションエディター
++190c56ac	次のトランジションをシミュレート
++7d3ff7af	両方のデッキの音声で次のトランジションをシミュレート
++93bfca1f	再生中のデッキから別のデッキの曲への切り替えを実際の音声でシミュレートし、予測スコア(0〜100)付きで候補を表示します。測定による予測で、実際の聴感ではありません。「使う」でこの曲の組に保存します。
++df6afef9	使う
++bc58df7b	シミュレート中…
++df9c8095	一方のデッキで曲を再生し、もう一方に別の曲を読み込むと切り替えをシミュレートできます。
++b6040280	テンポが大きく違うため、シミュレーターはこの切り替えを予測できません。
++c3038fd6	シミュレーターは結果を返しませんでした(曲が短い、またはメモリ不足)。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1766,3 +1766,15 @@
+ ad67466c	MULTIBANDE : ACTIVÉ
+ 360b367e	MULTIBANDE : DÉSACTIVÉ
+ 0fbc4a01	Multibande (expérimental) : compresseur doux 3 bandes sur le master (graves, médiums, aigus), ratio 2:1, pour uniformiser le mix
++9fafbdc8	VOCODEUR : ACTIVÉ
++8a8db104	VOCODEUR : DÉSACTIVÉ
++dea83d53	Vocodeur de phase (expérimental) : le key-lock utilise un vocodeur de phase au lieu du WSOLA, avec le beat aligné ; actif seulement avec le key-lock
++f26dfe56	ÉDITEUR DE TRANSITION
++190c56ac	SIMULER LA PROCHAINE TRANSITION
++7d3ff7af	Simuler la prochaine transition avec l'audio des deux decks
++93bfca1f	Simule le passage du deck qui joue au morceau de l'autre deck avec l'audio réel et affiche les alternatives avec une note prévue (0 à 100). C'est une prévision par mesures, pas ce que vous entendez. UTILISER enregistre le choix pour cette paire de morceaux.
++df6afef9	UTILISER
++bc58df7b	Simulation…
++df9c8095	Lancez un morceau sur un deck et chargez-en un autre sur l'autre deck pour simuler la transition.
++b6040280	Tempos très différents : le simulateur ne prévoit pas cette transition.
++c3038fd6	Le simulateur n'a rien renvoyé (morceau court ou mémoire insuffisante).
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1766,3 +1766,15 @@
+ ad67466c	MULTIBANDA: ACTIVADO
+ 360b367e	MULTIBANDA: DESACTIVADO
+ 0fbc4a01	Multibanda (experimental): compresor suave de 3 bandas en el master (graves, medios, agudos), ratio 2:1, para uniformar la mezcla
++9fafbdc8	VOCODER: ACTIVADO
++8a8db104	VOCODER: DESACTIVADO
++dea83d53	Vocoder de fase (experimental): el key-lock usa un vocoder de fase en vez de WSOLA, con el beat alineado; solo actúa con key-lock
++f26dfe56	EDITOR DE TRANSICIÓN
++190c56ac	SIMULAR LA PRÓXIMA TRANSICIÓN
++7d3ff7af	Simular la próxima transición con el audio de los dos decks
++93bfca1f	Simula el cambio del deck que suena a la canción del otro deck, con el audio real, y muestra las alternativas con la nota prevista (0 a 100). Es una predicción por mediciones, no lo que oyes. USAR guarda la elección para este par de canciones.
++df6afef9	USAR
++bc58df7b	Simulando…
++df9c8095	Reproduce una canción en un deck y carga otra en el otro deck para simular el cambio.
++b6040280	Tempos muy diferentes: el simulador no prevé este cambio.
++c3038fd6	El simulador no devolvió resultado (pista corta o sin memoria).
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -254,6 +254,7 @@
+ JNI(void, nativeSeek)(JNIEnv*, jclass, jint deck, jlong frame) { engine().seekFrames(deck, frame); }
+ JNI(void, nativeSetVolume)(JNIEnv*, jclass, jint deck, jfloat v) { engine().setVolume(deck, v); }
+ JNI(void, nativeSetCrossfader)(JNIEnv*, jclass, jfloat x) { engine().setCrossfader(x); }
++JNI(void, nativeSetVocoder)(JNIEnv*, jclass, jboolean on) { engine().setVocoder(on == JNI_TRUE); }
+ JNI(void, nativeSetMultiband)(JNIEnv*, jclass, jboolean on) { engine().setMultiband(on == JNI_TRUE); }
+ JNI(void, nativeSetTpLimiter)(JNIEnv*, jclass, jboolean on) { engine().setTpLimiter(on == JNI_TRUE); }
+ JNI(void, nativeSetMaster)(JNIEnv*, jclass, jfloat v) { engine().setMaster(v); }
+diff --git a/app/src/main/cpp/core/pvstream.h b/app/src/main/cpp/core/pvstream.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/pvstream.h
+@@ -0,0 +1,140 @@
++// Vocoder de fase em fluxo (tempo real): estica o tempo sem mudar o tom, um quadro de saída por vez, sem alocar memória
++// depois de construído. Mesmo algoritmo do PhaseVocoder offline (pvstretch.h): travamento de fase por picos (Laroche & Dolson)
++// e rotação de fase calculada no canal do meio e aplicada igualmente a E e D (imagem estéreo preservada).
++// Modelo: a cada hop de síntese (512 quadros) lê-se uma janela de 2048 quadros da faixa, centrada em (pos + rate*N/2), para que
++// a saída fique alinhada à posição nominal do deck (compensa a latência da janela: a batida não atrasa em relação aos outros decks).
++// Experimental: ligado só pelo botão VOCODER (desligado por padrão); sem ele o motor usa o WSOLA de sempre.
++#pragma once
++#include <cmath>
++#include <complex>
++#include <cstdint>
++#include <vector>
++
++#include "pvstretch.h"
++
++namespace djf {
++namespace lab {
++
++class PvStream {
++ public:
++  static constexpr int N = 2048, Hs = 512, K = N / 2 + 1;
++
++  PvStream() : fft_(N) {
++    for (int i = 0; i < N; ++i) win_[i] = static_cast<float>(0.5 - 0.5 * std::cos(2 * kPi * (i + 0.5) / N));
++    peaks_.reserve(K);
++    L_.assign(N, {}); R_.assign(N, {});
++    reset0();
++  }
++
++  // Atraso em quadros entre a entrada e a saída (já compensado na leitura: serve só para informação/testes).
++  static int latencyFrames() { return N / 2; }
++
++  // Reinicia o estado e pré-enche 3 quadros anteriores (a saída já começa completa, sem rampa de entrada).
++  // read(i, l, r): devolve o quadro i da faixa (fora da faixa deve dar 0).
++  template <class Read>
++  void reset(double pos, double rate, Read&& read) {
++    reset0();
++    rate_ = rate;
++    for (int j = 3; j >= 1; --j) buildFrame(pos - rate * Hs * j, -j * Hs, rate, read, j == 3);
++  }
++
++  // Próximo quadro de saída. pos = posição nominal do deck (quadros da faixa), rate = velocidade (1 = normal).
++  template <class Read>
++  void next(double pos, double rate, Read&& read, float& l, float& r) {
++    if (hop_ == 0) buildFrame(pos, 0, rate, read, false);
++    const int idx = static_cast<int>(out_ & (N - 1));
++    const float w = ws_[idx] > 1e-3f ? ws_[idx] : 1e-3f;
++    l = yl_[idx] / w; r = yr_[idx] / w;
++    yl_[idx] = yr_[idx] = ws_[idx] = 0.f;
++    ++out_;
++    if (++hop_ == Hs) hop_ = 0;
++  }
++
++ private:
++  void reset0() {
++    for (int i = 0; i < N; ++i) { yl_[i] = yr_[i] = ws_[i] = 0.f; }
++    for (int k = 0; k < K; ++k) { phaPrev_[k] = phsPrev_[k] = 0.0; theta_[k] = 0.0; }
++    out_ = 0; hop_ = 0; first_ = true; prevCenter_ = 0.0;
++  }
++
++  static double princarg(double x) {
++    x = std::fmod(x + kPi, 2 * kPi);
++    if (x < 0) x += 2 * kPi;
++    return x - kPi;
++  }
++
++  // Constrói um quadro: janela de análise centrada em (center + rate*N/2); grava na saída a partir de outStart (relativo ao quadro
++  // de saída atual). Posições de saída antes do quadro atual são descartadas (usado no pré-enchimento).
++  template <class Read>
++  void buildFrame(double center, int outStart, double rate, Read& read, bool forceFirst) {
++    const double c = center + rate * (N / 2);
++    const int64_t start = static_cast<int64_t>(std::llround(c)) - N / 2;
++    for (int i = 0; i < N; ++i) {
++      float a, b;
++      read(start + i, a, b);
++      L_[i] = static_cast<double>(a) * win_[i]; R_[i] = static_cast<double>(b) * win_[i];
++    }
++    fft_.run(L_.data(), false); fft_.run(R_.data(), false);
++    for (int k = 0; k < K; ++k) {
++      const std::complex<double> m = 0.5 * (L_[k] + R_[k]);
++      mag_[k] = std::abs(m); pha_[k] = std::arg(m);
++    }
++    if (first_ || forceFirst) {
++      for (int k = 0; k < K; ++k) { theta_[k] = 0.0; phsPrev_[k] = pha_[k]; }
++      first_ = false;
++    } else {
++      double dHa = static_cast<double>(start - prevStart_);
++      if (dHa < 1.0) dHa = 1.0;
++      peaks_.clear();
++      for (int k = 2; k < K - 2; ++k)
++        if (mag_[k] > mag_[k - 1] && mag_[k] > mag_[k - 2] && mag_[k] >= mag_[k + 1] && mag_[k] >= mag_[k + 2] && mag_[k] > 1e-7) peaks_.push_back(k);
++      if (peaks_.empty()) for (int k = 0; k < K; ++k) peaks_.push_back(k);
++      size_t pi = 0;
++      for (int k = 0; k < K; ++k) {
++        while (pi + 1 < peaks_.size() && std::abs(peaks_[pi + 1] - k) < std::abs(peaks_[pi] - k)) ++pi;
++        owner_[k] = peaks_[pi];
++      }
++      for (int p : peaks_) {
++        const double omega0 = 2 * kPi * p / N;
++        const double dev = princarg(pha_[p] - phaPrev_[p] - omega0 * dHa);
++        const double inst = omega0 + dev / dHa;
++        phsNow_[p] = phsPrev_[p] + inst * Hs;
++        theta_[p] = phsNow_[p] - pha_[p];
++      }
++      for (int k = 0; k < K; ++k) { theta_[k] = theta_[owner_[k]]; phsNow_[k] = pha_[k] + theta_[k]; }
++      for (int k = 0; k < K; ++k) phsPrev_[k] = phsNow_[k];
++    }
++    for (int k = 0; k < K; ++k) phaPrev_[k] = pha_[k];
++    prevStart_ = start;
++    for (int k = 0; k < K; ++k) {
++      const std::complex<double> rot = std::polar(1.0, theta_[k]);
++      L_[k] *= rot; R_[k] *= rot;
++      if (k > 0 && k < N / 2) { L_[N - k] = std::conj(L_[k]); R_[N - k] = std::conj(R_[k]); }
++    }
++    L_[0] = L_[0].real(); R_[0] = R_[0].real(); L_[N / 2] = L_[N / 2].real(); R_[N / 2] = R_[N / 2].real();
++    fft_.run(L_.data(), true); fft_.run(R_.data(), true);
++    for (int i = 0; i < N; ++i) {
++      const int64_t j = static_cast<int64_t>(out_) + outStart + i;
++      if (j < static_cast<int64_t>(out_)) continue;   // já foi tocado
++      const int idx = static_cast<int>(j & (N - 1));
++      const float w = win_[i];
++      yl_[idx] += static_cast<float>(L_[i].real() / N) * w; yr_[idx] += static_cast<float>(R_[i].real() / N) * w; ws_[idx] += w * w;
++    }
++  }
++
++  Fft fft_;
++  float win_[N];
++  float yl_[N], yr_[N], ws_[N];
++  std::vector<std::complex<double>> L_, R_;
++  double mag_[K], pha_[K], phaPrev_[K], phsPrev_[K], phsNow_[K], theta_[K];
++  int owner_[K];
++  std::vector<int> peaks_;
++  uint64_t out_ = 0;
++  int hop_ = 0;
++  bool first_ = true;
++  int64_t prevStart_ = 0;
++  double prevCenter_ = 0.0, rate_ = 1.0;
++};
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -14,6 +14,7 @@
+ #include <vector>
+ 
+ #include "dynamics.h"
++#include "pvstream.h"
+ #include "fx.h"
+ #include "spsc_queue.h"
+ #include "track.h"
+@@ -48,6 +49,7 @@
+   void seekFrames(int deck, int64_t frame);
+   void setVolume(int deck, float v);      // 0 a 1
+   void setCrossfader(float x);            // 0 = só A, 1 = só B, potência constante
++  void setVocoder(bool on) { pvOn_.store(on, std::memory_order_relaxed); }   // key-lock por vocoder de fase (em vez do WSOLA), experimental
+   void setMultiband(bool on) { mbOn_.store(on, std::memory_order_relaxed); }   // compressor multibanda suave no master, experimental
+   void setTpLimiter(bool on) { tpLimOn_.store(on, std::memory_order_relaxed); }   // limitador de pico verdadeiro (-1 dBTP), experimental
+   void setMaster(float v);                // 0 a 1
+@@ -206,6 +208,8 @@
+     int64_t gStart[2] = {0, 0};
+     int gPhase[2] = {-1, -1};
+     double gPos[2] = {0.0, 0.0};   // posição de leitura de cada grão (avança grainP por quadro: trocar o tom no meio não dá salto)
++    bool pvRun = false;            // este deck está usando o vocoder de fase em fluxo
++    int pvOut = 0;                 // mistura de saída do vocoder para o som direto (quadros restantes)
+     bool wasStretch = false;       // saiu do key-lock/tom agora: mistura o som esticado com o direto por alguns ms
+     int stretchOut = 0;
+     // stems e tom
+@@ -297,6 +301,8 @@
+   KBq kw1_, kw2_;
+   double kwMs_ = 0.0, kwCoef_ = 0.0;
+   std::atomic<float> masterLufs_{-70.f}, limRedDb_{0.f};
++  std::atomic<bool> pvOn_{false};
++  djf::lab::PvStream pv_[kDecks];
+   std::atomic<bool> mbOn_{false};
+   djf::lab::MultibandCompressor mb_;
+   std::atomic<bool> tpLimOn_{false};
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -889,9 +889,19 @@
+           if ((D.keyLock || D.keyShift != 0.f) && !scr) {
+             const float shiftP = D.keyShift == 0.f ? 1.f : std::exp2(D.keyShift / 12.f);
+             D.grainP = D.keyLock ? shiftP : shiftP * D.rateSm;
+-            stretchRead(D, l, r);
+-            D.wasStretch = true;
+-            D.stretchOut = 0;
++            const bool usePv = D.keyLock && D.keyShift == 0.f && step >= 0.25f && step <= 4.f && pvOn_.load(std::memory_order_relaxed);
++            if (usePv) {
++              auto rd = [&D, frames](int64_t i, float& a, float& b) { if (i < 0 || i >= frames) { a = b = 0.f; } else Engine::frameAt(D, i, a, b); };
++              if (!D.pvRun || D.stretchReset) { pv_[d].reset(D.pos, step, rd); D.pvRun = true; D.stretchReset = false; }
++              pv_[d].next(D.pos, step, rd, l, r);
++              D.wasStretch = false;
++              D.stretchOut = 0;
++            } else {
++              if (D.pvRun) { D.pvRun = false; D.stretchReset = true; }   // voltou ao WSOLA: recomeça os grãos
++              stretchRead(D, l, r);
++              D.wasStretch = true;
++              D.stretchOut = 0;
++            }
+           } else {
+             const int64_t i0 = static_cast<int64_t>(D.pos);
+             const float t = static_cast<float>(D.pos - static_cast<double>(i0));
+@@ -924,6 +934,16 @@
+             }
+           }
+           if (!((D.keyLock || D.keyShift != 0.f) && !scr)) {
++            if (D.pvRun) { D.pvRun = false; D.pvOut = 480; }   // saiu do vocoder: mistura com o som direto em ~10 ms
++            if (D.pvOut > 0) {
++              auto rd2 = [&D, frames](int64_t i, float& a, float& b) { if (i < 0 || i >= frames) { a = b = 0.f; } else Engine::frameAt(D, i, a, b); };
++              float l2, r2;
++              pv_[d].next(D.pos, step, rd2, l2, r2);
++              const float t = static_cast<float>(D.pvOut) / 480.f;
++              l += (l2 - l) * t;
++              r += (r2 - r) * t;
++              --D.pvOut;
++            }
+             // acabou de sair do key-lock: o grão estava até 384 quadros fora do ponto exato; mistura em ~10 ms (sem estalo)
+             if (D.wasStretch) { D.wasStretch = false; D.stretchOut = 480; }
+             if (D.stretchOut > 0) {
+diff --git a/ci/e2e.sh b/ci/e2e.sh
+--- a/ci/e2e.sh
++++ b/ci/e2e.sh
+@@ -87,6 +87,16 @@
+ grep -E '^BENCH|^INFO' e2e/lab-normal-saida.txt | sed 's/^/info  /' >> e2e/relatorio.txt || true
+ LAB_ARGS="" run_lab asan_ubsan -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
+ LAB_ARGS="" run_lab tsan -O1 -g -fsanitize=thread
++# motor real (Engine) com o vocoder de fase em fluxo: normal e com AddressSanitizer+UBSan
++for modo in normal asan_ubsan; do
++  if [ "$modo" = normal ]; then FL="-O2"; else FL="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"; fi
++  if g++ -std=c++17 -pthread $FL fonte/ci/engine_pv_test.cpp fonte/app/src/main/cpp/core/engine.cpp -o "e2e/engpv_$modo" 2> "e2e/engpv-$modo-build.txt" && "e2e/engpv_$modo" > "e2e/engpv-$modo-saida.txt" 2>&1; then
++    echo "OK    MOTOR + VOCODER ($modo): $(tail -1 "e2e/engpv-$modo-saida.txt")" >> e2e/relatorio.txt
++    grep -E '^INFO' "e2e/engpv-$modo-saida.txt" | sed 's/^/info  /' >> e2e/relatorio.txt || true
++  else
++    echo "FALHA MOTOR + VOCODER ($modo): $(head -c 300 "e2e/engpv-$modo-build.txt" | tr '\n' ' ') $(grep -E 'FALHA|ERROR|runtime error' "e2e/engpv-$modo-saida.txt" | head -6 | tr '\n' ' ' | cut -c1-500)" >> e2e/relatorio.txt
++  fi
++done
+ # análise estática do código nativo novo e do teste (clang, avisos como erro)
+ if command -v clang++ >/dev/null 2>&1; then
+   if clang++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror -pthread fonte/ci/dsp_lab_test.cpp > e2e/clang-lab.txt 2>&1 && clang++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror fonte/ci/fx_test.cpp >> e2e/clang-lab.txt 2>&1; then
+diff --git a/ci/engine_pv_test.cpp b/ci/engine_pv_test.cpp
+new file mode 100644
+--- /dev/null
++++ b/ci/engine_pv_test.cpp
+@@ -0,0 +1,94 @@
++// Teste do motor real (Engine) com o vocoder de fase em fluxo: key-lock com vocoder ligado/desligado, troca no meio, estabilidade.
++// Compilado junto com core/engine.cpp. Uso: engine_pv_test
++#include <cmath>
++#include <cstdio>
++#include <memory>
++#include <vector>
++
++#include "../app/src/main/cpp/core/dsp_lab.h"
++#include "../app/src/main/cpp/core/engine.h"
++#include "../app/src/main/cpp/core/track.h"
++
++using namespace djf;
++static int g_checks = 0, g_fails = 0;
++#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fails; printf("FALHA "); printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++static std::shared_ptr<Track> makeTrack(int sr, double sec) {
++  const lab::SynthTrack st = lab::makeSynthTrack(sr, 124, sec, 0.0, 55.0, 5);
++  auto t = std::make_shared<Track>();
++  t->sampleRate = sr;
++  t->frames = static_cast<int64_t>(st.mix.size());
++  t->pcm.resize(static_cast<size_t>(t->frames) * 2);
++  for (int64_t i = 0; i < t->frames; ++i) {
++    t->pcm[2 * i] = static_cast<int16_t>(std::max(-1.f, std::min(1.f, st.mix.l[i])) * 32767);
++    t->pcm[2 * i + 1] = static_cast<int16_t>(std::max(-1.f, std::min(1.f, st.mix.r[i])) * 32767);
++  }
++  return t;
++}
++
++struct Run { std::vector<float> out; };
++// renderiza `sec` segundos; em `switchAt` (s) liga/desliga o vocoder conforme sw[] (pares tempo,estado)
++static Run render(Engine& e, double sec, const std::vector<std::pair<double, bool>>& sw) {
++  const int sr = 48000, blk = 480;
++  Run r;
++  std::vector<float> buf(blk * 2);
++  size_t si = 0;
++  for (int n = 0; n < static_cast<int>(sec * sr); n += blk) {
++    const double t = static_cast<double>(n) / sr;
++    while (si < sw.size() && t >= sw[si].first) { e.setVocoder(sw[si].second); ++si; }
++    e.render(buf.data(), blk);
++    r.out.insert(r.out.end(), buf.begin(), buf.end());
++  }
++  return r;
++}
++static double rms(const std::vector<float>& x, size_t a, size_t b) { double s = 0; for (size_t i = a; i < b; ++i) s += x[i] * x[i]; return std::sqrt(s / std::max<size_t>(1, b - a)); }
++// maior salto entre amostras vizinhas do canal E (estalo) comparado ao maior da referência sem vocoder
++static double maxStep(const std::vector<float>& x, size_t a, size_t b) { double m = 0; for (size_t i = a + 2; i < b; i += 2) m = std::max(m, (double)std::fabs(x[i] - x[i - 2])); return m; }
++
++int main() {
++  const int sr = 48000;
++  auto trk = makeTrack(sr, 40.0);
++  auto go = [&](bool keyLock, float rate, const std::vector<std::pair<double, bool>>& sw, double sec) {
++    Engine e(sr, 480);
++    e.loadTrack(0, trk);
++    e.setVolume(0, 1.f); e.setMaster(1.f); e.setCrossfader(0.f);
++    e.setKeyLock(0, keyLock);
++    e.setRate(0, rate);
++    e.seekFrames(0, sr * 4);
++    e.play(0);
++    return render(e, sec, sw);
++  };
++  for (float rate : {0.92f, 1.0f, 1.08f}) {
++    const Run off = go(true, rate, {{0.0, false}}, 6.0), on = go(true, rate, {{0.0, true}}, 6.0);
++    const size_t a = 2 * sr * 2, b = 2 * sr * 6 - 2;
++    bool fin = true; for (float v : on.out) if (!std::isfinite(v)) { fin = false; break; }
++    CHECK(fin, "motor com vocoder: saída não finita (rate %.2f)", rate);
++    const double ro = rms(off.out, a, b), rn = rms(on.out, a, b);
++    printf("INFO motor: rate %.2f RMS WSOLA %.4f vocoder %.4f (%.2f dB)\n", rate, ro, rn, 20 * std::log10((rn + 1e-9) / (ro + 1e-9)));
++    { double dif = 0; for (size_t i = a; i < b; ++i) dif += std::fabs(off.out[i] - on.out[i]); CHECK(rate == 1.0f || dif > 1.0, "o vocoder não entrou em ação (rate %.2f, diferença %.3f)", rate, dif); }
++    CHECK(ro > 0.01 && rn > 0.01, "motor com vocoder: silêncio (rate %.2f)", rate);
++    CHECK(std::fabs(20 * std::log10((rn + 1e-9) / (ro + 1e-9))) < 3.0, "motor: nível do vocoder difere do WSOLA mais de 3 dB (rate %.2f)", rate);
++    const double so = maxStep(off.out, a, b), sn = maxStep(on.out, a, b);
++    CHECK(sn < std::max(0.5, 2.5 * so), "motor com vocoder: salto/estalo %.3f (WSOLA %.3f) rate %.2f", sn, so, rate);
++  }
++  // liga e desliga no meio, sem estalo grande
++  {
++    const Run ref = go(true, 0.95f, {{0.0, false}}, 8.0);
++    const Run sw = go(true, 0.95f, {{0.0, false}, {2.0, true}, {4.0, false}, {6.0, true}}, 8.0);
++    bool fin = true; for (float v : sw.out) if (!std::isfinite(v)) { fin = false; break; }
++    CHECK(fin, "troca de modo: saída não finita");
++    const double s0 = maxStep(ref.out, 2 * sr, 2 * 7 * sr), s1 = maxStep(sw.out, 2 * sr, 2 * 7 * sr);
++    printf("INFO motor: salto máx. WSOLA %.3f, com trocas %.3f\n", s0, s1);
++    CHECK(s1 < std::max(0.6, 3.0 * s0), "troca de modo: estalo %.3f (referência %.3f)", s1, s0);
++    CHECK(rms(sw.out, 2 * sr * 3, 2 * sr * 4) > 0.01, "troca de modo: silêncio");
++  }
++  // key-lock desligado com o vocoder ligado: o som é idêntico (o vocoder só vale com key-lock)
++  {
++    const Run a = go(false, 1.05f, {{0.0, false}}, 3.0), b = go(false, 1.05f, {{0.0, true}}, 3.0);
++    bool same = a.out.size() == b.out.size();
++    for (size_t i = 0; same && i < a.out.size(); ++i) if (a.out[i] != b.out[i]) same = false;
++    CHECK(same, "sem key-lock o vocoder não pode mudar o som");
++  }
++  printf("%d verificações, %d falhas\n", g_checks, g_fails);
++  return g_fails ? 1 : 0;
++}
+diff --git a/ci/dsp_lab_test.cpp b/ci/dsp_lab_test.cpp
+--- a/ci/dsp_lab_test.cpp
++++ b/ci/dsp_lab_test.cpp
+@@ -14,6 +14,7 @@
+ #include "../app/src/main/cpp/core/mixmetrics.h"
+ #include "../app/src/main/cpp/core/mixsim.h"
+ #include "../app/src/main/cpp/core/plan_bridge.h"
++#include "../app/src/main/cpp/core/pvstream.h"
+ #include "../app/src/main/cpp/core/pvstretch.h"
+ #include "../app/src/main/cpp/core/setplan.h"
+ #include "../app/src/main/cpp/core/spsc_queue.h"
+@@ -744,9 +745,119 @@
+     if (!kSan) CHECK(d2 < 20.0, "set de 200 faixas lento demais: %.1f s", d2); }
+ }
+ 
++
++// ---------- 1b. vocoder de fase em fluxo (o que roda dentro do motor) ----------
++static Buf pvRun(PvStream& pv, const Buf& in, double seconds, double (*rateAt)(double), double startPos = 0.0) {
++  const int sr = in.sr;
++  auto rd = [&](int64_t i, float& a, float& b) { if (i < 0 || i >= static_cast<int64_t>(in.size())) { a = b = 0.f; } else { a = in.l[i]; b = in.r[i]; } };
++  Buf out(sr, static_cast<size_t>(seconds * sr));
++  double pos = startPos;
++  pv.reset(pos, rateAt(0), rd);
++  for (size_t n = 0; n < out.size(); ++n) {
++    const double rate = rateAt(static_cast<double>(n) / sr);
++    pv.next(pos, rate, rd, out.l[n], out.r[n]);
++    pos += rate;
++  }
++  return out;
++}
++static double g_rate = 1.0;
++static double constRate(double) { return g_rate; }
++static double rampRate(double t) { return 0.85 + 0.3 * std::min(1.0, t / 4.0); }
++
++static void testPvStream(const std::string& wavDir) {
++  const int sr = 48000;
++  PvStream pv;
++  for (double f0 : {110.0, 440.0, 1760.0}) {
++    for (double rate : {0.8, 1.0, 1.25}) {
++      g_rate = rate;
++      const Buf in = makeSine(sr, f0, 8.0, 0.5f);
++      const Buf out = pvRun(pv, in, 4.0, constRate, 48000.0);
++      const size_t a = sr / 2;
++      const double fe = peakFreq(out.l, a, a + sr, f0 * 0.97, f0 * 1.03, f0 * 0.0005, sr);
++      CHECK(std::fabs(cents(fe, f0)) < 5.0, "vocoder fluxo tom f=%.0f rate=%.2f: %.1f cents", f0, rate, cents(fe, f0));
++      const double amp = goertzelAmp(out.l, a, a + sr, fe, sr);
++      CHECK(std::fabs(amp - 0.5) < 0.04, "vocoder fluxo nível f=%.0f rate=%.2f: %.3f", f0, rate, amp);
++      CHECK(countClicks(out) == 0, "vocoder fluxo estalos f=%.0f rate=%.2f", f0, rate);
++      for (size_t i = 0; i < out.size(); ++i) if (!std::isfinite(out.l[i]) || !std::isfinite(out.r[i])) { CHECK(false, "vocoder fluxo NaN"); break; }
++    }
++  }
++  // alinhamento: bumbos a cada 0,5 s; a saída deve ter o bumbo onde a posição nominal (pos = 48000 + rate*n) o coloca
++  for (double rate : {0.8, 1.0, 1.25}) {
++    g_rate = rate;
++    Buf in(sr, 12 * sr);
++    for (int k = 0; k < 24; ++k)
++      for (int i = 0; i < sr / 4; ++i) {
++        const size_t j = static_cast<size_t>(k) * sr / 2 + i;
++        const float v = static_cast<float>(0.7 * std::sin(2 * kPi * 60.0 * i / sr) * std::exp(-i / (0.04 * sr)));
++        in.l[j] += v; in.r[j] += v;
++      }
++    const double start = 2.0 * sr;
++    const Buf out = pvRun(pv, in, 5.0, constRate, start);
++    double worst = 0;
++    int n = 0;
++    for (int k = 5; k < 17; ++k) {
++      const double srcT = static_cast<double>(k) * sr / 2;          // instante do bumbo na faixa
++      const double outT = (srcT - start) / rate;                    // onde deve cair na saída
++      if (outT < 0.3 * sr || outT > 4.6 * sr) continue;
++      const long lo = static_cast<long>(outT) - sr / 25, hi = static_cast<long>(outT) + sr / 25;
++      long best = lo; float bv = -1;
++      for (long i = lo; i < hi; ++i) { const float v = std::fabs(out.l[i]); if (v > bv) { bv = v; best = i; } }
++      worst = std::max(worst, std::fabs((best - outT) / sr * 1000.0));
++      ++n;
++    }
++    CHECK(n >= 4, "vocoder fluxo alinhamento: poucos bumbos medidos (%d)", n);
++    printf("INFO vocoder em fluxo: pior desvio de alinhamento dos bumbos %.1f ms (rate %.2f)\n", worst, rate);
++    CHECK(worst < 12.0, "vocoder fluxo alinhamento rate=%.2f: pior desvio %.1f ms", rate, worst);
++  }
++  // taxa variando (como o pitch fader / SYNC mexendo): sem estalo, sem falta de volume
++  {
++    Buf in(sr, 12 * sr);
++    for (size_t i = 0; i < in.size(); ++i) { const double t = static_cast<double>(i) / sr; in.l[i] = in.r[i] = static_cast<float>(0.3 * (std::sin(2 * kPi * 220 * t) + 0.5 * std::sin(2 * kPi * 440 * t))); }
++    const Buf out = pvRun(pv, in, 5.0, rampRate, 48000.0);
++    CHECK(countClicks(out) == 0, "vocoder fluxo taxa variável: estalos");
++    double mn = 1e9, mx = 0;
++    for (size_t i = sr / 2; i + 960 < out.size(); i += 960) { const double r = rmsRange(out.l, i, i + 960); mn = std::min(mn, r); mx = std::max(mx, r); }
++    CHECK(mn > 0.6 * mx, "vocoder fluxo taxa variável: janela mínima %.3f vs máxima %.3f", mn, mx);
++  }
++  // reinício no meio (seek/loop): a saída volta completa na hora, sem rampa de entrada
++  {
++    g_rate = 1.0;
++    const Buf in = makeSine(sr, 440.0, 10.0, 0.5f);
++    auto rd = [&](int64_t i, float& a, float& b) { if (i < 0 || i >= static_cast<int64_t>(in.size())) { a = b = 0.f; } else { a = in.l[i]; b = in.r[i]; } };
++    float l, r; double pos = 10000.0;
++    pv.reset(pos, 1.0, rd);
++    double e = 0;
++    for (int n = 0; n < 2400; ++n) { pv.next(pos, 1.0, rd, l, r); pos += 1.0; if (n >= 1000 && n < 2000) e += std::fabs(l); }
++    CHECK(e / 1000.0 > 0.28, "vocoder fluxo reinício: saída incompleta logo após reset (%.3f)", e / 1000.0);
++    // leitura fora da faixa devolve silêncio sem travar
++    pv.reset(-5000.0, 1.0, rd);
++    for (int n = 0; n < 4000; ++n) { pv.next(-5000.0 + n, 1.0, rd, l, r); CHECK(std::isfinite(l) && std::isfinite(r), "vocoder fluxo: NaN fora da faixa"); }
++  }
++  // custo: 4 decks em tempo real
++  {
++    g_rate = 0.93;
++    const Buf in = makeSine(sr, 330.0, 30.0, 0.4f);
++    PvStream p4[4];
++    auto rd = [&](int64_t i, float& a, float& b) { if (i < 0 || i >= static_cast<int64_t>(in.size())) { a = b = 0.f; } else { a = in.l[i]; b = in.r[i]; } };
++    double pos[4] = {1000, 5000, 9000, 13000};
++    for (int d = 0; d < 4; ++d) p4[d].reset(pos[d], g_rate, rd);
++    const double t0 = now();
++    float l, r, acc = 0;
++    for (int n = 0; n < 10 * sr; ++n) for (int d = 0; d < 4; ++d) { p4[d].next(pos[d], g_rate, rd, l, r); pos[d] += g_rate; acc += l; }
++    bench("vocoder em fluxo (4 decks)", 10.0, now() - t0);
++    CHECK(std::isfinite(acc), "vocoder fluxo bench NaN");
++  }
++  if (!wavDir.empty()) {
++    g_rate = 0.85;
++    Buf in = makeSynthTrack(sr, 128.0, 20.0).mix;
++    writeWav(wavDir + "/vocoder_fluxo_0.85x.wav", pvRun(pv, in, 12.0, constRate, 48000.0 * 2));
++  }
++}
++
+ int main(int argc, char** argv) {
+   const std::string wavDir = argc > 1 ? argv[1] : "";
+   testStretch(wavDir);
++  testPvStream(wavDir);
+   testStems();
+   testMetrics();
+   testSim(wavDir);
