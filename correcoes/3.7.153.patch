@@ -1,7 +1,15 @@
 diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
 --- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
 +++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
-@@ -1881,6 +1881,27 @@
+@@ -15,6 +15,7 @@
+ import androidx.compose.ui.test.junit4.createAndroidComposeRule
+ import androidx.compose.ui.test.onAllNodesWithContentDescription
+ import androidx.compose.ui.test.onAllNodesWithText
++import androidx.compose.ui.test.performClick
+ import androidx.compose.ui.test.performScrollTo
+ import androidx.compose.ui.test.performSemanticsAction
+ import androidx.compose.ui.test.performTouchInput
+@@ -1881,6 +1882,27 @@
              rule.runOnUiThread { vm.autoDj.togglePlanner() }
              check(vm.autoDj.planner.value == before, "a chave do planejador não voltou")
          }
