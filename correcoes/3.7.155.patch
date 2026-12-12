@@ -1,0 +1,28 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1901,6 +1901,10 @@
+             }
+             log("info  skins aplicadas: ${app.djfusion.ui.theme.Metal.SKIN_NAMES.size}")
+             rule.runOnUiThread { vmx.setSkin(skinAntes) }
++            // o texto grande refez o layout: as posições guardadas dos controles não valem mais
++            centers.clear()
++            SystemClock.sleep(500)
++            rule.waitForIdle()
+             check(true, "skins")
+         }
+         step("VOCODER: o key-lock com vocoder de fase toca sem silêncio nem travar e a chave liga e desliga; EDITOR DE TRANSIÇÃO simula") {
+@@ -1962,8 +1966,13 @@
+         }
+         step("TOCAR PASTA: o AUTO DJ toca e mixa uma pasta sozinho") {
+             app.djfusion.audio.NativeEngine.nativePause(0); app.djfusion.audio.NativeEngine.nativePause(1)
++            centers.remove("false|AUTO DJ")
+             tab("AUTO DJ")
+             rule.waitForIdle()
++            if (rule.onAllNodesWithContentDescription("Tocar uma pasta inteira com o AUTO DJ", substring = true).fetchSemanticsNodes().isEmpty()) {
++                log("info  TOCAR PASTA: botão não apareceu; tocando na aba AUTO DJ de novo")
++                centers.clear(); tab("AUTO DJ"); rule.waitForIdle()
++            }
+             tap("Tocar uma pasta inteira com o AUTO DJ", substring = true)
+             pickFolder()
+             waitFor(60_000, "AUTO DJ com a pasta") { vm.autoDj.state.value.active && vm.autoDj.plan.value.source.startsWith("pasta") }
