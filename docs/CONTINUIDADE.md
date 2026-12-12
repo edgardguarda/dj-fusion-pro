@@ -1,6 +1,6 @@
 # Continuidade (passagem de bastão entre sessões)
 
-Última versão no código: **3.7.152** (branch `guarda-pro`). Última versão com CI verde e APK entregue ao dono: **3.7.150**.
+Última versão no código: **3.7.153** (aguardando CI; a 3.7.152 passou no CI e foi entregue) (branch `guarda-pro`). Última versão com CI verde e APK entregue ao dono: **3.7.150**.
 **3.7.151 tem um bug (app fechava ao abrir)**; a 3.7.152 corrige, mas **ainda não passou por CI** (o GitHub recusou iniciar por falha de cobrança da conta antiga). Primeira tarefa em qualquer sessão nova: rodar o CI da 3.7.152 e conferir `RESUMO falhas=`, ausência de `FATAL EXCEPTION` e de `FALHA APK FINAL`, e que a CENSURA passou (`censura 1` / `censura 2` no relatório).
 
 ## Como o projeto é montado (importante)
@@ -27,3 +27,8 @@ Validação física (só o dono): ouvir limitador/multibanda/vocoder, conferir a
 
 ## Observações do dono
 Pediu rapidez e economia de plano; prefere uma rodada por item, cada recurso novo desligado por padrão; quer o APK só depois de o CI confirmar build e testes.
+
+
+## 3.7.153 (lote de 12/12/2026)
+Texto grande/modo palco (escala total limitada a 1,5×, barra de abas rolável, chip fixo "VOLTAR AO TEXTO NORMAL" e botão em Ajustes), 10 skins (claras: BRANCO E CINZA, BRANCO E GELO; novas: VERDE E AMARELO, PRETO E OURO, AZUL NOITE, VERMELHO E CINZA), editor da grade redesenhado, LED do SYNC acende com sync travado ou deck mestre, botão APLICAR CONFIGURAÇÃO RECOMENDADA no AUTO DJ (planejador e limitador de pico agora ligados por padrão em instalações novas), passo novo no E2E (texto grande + todas as skins).
+**Nada disso foi visto em aparelho.** Conferir no CI: `RESUMO falhas=`, o passo "TEXTO GRANDE e SKINS". Contraste das skins claras e o LED do SYNC dependem do dono olhar no POCO/controladora.
