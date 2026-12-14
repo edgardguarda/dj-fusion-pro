@@ -35,3 +35,6 @@ Texto grande/modo palco (escala total limitada a 1,5×, barra de abas rolável, 
 
 ## 3.7.156
 ONDAS: CORES ganhou 6 estilos (BRANCO, GELO, VERDE, VERDE E AMARELO, ROXO E ROSA, FOGO), índices 6–11 em `DisplayPrefs.waveStyle` (Components.kt `specColors`). Último APK com CI verde entregue: 3.7.155.
+
+## 3.7.157
+AUTO DJ: histórico de repetição proporcional à biblioteca (60%, 12–200) e aviso de músicas sem andamento. Vocal-sobre-vocal NÃO feito: o vocal só existe nos decks (depois dos stems), não nas faixas candidatas da biblioteca.
