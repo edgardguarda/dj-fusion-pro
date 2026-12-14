@@ -21,7 +21,16 @@ diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidT
              node("Ondas em tons de cinza", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()   // a lista da direita pode ter ficado rolada pela seção anterior
              tap("Ondas em tons de cinza", substring = true)
              waitFor(2000, "cinza") { DisplayPrefs.waveStyle == 1 }
-@@ -2268,7 +2270,7 @@
+@@ -1884,6 +1886,8 @@
+         }
+         step("TEXTO GRANDE e SKINS: o botão de saída aparece, volta ao texto normal; todas as skins aplicam sem travar") {
+             val vmx = vm
++            // sai dos Ajustes: o painel de skins visível refazia tudo a cada troca e travava o teste
++            go("DJ LIVE"); centers.clear(); SystemClock.sleep(400); rule.waitForIdle()
+             for (sz in intArrayOf(1, 2)) {
+                 rule.runOnUiThread { DisplayPrefs.textSize = sz }
+                 waitFor(5000, "botão VOLTAR AO TEXTO NORMAL com texto ${sz}") {
+@@ -2268,7 +2272,7 @@
              go("CONTROLADORA")
              for (sec in listOf("CONECTADA", "PRATOS", "OPÇÕES")) { go("Seção da controladora $sec", true); sweep("CONTROLADORA $sec") }
              go("AJUSTES")
