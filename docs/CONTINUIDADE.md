@@ -41,3 +41,6 @@ AUTO DJ: histórico de repetição proporcional à biblioteca (60%, 12–200) e 
 
 ## 3.7.158
 Biblioteca: importação mais rápida (etiquetas lidas 6 em 6, gravação na ordem), subpasta com erro não derruba mais a busca, duplicata só se o NOME DO ARQUIVO também for igual (antes músicas diferentes com etiquetas iguais "sumiam"), ordem automática após importar (TOM+BPM ou IMPORTAÇÃO, chip AUTO). Skins: ROXO PROFUNDO, OCEANO, CARVÃO E LIMA e PERSONALIZADA (matiz dos decks, tom e claro/escuro). Análise com 3 músicas em paralelo se 8+ núcleos e nada tocando. NÃO feito: estrutura no AUTO DJ, aceleração dos stems (já ajustada antes; precisa medir em aparelho).
+
+## 3.7.160/161
+3.7.160 (CI verde, entregue): chips novos da biblioteca no fim da linha. 3.7.161: contraste automático do texto sobre cor de deck (Metal.onColor), legenda dos pads em InoxMuted, botão CONFIGURAÇÃO RECOMENDADA + "MODO ATUAL" no painel MODO, linha do artista sempre reservada, busca compacta. Pendente (precisa de foto/olho do dono): títulos cortados na biblioteca, faixa preta reservada embaixo, letras pequenas dos efeitos.
