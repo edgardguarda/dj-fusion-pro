@@ -38,3 +38,6 @@ ONDAS: CORES ganhou 6 estilos (BRANCO, GELO, VERDE, VERDE E AMARELO, ROXO E ROSA
 
 ## 3.7.157
 AUTO DJ: histórico de repetição proporcional à biblioteca (60%, 12–200) e aviso de músicas sem andamento. Vocal-sobre-vocal NÃO feito: o vocal só existe nos decks (depois dos stems), não nas faixas candidatas da biblioteca.
+
+## 3.7.158
+Biblioteca: importação mais rápida (etiquetas lidas 6 em 6, gravação na ordem), subpasta com erro não derruba mais a busca, duplicata só se o NOME DO ARQUIVO também for igual (antes músicas diferentes com etiquetas iguais "sumiam"), ordem automática após importar (TOM+BPM ou IMPORTAÇÃO, chip AUTO). Skins: ROXO PROFUNDO, OCEANO, CARVÃO E LIMA e PERSONALIZADA (matiz dos decks, tom e claro/escuro). Análise com 3 músicas em paralelo se 8+ núcleos e nada tocando. NÃO feito: estrutura no AUTO DJ, aceleração dos stems (já ajustada antes; precisa medir em aparelho).
