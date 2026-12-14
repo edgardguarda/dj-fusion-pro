@@ -32,3 +32,6 @@ Pediu rapidez e economia de plano; prefere uma rodada por item, cada recurso nov
 ## 3.7.153 (lote de 12/12/2026)
 Texto grande/modo palco (escala total limitada a 1,5×, barra de abas rolável, chip fixo "VOLTAR AO TEXTO NORMAL" e botão em Ajustes), 10 skins (claras: BRANCO E CINZA, BRANCO E GELO; novas: VERDE E AMARELO, PRETO E OURO, AZUL NOITE, VERMELHO E CINZA), editor da grade redesenhado, LED do SYNC acende com sync travado ou deck mestre, botão APLICAR CONFIGURAÇÃO RECOMENDADA no AUTO DJ (planejador e limitador de pico agora ligados por padrão em instalações novas), passo novo no E2E (texto grande + todas as skins).
 **Nada disso foi visto em aparelho.** Conferir no CI: `RESUMO falhas=`, o passo "TEXTO GRANDE e SKINS". Contraste das skins claras e o LED do SYNC dependem do dono olhar no POCO/controladora.
+
+## 3.7.156
+ONDAS: CORES ganhou 6 estilos (BRANCO, GELO, VERDE, VERDE E AMARELO, ROXO E ROSA, FOGO), índices 6–11 em `DisplayPrefs.waveStyle` (Components.kt `specColors`). Último APK com CI verde entregue: 3.7.155.
