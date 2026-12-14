@@ -11,16 +11,17 @@ diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidT
              node("Salvar a configuração atual no perfil 1", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()
              val ws = DisplayPrefs.waveStyle
              tap("Salvar a configuração atual no perfil 1", substring = true)
-@@ -1410,7 +1411,7 @@
+@@ -1410,7 +1411,8 @@
              shot("ajustes_sobre")
          }
          step("TELA: cor das ondas (vermelho, cinza, espectro)") {
 -            tap("Seção de ajustes TELA", substring = true); SystemClock.sleep(300); rule.waitForIdle()
++            node("Seção de ajustes APARÊNCIA", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()
 +            tap("Seção de ajustes APARÊNCIA", substring = true); SystemClock.sleep(300); rule.waitForIdle()
              node("Ondas em tons de cinza", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()   // a lista da direita pode ter ficado rolada pela seção anterior
              tap("Ondas em tons de cinza", substring = true)
              waitFor(2000, "cinza") { DisplayPrefs.waveStyle == 1 }
-@@ -2268,7 +2269,7 @@
+@@ -2268,7 +2270,7 @@
              go("CONTROLADORA")
              for (sec in listOf("CONECTADA", "PRATOS", "OPÇÕES")) { go("Seção da controladora $sec", true); sweep("CONTROLADORA $sec") }
              go("AJUSTES")
