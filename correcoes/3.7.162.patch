@@ -1,0 +1,311 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1369,7 +1369,8 @@
+             centers.clear()
+         }
+         step("PERFIS: salvar, mudar a configuração e carregar de volta") {
+-            tap("Seção de ajustes TELA", substring = true); SystemClock.sleep(300); rule.waitForIdle(); centers.clear()
++            node("Seção de ajustes PERFIS", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()
++            tap("Seção de ajustes PERFIS", substring = true); SystemClock.sleep(300); rule.waitForIdle(); centers.clear()
+             node("Salvar a configuração atual no perfil 1", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()
+             val ws = DisplayPrefs.waveStyle
+             tap("Salvar a configuração atual no perfil 1", substring = true)
+@@ -1410,7 +1411,7 @@
+             shot("ajustes_sobre")
+         }
+         step("TELA: cor das ondas (vermelho, cinza, espectro)") {
+-            tap("Seção de ajustes TELA", substring = true); SystemClock.sleep(300); rule.waitForIdle()
++            tap("Seção de ajustes APARÊNCIA", substring = true); SystemClock.sleep(300); rule.waitForIdle()
+             node("Ondas em tons de cinza", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()   // a lista da direita pode ter ficado rolada pela seção anterior
+             tap("Ondas em tons de cinza", substring = true)
+             waitFor(2000, "cinza") { DisplayPrefs.waveStyle == 1 }
+@@ -2268,7 +2269,7 @@
+             go("CONTROLADORA")
+             for (sec in listOf("CONECTADA", "PRATOS", "OPÇÕES")) { go("Seção da controladora $sec", true); sweep("CONTROLADORA $sec") }
+             go("AJUSTES")
+-            for (sec in listOf("SOM", "MIXAGEM", "PRATOS", "TELA", "NOITE", "AJUDA", "SOBRE")) { go("Seção de ajustes $sec", true); sweep("AJUSTES $sec") }
++            for (sec in listOf("SOM", "MIXAGEM", "STEMS", "APARÊNCIA", "TELA", "PRATOS", "PERFIS", "NOITE", "AJUDA", "SOBRE")) { go("Seção de ajustes $sec", true); sweep("AJUSTES $sec") }
+             calm()
+             val all = app.djfusion.ErrorLog.recent()
+             val newErrs = all.filter { it !in errs0 && "Exception" in it }
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -94,6 +94,8 @@
+         if (uri != null) vm.importFolder(uri)
+     }
+ 
++    var showSuggestions by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
++    var confirmClear by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+     Row(Modifier.fillMaxSize().background(Metal.Bg).padding(horizontal = 14.dp, vertical = 8.dp)) {
+     Column(Modifier.weight(1f).fillMaxHeight()) {
+         Row(verticalAlignment = Alignment.CenterVertically) {
+@@ -156,6 +158,18 @@
+                 Text("HARMONIZAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+             }
+         }
++        if (confirmClear) Row(
++            Modifier.fillMaxWidth().padding(top = 4.dp).height(46.dp),
++            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
++        ) {
++            Text("Tirar TODAS as músicas da biblioteca? Os arquivos no celular não são apagados.", color = Metal.Warning, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.weight(1f))
++            MetalButton("Confirmar: apagar todas as músicas da biblioteca", { vm.clearLibrary(); confirmClear = false }, led = Metal.Danger, ledOn = true, modifier = Modifier.width(150.dp).fillMaxHeight()) {
++                Text("SIM, LIMPAR TUDO", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
++            MetalButton("Cancelar: não apagar nada", { confirmClear = false }, modifier = Modifier.width(110.dp).fillMaxHeight()) {
++                Text("CANCELAR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
++        }
+         OutlinedTextField(
+             value = search,
+             onValueChange = vm::setSearch,
+@@ -199,6 +213,8 @@
+             SortChip("Importação", sort == SortOrder.IMPORT) { vm.setSort(SortOrder.IMPORT) }
+             val autoOrder by vm.autoOrder.collectAsStateWithLifecycle()
+             SortChip(if (autoOrder) "AUTO: TOM+BPM ✓" else "AUTO: MANTER ORDEM", autoOrder, "Ao importar músicas: ligado ordena por tom (Camelot) e BPM; desligado mantém a ordem em que entraram") { vm.toggleAutoOrder() }
++            SortChip(if (showSuggestions) "SUGESTÕES ✓" else "SUGESTÕES", showSuggestions, "Mostrar ou esconder a lista de próximas músicas sugeridas para o deck parado") { showSuggestions = !showSuggestions }
++            SortChip("LIMPAR TUDO", confirmClear, "Apagar todas as músicas da biblioteca de uma vez (pede confirmação; não apaga os arquivos do celular)") { confirmClear = !confirmClear }
+         }
+ 
+         if (group != 0 && groupSel == null) {
+@@ -347,26 +363,10 @@
+             }
+         }
+     }
+-    Column(
++    if (showSuggestions) Column(
+         Modifier.width(196.dp).fillMaxHeight().padding(start = 12.dp),
+         horizontalAlignment = Alignment.CenterHorizontally,
+     ) {
+-        Text("RODA DE CAMELOT", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+-        CamelotWheel(listOf(decks[ly[0]].shownKey, decks[ly[1]].shownKey), refKey, Modifier.size(150.dp).padding(top = 2.dp))
+-        for (deck in ly) {
+-            val k = decks[deck].shownKey
+-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+-                Text("Deck ${AppViewModel.deckName(deck)}  ", color = Metal.TextMuted, fontSize = 12.sp)
+-                KeyChip(k, decks[deck xor 1].shownKey)
+-                if (k != null && decks[deck].rate != 1f && !decks[deck].keyLock && Camelot.semitonesFor(decks[deck].rate) != 0) {
+-                    Text("  tom mudou com a velocidade", color = Metal.Warning, fontSize = 11.sp)
+-                }
+-            }
+-        }
+-        Text(
+-            "Brilhante: combina · apagado: choca. Ligue KEY para o tom não mudar com o tempo.",
+-            color = Metal.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp),
+-        )
+         val idle = if (decks[ly[0]].playing && !decks[ly[1]].playing) ly[1] else if (decks[ly[1]].playing && !decks[ly[0]].playing) ly[0] else ly[1]
+         SuggestionList(vm, idle, tracks, Modifier.fillMaxWidth().padding(top = 6.dp))
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -34,10 +34,13 @@
+ /** Seções da tela AJUSTES: uma de cada vez, escolhida na coluna da esquerda. */
+ private val SETTINGS_SECTIONS = listOf(
+     "SOM" to "Saída de áudio, fone e latência",
+-    "IDIOMA" to "Escolha a língua do app",
+     "MIXAGEM" to "Crossfader, pitch, quantize, cues automáticas e proteção",
++    "STEMS" to "Separar voz e instrumentos (IA) e como usar",
++    "APARÊNCIA" to "Skins, cores personalizadas e cores das ondas",
++    "TELA" to "Tom, tempo, modo em pé, texto e toque",
+     "PRATOS" to "Vinil e como o prato da tela responde",
+-    "TELA" to "Cores das ondas, tom, tempo e modo em pé",
++    "PERFIS" to "Salvar configurações e macros de um toque",
++    "IDIOMA" to "Escolha a língua do app",
+     "NOITE" to "Músicas que tocaram hoje",
+     "BACKUP" to "Guardar e restaurar biblioteca e ajustes",
+     "AJUDA" to "Guia rápido de cada tela",
+@@ -73,13 +76,16 @@
+         ) {
+             when (section) {
+                 0 -> { OutputPanel(vm); LatencyPanel(vm) }
+-                1 -> LanguagePanel()
+-                2 -> { MixPanel(vm); StemsAiPanel(vm); PitchPanel(vm); QuantizePanel(vm) }
+-                3 -> { PlattersPanel(vm); SkinPanel(vm) }
+-                4 -> { WavePanel(); DisplayPanel(vm); AccessPanel(); StemsPanel(vm); MacrosPanel(vm); ProfilesPanel(vm) }
+-                5 -> HistoryPanel(vm)
+-                6 -> BackupPanel(vm)
+-                7 -> { StartPanel(vm); HelpPanel() }
++                1 -> { MixPanel(vm); PitchPanel(vm); QuantizePanel(vm) }
++                2 -> { StemsAiPanel(vm); StemsPanel(vm) }
++                3 -> { SkinPanel(vm); WavePanel() }
++                4 -> { DisplayPanel(vm); AccessPanel() }
++                5 -> PlattersPanel(vm)
++                6 -> { ProfilesPanel(vm); MacrosPanel(vm) }
++                7 -> LanguagePanel()
++                8 -> HistoryPanel(vm)
++                9 -> BackupPanel(vm)
++                10 -> { StartPanel(vm); HelpPanel() }
+                 else -> AboutPanel(vm)
+             }
+         }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -3956,6 +3956,15 @@
+         sort.value = order
+     }
+ 
++    /** Apaga todas as músicas da biblioteca de uma vez (os arquivos no celular continuam onde estão). */
++    fun clearLibrary() {
++        viewModelScope.launch(Dispatchers.IO) {
++            val n = db.deleteAll()
++            libraryVersion.update { it + 1 }
++            say("Biblioteca limpa: $n música(s) tiradas da lista. Os arquivos no celular não foram apagados.")
++        }
++    }
++
+     fun removeFromLibrary(row: TrackRow) {
+         viewModelScope.launch(Dispatchers.IO) {
+             db.delete(row.id)
+diff --git a/app/src/main/java/app/djfusion/data/LibraryDb.kt b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+--- a/app/src/main/java/app/djfusion/data/LibraryDb.kt
++++ b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+@@ -284,6 +284,14 @@
+         return writableDatabase.insertWithOnConflict("tracks", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+     }
+ 
++    /** Apaga TODAS as músicas da biblioteca (e seus pontos). Os arquivos no celular não são tocados. */
++    fun deleteAll(): Int {
++        val n = readableDatabase.rawQuery("SELECT COUNT(*) FROM tracks", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
++        writableDatabase.delete("hotcues", null, null)
++        writableDatabase.delete("tracks", null, null)
++        return n
++    }
++
+     fun delete(id: Long) {
+         writableDatabase.delete("hotcues", "track_id = ?", arrayOf(id.toString()))
+         writableDatabase.delete("tracks", "id = ?", arrayOf(id.toString()))
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1829,3 +1829,18 @@
+ fddb39b5	导入:保持歌曲导入的顺序。
+ 47d8528b	已按调性(Camelot)和BPM排序
+ 78eecc18	按导入顺序
++f4802287	外观
++eb95bc34	配置方案
++f57311b0	人声与乐器分离(AI)及使用方式
++a79346f5	皮肤、自定义颜色和波形颜色
++51d06b2c	调性、速度、竖屏模式、文字与触控
++6d032422	保存配置与一键宏
++d7544e93	推荐 ✓
++1bc25381	推荐
++b4919d3e	显示或隐藏停止唱机的推荐下一首列表
++b2444f26	一次清除资料库中的所有歌曲(需确认;不会删除手机上的文件)
++b526c38d	清除资料库中的所有歌曲?手机上的文件不会被删除。
++8c861fc2	是,全部清除
++433f73e7	确认:清除资料库中所有歌曲
++d2b87d86	取消:不删除任何内容
++3eda55d8	当前模式:
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1829,3 +1829,18 @@
+ fddb39b5	Importazione: mantiene l'ordine in cui sono entrati i brani.
+ 47d8528b	ordinate per tonalità (Camelot) e BPM
+ 78eecc18	in ordine di importazione
++f4802287	ASPETTO
++eb95bc34	PROFILI
++f57311b0	Separare voce e strumenti (IA) e come usarli
++a79346f5	Skin, colori personalizzati e colori delle onde
++51d06b2c	Tonalità, tempo, modo verticale, testo e tocco
++6d032422	Salva impostazioni e macro a un tocco
++d7544e93	SUGGERIMENTI ✓
++1bc25381	SUGGERIMENTI
++b4919d3e	Mostra o nascondi i brani consigliati per il deck fermo
++b2444f26	Rimuovi tutti i brani dalla libreria in una volta (chiede conferma; non cancella i file del telefono)
++b526c38d	Rimuovere TUTTI i brani dalla libreria? I file sul telefono non vengono cancellati.
++8c861fc2	SÌ, CANCELLA TUTTO
++433f73e7	Conferma: rimuovi tutti i brani dalla libreria
++d2b87d86	Annulla: non cancellare nulla
++3eda55d8	MODALITÀ ATTUALE: 
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1829,3 +1829,18 @@
+ fddb39b5	Import: keeps the order the songs came in.
+ 47d8528b	sorted by key (Camelot) and BPM
+ 78eecc18	in import order
++f4802287	LOOK
++eb95bc34	PROFILES
++f57311b0	Split vocals and instruments (AI) and how to use them
++a79346f5	Skins, custom colors and wave colors
++51d06b2c	Key, tempo, portrait mode, text and touch
++6d032422	Save settings and one-touch macros
++d7544e93	SUGGESTIONS ✓
++1bc25381	SUGGESTIONS
++b4919d3e	Show or hide the list of suggested next songs for the stopped deck
++b2444f26	Remove all songs from the library at once (asks to confirm; does not delete files on the phone)
++b526c38d	Remove ALL songs from the library? Files on the phone are not deleted.
++8c861fc2	YES, CLEAR ALL
++433f73e7	Confirm: remove all songs from the library
++d2b87d86	Cancel: delete nothing
++3eda55d8	CURRENT MODE: 
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1829,3 +1829,18 @@
+ fddb39b5	取り込み:曲を取り込んだ順に保ちます。
+ 47d8528b	キー(Camelot)とBPM順に整列
+ 78eecc18	取り込み順
++f4802287	外観
++eb95bc34	プロファイル
++f57311b0	ボーカルと楽器の分離(AI)と使い方
++a79346f5	スキン、カスタムカラー、波形の色
++51d06b2c	キー、テンポ、縦画面、文字とタッチ
++6d032422	設定の保存とワンタッチマクロ
++d7544e93	おすすめ ✓
++1bc25381	おすすめ
++b4919d3e	停止中のデッキの次の曲の提案リストを表示/非表示
++b2444f26	ライブラリの全曲を一度に削除(確認あり。スマホのファイルは消えません)
++b526c38d	ライブラリの全曲を削除しますか?スマホのファイルは消えません。
++8c861fc2	はい、すべて消去
++433f73e7	確認:ライブラリの全曲を削除
++d2b87d86	キャンセル:何も削除しない
++3eda55d8	現在のモード:
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1829,3 +1829,18 @@
+ fddb39b5	Import : garde l'ordre d'arrivée des morceaux.
+ 47d8528b	triées par tonalité (Camelot) et BPM
+ 78eecc18	dans l'ordre d'import
++f4802287	APPARENCE
++eb95bc34	PROFILS
++f57311b0	Séparer voix et instruments (IA) et les utiliser
++a79346f5	Skins, couleurs personnalisées et couleurs des ondes
++51d06b2c	Tonalité, tempo, mode portrait, texte et toucher
++6d032422	Enregistrer les réglages et macros en un toucher
++d7544e93	SUGGESTIONS ✓
++1bc25381	SUGGESTIONS
++b4919d3e	Afficher ou masquer la liste des prochains morceaux suggérés pour la platine arrêtée
++b2444f26	Retirer tous les morceaux de la bibliothèque d'un coup (demande confirmation ; ne supprime pas les fichiers du téléphone)
++b526c38d	Retirer TOUS les morceaux de la bibliothèque ? Les fichiers du téléphone ne sont pas supprimés.
++8c861fc2	OUI, TOUT EFFACER
++433f73e7	Confirmer : retirer tous les morceaux de la bibliothèque
++d2b87d86	Annuler : ne rien supprimer
++3eda55d8	MODE ACTUEL : 
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1829,3 +1829,18 @@
+ fddb39b5	Importación: mantiene el orden en que entraron las canciones.
+ 47d8528b	ordenadas por tono (Camelot) y BPM
+ 78eecc18	en orden de importación
++f4802287	APARIENCIA
++eb95bc34	PERFILES
++f57311b0	Separar voz e instrumentos (IA) y cómo usarlos
++a79346f5	Skins, colores personalizados y colores de las ondas
++51d06b2c	Tono, tempo, modo vertical, texto y toque
++6d032422	Guardar configuraciones y macros de un toque
++d7544e93	SUGERENCIAS ✓
++1bc25381	SUGERENCIAS
++b4919d3e	Mostrar u ocultar la lista de próximas canciones sugeridas para el deck parado
++b2444f26	Quitar todas las canciones de la biblioteca de una vez (pide confirmación; no borra los archivos del móvil)
++b526c38d	¿Quitar TODAS las canciones de la biblioteca? Los archivos del móvil no se borran.
++8c861fc2	SÍ, LIMPIAR TODO
++433f73e7	Confirmar: quitar todas las canciones de la biblioteca
++d2b87d86	Cancelar: no borrar nada
++3eda55d8	MODO ACTUAL: 

@@ -44,3 +44,6 @@ Biblioteca: importação mais rápida (etiquetas lidas 6 em 6, gravação na ord
 
 ## 3.7.160/161
 3.7.160 (CI verde, entregue): chips novos da biblioteca no fim da linha. 3.7.161: contraste automático do texto sobre cor de deck (Metal.onColor), legenda dos pads em InoxMuted, botão CONFIGURAÇÃO RECOMENDADA + "MODO ATUAL" no painel MODO, linha do artista sempre reservada, busca compacta. Pendente (precisa de foto/olho do dono): títulos cortados na biblioteca, faixa preta reservada embaixo, letras pequenas dos efeitos.
+
+## 3.7.162
+Biblioteca: botão "LIMPAR TUDO" (com confirmação na própria tela; `LibraryDb.deleteAll`, `AppViewModel.clearLibrary`; não apaga arquivos do celular). Roda de Camelot e chips dos decks removidos; lista de músicas ocupa a largura toda; "SUGESTÕES" virou chip opcional (desligado por padrão). Ajustes reorganizados em 12 seções: SOM, MIXAGEM, STEMS, APARÊNCIA, TELA, PRATOS, PERFIS, IDIOMA, NOITE, BACKUP, AJUDA, SOBRE (skins e ondas em APARÊNCIA; macros e perfis em PERFIS; E2E ajustado: passos de perfis/ondas usam PERFIS/APARÊNCIA). i18n: `tools/i18n/add18.py`. **Nada visto em aparelho.** Conferir no CI: `RESUMO falhas=`, passos de AJUSTES e biblioteca.
