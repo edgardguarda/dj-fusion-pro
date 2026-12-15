@@ -21,16 +21,30 @@ diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidT
              node("Ondas em tons de cinza", substring = true).performScrollTo(); rule.waitForIdle(); centers.clear()   // a lista da direita pode ter ficado rolada pela seção anterior
              tap("Ondas em tons de cinza", substring = true)
              waitFor(2000, "cinza") { DisplayPrefs.waveStyle == 1 }
-@@ -1884,6 +1886,8 @@
+@@ -1884,16 +1886,22 @@
          }
          step("TEXTO GRANDE e SKINS: o botão de saída aparece, volta ao texto normal; todas as skins aplicam sem travar") {
              val vmx = vm
 +            // sai dos Ajustes: o painel de skins visível refazia tudo a cada troca e travava o teste
++            log("info  texto grande: fase 0 (tocando=${vm.decks.value.count { it.playing }})")
 +            tab("DJ LIVE"); centers.clear()
++            log("info  texto grande: fase 1 (na DJ LIVE)")
              for (sz in intArrayOf(1, 2)) {
                  rule.runOnUiThread { DisplayPrefs.textSize = sz }
                  waitFor(5000, "botão VOLTAR AO TEXTO NORMAL com texto ${sz}") {
-@@ -2268,7 +2272,7 @@
+                     rule.onAllNodesWithContentDescription("Voltar ao texto de tamanho normal").fetchSemanticsNodes().isNotEmpty()
+                 }
+                 SystemClock.sleep(300)
++                log("info  texto grande: tamanho $sz aplicado e botão achado")
+             }
+             // com o texto no máximo, o botão de saída funciona
+             rule.onAllNodesWithContentDescription("Voltar ao texto de tamanho normal")[0].performClick()
+             waitFor(3000, "texto voltar ao normal") { DisplayPrefs.textSize == 0 }
++            log("info  texto grande: voltou ao normal")
+             val skinAntes = vmx.skin.value
+             for (i in 0 until app.djfusion.ui.theme.Metal.SKIN_NAMES.size) {
+                 rule.runOnUiThread { vmx.setSkin(i) }
+@@ -2268,7 +2276,7 @@
              go("CONTROLADORA")
              for (sec in listOf("CONECTADA", "PRATOS", "OPÇÕES")) { go("Seção da controladora $sec", true); sweep("CONTROLADORA $sec") }
              go("AJUSTES")
