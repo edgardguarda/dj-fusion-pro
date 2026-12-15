@@ -26,7 +26,7 @@ diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidT
          step("TEXTO GRANDE e SKINS: o botão de saída aparece, volta ao texto normal; todas as skins aplicam sem travar") {
              val vmx = vm
 +            // sai dos Ajustes: o painel de skins visível refazia tudo a cada troca e travava o teste
-+            go("DJ LIVE"); centers.clear(); SystemClock.sleep(400); rule.waitForIdle()
++            tab("DJ LIVE"); centers.clear()
              for (sz in intArrayOf(1, 2)) {
                  rule.runOnUiThread { DisplayPrefs.textSize = sz }
                  waitFor(5000, "botão VOLTAR AO TEXTO NORMAL com texto ${sz}") {
