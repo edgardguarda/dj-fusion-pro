@@ -47,3 +47,11 @@ Biblioteca: importação mais rápida (etiquetas lidas 6 em 6, gravação na ord
 
 ## 3.7.162
 Biblioteca: botão "LIMPAR TUDO" (com confirmação na própria tela; `LibraryDb.deleteAll`, `AppViewModel.clearLibrary`; não apaga arquivos do celular). Roda de Camelot e chips dos decks removidos; lista de músicas ocupa a largura toda; "SUGESTÕES" virou chip opcional (desligado por padrão). Ajustes reorganizados em 12 seções: SOM, MIXAGEM, STEMS, APARÊNCIA, TELA, PRATOS, PERFIS, IDIOMA, NOITE, BACKUP, AJUDA, SOBRE (skins e ondas em APARÊNCIA; macros e perfis em PERFIS; E2E ajustado: passos de perfis/ondas usam PERFIS/APARÊNCIA). i18n: `tools/i18n/add18.py`. **Nada visto em aparelho.** Conferir no CI: `RESUMO falhas=`, passos de AJUSTES e biblioteca.
+
+## 3.7.162 (final) e 3.7.163
+3.7.162 ficou verde só na 5ª tentativa (passo "TEXTO GRANDE e SKINS" travou 2×, instável no emulador; agora roda na tela DJ LIVE e tem marcadores "texto grande: fase"). Primeiro teste em aparelho real (Party Mix Live + tablet, 16/12/2026) trouxe 5 queixas; 3.7.163 trata:
+- PAD MODE: alvos novos `d0/d1.padmode` (cicla HOT CUE → LOOP → SAMPLE → EFEITO/manobras nos pads da tela) e `d0/d1.pp1..pp4` (pad físico que faz o que o modo mostra; `AppViewModel.cyclePadMode/padFollow`). Botão "ENSINAR PAD MODE E PADS" em CONTROLADORA (`MidiHub.startPadWizard`, 10 passos). Números MIDI dos pads da Party Mix Live NÃO foram verificados: o mapa de fábrica dela vem dos números da DJ2GO2.
+- Botão de fone que "só pisca": causa NÃO confirmada. Hipótese: a controladora manda o aperto em dobro. Colocado antieco de 40 ms em botões de apertar (`MidiHub.buttonEcho`). Se persistir, pedir o RELATÓRIO (linhas "Nota … -> Fone (pré-escuta)").
+- Fone/falante: novo painel `SoundTargetPanel` (Ajustes › SOM): CONTROLADORA / APARELHO / OS DOIS, mostra quantos canais o Android vê na controladora e explica o que isso permite. Sem 4 canais o fone separado por USB não existe.
+- AUTO DJ: o aviso "batida incerta" valia abaixo de 45% mas o AUTO DJ só desconfiava abaixo de 28% (uma música com 37% era sincronizada). Agora tudo usa `AppViewModel.GRID_TRUST = 0.45`.
+**Nada visto em aparelho.**
