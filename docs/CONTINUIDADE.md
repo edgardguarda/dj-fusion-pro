@@ -55,3 +55,12 @@ Biblioteca: botão "LIMPAR TUDO" (com confirmação na própria tela; `LibraryDb
 - Fone/falante: novo painel `SoundTargetPanel` (Ajustes › SOM): CONTROLADORA / APARELHO / OS DOIS, mostra quantos canais o Android vê na controladora e explica o que isso permite. Sem 4 canais o fone separado por USB não existe.
 - AUTO DJ: o aviso "batida incerta" valia abaixo de 45% mas o AUTO DJ só desconfiava abaixo de 28% (uma música com 37% era sincronizada). Agora tudo usa `AppViewModel.GRID_TRUST = 0.45`.
 **Nada visto em aparelho.**
+
+## 3.7.164
+3.7.163: CI "success" mas `RESUMO falhas=1` (o mesmo passo instável TEXTO GRANDE e SKINS, ComposeNotIdle). Não entregue como verde. 3.7.164 inclui:
+- Passo TEXTO GRANDE e SKINS: pausa os decks antes (ondas animando impedem o Compose de assentar) e repete uma vez se engasgar (`calmo`).
+- Botão de tempo (DJ LIVE): TOCADO, RESTANTE, TOTAL, FIM ÀS, COMPASSO (`DisplayPrefs.timeMode`, salvo em Ajustes › Tela e nos perfis).
+- ENSAIAR NO FONE (painel STEMS): o fone toca a música com ganhos de stem próprios (ouvir com e sem a voz etc.), o som geral não muda; ENVIAR AO SOM passa os ganhos ao som geral. Motor: `CmdType::CueStemGain/CueStemMode`, mistura própria no barramento do fone (pré-EQ/efeitos), teste `testCueStems` em tests/native (roda local). VM: `toggleCueStems/setCueStemGain/sendCueStemsToMaster`. Passo E2E "ENSAIO DE STEMS NO FONE" (só estado).
+- AUTO DJ mais suave: curva de mixagem mais suave (smootherstep), ECHO mais lento, DROP/RISER (corte seco) deixam de ser escolhidos sozinhos por salto de energia (só se o DJ escolher).
+Nada disso foi testado em aparelho físico.
+- Stems automáticos: a pré-separação da biblioteca começa 8 s após abrir o app (era 90 s), confere a cada 4 s (era 20 s) e só exige bateria ≥ 35% sem tomada (era 60%). Continua parando enquanto um deck toca (para não falhar o áudio). Ganho não medido em aparelho.

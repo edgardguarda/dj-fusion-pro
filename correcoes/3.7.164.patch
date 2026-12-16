@@ -1,0 +1,656 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1886,20 +1886,34 @@
+         }
+         step("TEXTO GRANDE e SKINS: o botão de saída aparece, volta ao texto normal; todas as skins aplicam sem travar") {
+             val vmx = vm
++            // música tocando mantém as ondas animando: o Compose não "assenta" e o teste estourava (ComposeNotIdle). Pausa antes
++            // e repete uma vez se mesmo assim o aparelho engasgar (o que se verifica aqui é o estado, não a animação)
++            for (dk in 0 until vm.decks.value.size) if (vm.decks.value[dk].playing) app.djfusion.audio.NativeEngine.nativePause(dk)
++            SystemClock.sleep(600)
++            fun <T> calmo(rotulo: String, bloco: () -> T): T {
++                try { return bloco() } catch (e: Throwable) {
++                    if (e.message?.contains("Idling resource timed out") != true) throw e
++                    log("info  texto grande: $rotulo engasgou (Compose ocupado), tentando de novo")
++                    SystemClock.sleep(2000)
++                    return bloco()
++                }
++            }
+             // sai dos Ajustes: o painel de skins visível refazia tudo a cada troca e travava o teste
+             log("info  texto grande: fase 0 (tocando=${vm.decks.value.count { it.playing }})")
+-            tab("DJ LIVE"); centers.clear()
++            calmo("DJ LIVE") { tab("DJ LIVE") }; centers.clear()
+             log("info  texto grande: fase 1 (na DJ LIVE)")
+             for (sz in intArrayOf(1, 2)) {
+-                rule.runOnUiThread { DisplayPrefs.textSize = sz }
+-                waitFor(5000, "botão VOLTAR AO TEXTO NORMAL com texto ${sz}") {
+-                    rule.onAllNodesWithContentDescription("Voltar ao texto de tamanho normal").fetchSemanticsNodes().isNotEmpty()
++                calmo("texto $sz") {
++                    rule.runOnUiThread { DisplayPrefs.textSize = sz }
++                    waitFor(5000, "botão VOLTAR AO TEXTO NORMAL com texto ${sz}") {
++                        rule.onAllNodesWithContentDescription("Voltar ao texto de tamanho normal").fetchSemanticsNodes().isNotEmpty()
++                    }
+                 }
+                 SystemClock.sleep(300)
+                 log("info  texto grande: tamanho $sz aplicado e botão achado")
+             }
+             // com o texto no máximo, o botão de saída funciona
+-            rule.onAllNodesWithContentDescription("Voltar ao texto de tamanho normal")[0].performClick()
++            calmo("botão de saída") { rule.onAllNodesWithContentDescription("Voltar ao texto de tamanho normal")[0].performClick() }
+             waitFor(3000, "texto voltar ao normal") { DisplayPrefs.textSize == 0 }
+             log("info  texto grande: voltou ao normal")
+             val skinAntes = vmx.skin.value
+@@ -1912,9 +1926,25 @@
+             // o texto grande refez o layout: as posições guardadas dos controles não valem mais
+             centers.clear()
+             SystemClock.sleep(500)
+-            rule.waitForIdle()
++            calmo("assentar") { rule.waitForIdle() }
+             check(true, "skins")
+         }
++        step("ENSAIO DE STEMS NO FONE: liga sem mexer no som geral, ganhos próprios, ENVIAR AO SOM e desligar") {
++            val d = vm.decks.value.withIndex().firstOrNull { it.value.loaded && it.value.stemsReady }?.index
++            if (d == null) { log("info  ensaio de stems: nenhum deck com stems prontos; passo só registra") } else {
++                val antes = vm.decks.value[d].stemGains
++                val fone0 = vm.decks.value[d].cueOn
++                rule.runOnUiThread { vm.toggleCueStems(d); vm.setCueStemGain(d, 0, 0f) }
++                check(vm.decks.value[d].cueStems && vm.decks.value[d].cueOn, "ensaio ligou e acendeu o fone")
++                check(vm.decks.value[d].cueStemGains[0] == 0f, "ganho do ensaio guardado")
++                check(vm.decks.value[d].stemGains == antes, "o som geral não mudou durante o ensaio")
++                rule.runOnUiThread { vm.sendCueStemsToMaster(d) }
++                check(!vm.decks.value[d].cueStems && vm.decks.value[d].stemGains[0] == 0f, "ENVIAR AO SOM passou o ganho ao som geral")
++                rule.runOnUiThread { vm.stemPreset(d, 0); vm.toggleCueStems(d); vm.toggleCueStems(d) }
++                check(!vm.decks.value[d].cueStems && vm.decks.value[d].stemGains[0] == 1f, "desligar o ensaio mantém o som geral")
++                if (!fone0 && vm.decks.value[d].cueOn) rule.runOnUiThread { vm.toggleHeadphoneCue(d) }
++            }
++        }
+         step("VOCODER: o key-lock com vocoder de fase toca sem silêncio nem travar e a chave liga e desliga; EDITOR DE TRANSIÇÃO simula") {
+             val n = app.djfusion.audio.NativeEngine
+             val loaded = vm.decks.value.withIndex().filter { it.value.loaded }.map { it.index }
+diff --git a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt b/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
+--- a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
++++ b/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
+@@ -51,8 +51,13 @@
+     var keyOpen by androidx.compose.runtime.mutableStateOf(false)
+     /** Texto do tom conforme a preferência: letras (Am), Open Key (1m) ou Camelot (8A). */
+     fun keyText(k: MusicalKey): String = if (keyLetters) k.letter else if (keyOpen) k.openKey else k.code
+-    /** Visor do deck mostra o tempo que falta em vez do tocado. */
+-    var remaining by androidx.compose.runtime.mutableStateOf(false)
++    /** O que o visor de tempo do deck mostra: 0 TOCADO, 1 RESTANTE, 2 TOTAL da música, 3 hora em que TERMINA, 4 COMPASSO (compasso.batida). */
++    var timeMode by androidx.compose.runtime.mutableStateOf(0)
++    val TIME_MODE_NAMES = listOf("TEMPO TOCADO", "TEMPO RESTANTE", "DURAÇÃO TOTAL", "HORA EM QUE TERMINA", "COMPASSO E BATIDA")
++    /** Visor do deck mostra o tempo que falta em vez do tocado (compatibilidade: é o modo 1). */
++    var remaining: Boolean
++        get() = timeMode == 1
++        set(v) { timeMode = if (v) 1 else 0 }
+     /** Cor das ondas: 0 vermelho, 1 cinza, 2 espectro, 3 azul gelo, 4 âmbar. */
+     var waveStyle by androidx.compose.runtime.mutableStateOf(0)
+     /** Desenho das ondas: 0 RGB (cor pelo espectro), 1 3 BANDAS (graves/médios/agudos em camadas), 2 CONTORNO. */
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -474,9 +474,13 @@
+             if (DisplayPrefs.keyLetters) 1 else if (DisplayPrefs.keyOpen) 2 else 0,
+         ) { DisplayPrefs.keyLetters = it == 1; DisplayPrefs.keyOpen = it == 2 }
+         ChoiceRow(
+-            listOf("TEMPO TOCADO" to "Visor mostra o tempo tocado", "TEMPO RESTANTE" to "Visor mostra o tempo que falta"),
+-            if (DisplayPrefs.remaining) 1 else 0,
+-        ) { DisplayPrefs.remaining = it == 1 }
++            listOf(
++                "TOCADO" to "Visor mostra o tempo tocado", "RESTANTE" to "Visor mostra o tempo que falta",
++                "TOTAL" to "Visor mostra a duração total da música", "FIM ÀS" to "Visor mostra a hora do relógio em que a música termina",
++                "COMPASSO" to "Visor mostra o compasso e a batida, como 12.3",
++            ),
++            DisplayPrefs.timeMode.coerceIn(0, 4),
++        ) { DisplayPrefs.timeMode = it }
+         val portrait by vm.portrait.collectAsStateWithLifecycle()
+         val ctx = androidx.compose.ui.platform.LocalContext.current
+         ChoiceRow(
+@@ -592,7 +596,7 @@
+                         prefs.edit().putString(
+                             "p$slot",
+                             listOf(skin, DisplayPrefs.textSize, if (DisplayPrefs.haptics) 1 else 0, if (DisplayPrefs.keyLetters) 1 else 0,
+-                                if (DisplayPrefs.keyOpen) 1 else 0, if (DisplayPrefs.remaining) 1 else 0, DisplayPrefs.waveStyle, DisplayPrefs.waveType, latency)
++                                if (DisplayPrefs.keyOpen) 1 else 0, DisplayPrefs.timeMode, DisplayPrefs.waveStyle, DisplayPrefs.waveType, latency)
+                                 .joinToString(","),
+                         ).apply()
+                         tick++
+@@ -608,7 +612,7 @@
+                         val v = prefs.getString("p$slot", null)?.split(',')?.mapNotNull { it.toIntOrNull() }
+                         if (v != null && v.size >= 9) {
+                             vm.setSkin(v[0]); DisplayPrefs.textSize = v[1].coerceIn(0, 2); DisplayPrefs.haptics = v[2] == 1
+-                            DisplayPrefs.keyLetters = v[3] == 1; DisplayPrefs.keyOpen = v[4] == 1; DisplayPrefs.remaining = v[5] == 1
++                            DisplayPrefs.keyLetters = v[3] == 1; DisplayPrefs.keyOpen = v[4] == 1; DisplayPrefs.timeMode = v[5].coerceIn(0, 4)
+                             DisplayPrefs.waveStyle = v[6].coerceIn(0, 5); DisplayPrefs.waveType = v[7].coerceIn(0, 5); vm.setLatency(v[8].coerceIn(0, 2))
+                             vm.say("Perfil $slot carregado.")
+                         }
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -266,15 +266,39 @@
+ }
+ 
+ @Composable
+-private fun ElapsedText(live: State<LiveUi>, deck: Int, loaded: Boolean, color: Color, length: Long = 0L) {
++private fun ElapsedText(vm: AppViewModel, live: State<LiveUi>, deck: Int, ui: DeckUi, color: Color) {
+     val pos = live.value.decks[deck].positionFrames
+-    val rem = DisplayPrefs.remaining && length > 0
++    val length = ui.lengthFrames
++    val mode = if (length > 0) DisplayPrefs.timeMode.coerceIn(0, 4) else 0
++    val text = when {
++        !ui.loaded -> "-:--.-"
++        mode == 1 -> "-" + formatTimeTenths(framesToMs(length - pos))
++        mode == 2 -> "T " + formatTimeTenths(framesToMs(length))
++        mode == 3 -> {
++            // hora do relógio em que a música acaba, no ritmo em que está tocando (pitch incluído)
++            val ms = framesToMs((length - pos).coerceAtLeast(0)) / ui.rate.coerceAtLeast(0.1f)
++            val c = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MILLISECOND, ms.toInt()) }
++            String.format(java.util.Locale.ROOT, "FIM %02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
++        }
++        mode == 4 -> {
++            if (!ui.hasBpm || ui.bpm <= 0.0 || pos < ui.firstBeatFrame) "C --"
++            else {
++                val beats = (pos - ui.firstBeatFrame) / (48000.0 * 60.0 / ui.bpm)
++                String.format(java.util.Locale.ROOT, "C %d.%d", (beats / 4).toInt() + 1, (beats % 4).toInt() + 1)
++            }
++        }
++        else -> formatTimeTenths(framesToMs(pos))
++    }
++    val next = { 
++        DisplayPrefs.timeMode = (DisplayPrefs.timeMode + 1) % DisplayPrefs.TIME_MODE_NAMES.size
++        vm.say("Visor de tempo: ${DisplayPrefs.TIME_MODE_NAMES[DisplayPrefs.timeMode]}. Toque de novo para trocar.")
++    }
+     Text(
+-        if (!loaded) "-:--.-" else if (rem) "-" + formatTimeTenths(framesToMs(length - pos)) else formatTimeTenths(framesToMs(pos)),
++        text,
+         color = color, fontSize = 15.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1,
+         modifier = Modifier
+-            .semantics { contentDescription = "Tempo do deck: toque para alternar tocado e restante"; role = Role.Button; onClick { DisplayPrefs.remaining = !DisplayPrefs.remaining; true } }
+-            .pointerInput(Unit) { detectTapGestures(onTap = { DisplayPrefs.remaining = !DisplayPrefs.remaining }) },
++            .semantics { contentDescription = "Tempo do deck: toque para trocar entre tocado, restante, total, hora do fim e compasso"; role = Role.Button; onClick { next(); true } }
++            .pointerInput(Unit) { detectTapGestures(onTap = { next() }) },
+     )
+ }
+ 
+@@ -384,7 +408,7 @@
+                 .padding(vertical = 4.dp),
+             horizontalAlignment = Alignment.CenterHorizontally,
+         ) {
+-            ElapsedText(live, deck, ui.loaded, color, ui.lengthFrames)
++            ElapsedText(vm, live, deck, ui, color)
+             Text(
+                 when {
+                     ready && ui.hasBpm -> String.format(java.util.Locale.ROOT, "%.2f", ui.playedBpm)
+@@ -794,6 +818,21 @@
+             }
+             Text(status, color = if (ready) Metal.Success else Metal.Warning, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+         }
++        val cue = ui.cueStems
++        Row(Modifier.fillMaxWidth().height(30.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++            MetalButton(
++                description = "Ensaiar no fone os stems do deck $name: o fone toca com e sem cada parte e o som geral não muda",
++                onPress = { vm.toggleCueStems(deck) }, led = Metal.Warning, ledOn = cue,
++                modifier = Modifier.weight(1f).fillMaxHeight(),
++            ) { Text(if (cue) "ENSAIANDO NO FONE" else "ENSAIAR NO FONE", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false) }
++            if (cue) {
++                MetalButton(
++                    description = "Enviar ao som geral o que você ensaiou no fone do deck $name",
++                    onPress = { vm.sendCueStemsToMaster(deck) }, led = Metal.Success, ledOn = true,
++                    modifier = Modifier.weight(1f).fillMaxHeight(),
++                ) { Text("ENVIAR AO SOM", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false) }
++            }
++        }
+         val neural by vm.neural.collectAsStateWithLifecycle()
+         if (!neural.ready) {
+             // sem o modelo, os stems usam o separador comum (som bem pior): oferece o download aqui mesmo
+@@ -815,17 +854,17 @@
+         }
+         Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+             for (st in 0..3) {
+-                val g = ui.stemGains[st]
++                val g = if (cue) ui.cueStemGains[st] else ui.stemGains[st]
+                 val c = STEM_COLORS[st]
+                 Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                     MetalFader(
+-                        value = g, onChange = { vm.setStemGain(deck, st, it) }, accent = if (ready) c else Color(0xFF3A4046), fill = true,
++                        value = g, onChange = { if (cue) vm.setCueStemGain(deck, st, it) else vm.setStemGain(deck, st, it) }, accent = if (ready) c else Color(0xFF3A4046), fill = true,
+                         description = "Volume do stem ${STEM_NAMES[st]} do deck $name",
+                         modifier = Modifier.fillMaxWidth().weight(1f),
+                     )
+                     MetalButton(
+                         description = "${if (g > 0.5f) "Cortar" else "Voltar"} ${STEM_NAMES[st]} do deck $name",
+-                        onPress = { vm.toggleStem(deck, st) }, led = c, ledOn = ready && g > 0.5f,
++                        onPress = { if (cue) vm.toggleCueStem(deck, st) else vm.toggleStem(deck, st) }, led = c, ledOn = ready && g > 0.5f,
+                         modifier = Modifier.fillMaxWidth().height(30.dp),
+                     ) {
+                         Text(STEM_NAMES[st].take(3), color = if (ready && g > 0.5f) Color(0xFF101317) else Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+@@ -835,10 +874,10 @@
+         }
+         Row(Modifier.fillMaxWidth().height(28.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+             for (st in 0..3) {
+-                val only = ready && ui.stemGains.withIndex().all { (i, gg) -> if (i == st) gg > 0.99f else gg < 0.01f }
++                val only = ready && (if (cue) ui.cueStemGains else ui.stemGains).withIndex().all { (i, gg) -> if (i == st) gg > 0.99f else gg < 0.01f }
+                 MetalButton(
+                     description = "Solo ${STEM_NAMES[st]} do deck $name: só ele toca; aperte de novo para voltar",
+-                    onPress = { vm.stemSolo(deck, st) }, led = STEM_COLORS[st], ledOn = only,
++                    onPress = { if (cue) vm.cueStemSolo(deck, st) else vm.stemSolo(deck, st) }, led = STEM_COLORS[st], ledOn = only,
+                     modifier = Modifier.weight(1f).fillMaxHeight(),
+                 ) { Text("SÓ " + STEM_NAMES[st].take(3), color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false) }
+             }
+@@ -847,7 +886,7 @@
+             val presets = listOf("ACAPELLA" to 1, "INSTR." to 2, "BATERIA" to 3, "TUDO" to 0)
+             val desc = listOf("Acapella do deck $name: só a voz", "Instrumental do deck $name: tira a voz", "Só a bateria do deck $name", "Todos os stems do deck $name de volta")
+             presets.forEachIndexed { i, (label, code) ->
+-                MetalButton(description = desc[i], onPress = { vm.stemPreset(deck, code) }, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                MetalButton(description = desc[i], onPress = { if (cue) vm.cueStemPreset(deck, code) else vm.stemPreset(deck, code) }, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                     Text(label, color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                 }
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -662,7 +662,7 @@
+                     if (auto && k != null && dist <= 2 && !shaky && dn.energy >= 0f && dc.energy >= 0f) {
+                         val dE = dn.energy - dc.energy
+                         when {
+-                            dE > 0.25f && st != Style.STEMS && dropOf(dn, k) > 0 -> if (playedCount % 2 == 0) Style.DROP else Style.RISER
++                            dE > 0.25f && st == Style.EQ -> Style.EQ      // subida de energia: mistura longa e suave (DROP e RISER, de corte seco, só se você escolher)
+                             dE < -0.25f && st == Style.EQ -> if (playedCount % 2 == 0) Style.FILTER else Style.WASH
+                             st == Style.EQ && playedCount % 4 == 3 -> Style.FILTERX      // variedade: de vez em quando o filtro cruzado
+                             else -> st
+@@ -1163,7 +1163,7 @@
+                     vm.toggleLoop(cur, 4)
+                 }
+             }
+-            val s = (t * t * (3 - 2 * t)).toFloat()
++            val s = (t * t * t * (t * (t * 6 - 15) + 10)).toFloat()   // curva suave nas pontas (sem arrancada nem freada brusca)
+             when (style) {
+                 Style.EQ -> {
+                     // Troca de graves de DJ: a que entra sobe depressa, SEM graves, e fica ao lado da que sai (as duas
+@@ -1214,8 +1214,8 @@
+                     vm.setEq(other, 0, 0.5f)
+                 }
+                 Style.ECHO -> {
+-                    val fast = (t / 0.6).coerceIn(0.0, 1.0)
+-                    vm.setCrossfader(curSide + (nextSide - curSide) * (fast * fast * (3 - 2 * fast)).toFloat())
++                    val fast = (t / 0.8).coerceIn(0.0, 1.0)
++                    vm.setCrossfader(curSide + (nextSide - curSide) * (fast * fast * fast * (fast * (fast * 6 - 15) + 10)).toFloat())
+                     vm.setEq(other, 0, 0.5f)
+                 }
+                 Style.REVERB -> {
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -141,6 +141,9 @@
+     val stemProgress: Float = -1f,
+     /** Ganho de voz, bateria, baixo e melodia (0..1). */
+     val stemGains: List<Float> = listOf(1f, 1f, 1f, 1f),
++    /** ENSAIAR NO FONE: os stems abaixo mexem só no fone (o som geral não muda) até ENVIAR AO SOM. */
++    val cueStems: Boolean = false,
++    val cueStemGains: List<Float> = listOf(1f, 1f, 1f, 1f),
+     /** A área do prato mostra o painel de stems. */
+     val stemsOpen: Boolean = false,
+     /** Tom deslocado em semitons (-12..12), sem mudar o andamento. */
+@@ -2236,6 +2239,63 @@
+         setDeck(deck) { it.copy(stemGains = gains) }
+     }
+ 
++    /** ENSAIAR NO FONE: liga/desliga. Ligado, o fone do deck passa a tocar com os stems abaixo e o som geral fica como está. */
++    fun toggleCueStems(deck: Int) {
++        val d = _decks.value[deck]
++        if (d.cueStems) {
++            NativeEngine.nativeSetCueStemMode(deck, false)
++            setDeck(deck) { it.copy(cueStems = false) }
++            say("Ensaio no fone desligado: o fone toca o mesmo que o som geral.")
++            return
++        }
++        if (!d.stemsReady) { setStemGain(deck, 0, 1f); return }   // explica por que ainda não dá
++        val start = d.stemGains
++        start.forEachIndexed { i, g -> NativeEngine.nativeSetCueStemGain(deck, i, g) }
++        NativeEngine.nativeSetCueStemMode(deck, true)
++        setDeck(deck) { it.copy(cueStems = true, cueStemGains = start) }
++        if (!d.cueOn) toggleHeadphoneCue(deck)
++        say("Ensaiando no fone: mexa nos stems, só você ouve. ENVIAR AO SOM passa para o público.")
++    }
++
++    private fun setCueGains(deck: Int, gains: List<Float>) {
++        gains.forEachIndexed { i, g -> NativeEngine.nativeSetCueStemGain(deck, i, g) }
++        setDeck(deck) { it.copy(cueStemGains = gains) }
++    }
++
++    fun setCueStemGain(deck: Int, stem: Int, gain: Float) {
++        if (stem !in 0..3) return
++        setCueGains(deck, _decks.value[deck].cueStemGains.mapIndexed { i, old -> if (i == stem) gain.coerceIn(0f, 1f) else old })
++    }
++
++    fun toggleCueStem(deck: Int, stem: Int) {
++        val g = _decks.value[deck].cueStemGains.getOrNull(stem) ?: return
++        setCueStemGain(deck, stem, if (g > 0.5f) 0f else 1f)
++    }
++
++    fun cueStemSolo(deck: Int, stem: Int) {
++        if (stem !in 0..3) return
++        val isSolo = _decks.value[deck].cueStemGains.withIndex().all { (i, g) -> if (i == stem) g > 0.99f else g < 0.01f }
++        setCueGains(deck, List(4) { if (isSolo || it == stem) 1f else 0f })
++    }
++
++    fun cueStemPreset(deck: Int, preset: Int) = setCueGains(deck, when (preset) {
++        1 -> listOf(1f, 0f, 0f, 0f)
++        2 -> listOf(0f, 1f, 1f, 1f)
++        3 -> listOf(0f, 1f, 0f, 0f)
++        else -> listOf(1f, 1f, 1f, 1f)
++    })
++
++    /** ENVIAR AO SOM: o que você ensaiou no fone vira o som geral (os stems do som geral recebem os ganhos do ensaio) e o ensaio termina. */
++    fun sendCueStemsToMaster(deck: Int) {
++        val d = _decks.value[deck]
++        if (!d.cueStems) return
++        val g = d.cueStemGains
++        g.forEachIndexed { i, v -> NativeEngine.nativeSetStemGain(deck, i, v) }
++        NativeEngine.nativeSetCueStemMode(deck, false)
++        setDeck(deck) { it.copy(stemGains = g, cueStems = false) }
++        say("Enviado ao som geral.")
++    }
++
+     /** Um deck separa de cada vez: dois ao mesmo tempo disputam o processador com a interface. */
+     private val stemLock = kotlinx.coroutines.sync.Mutex()
+ 
+@@ -2300,14 +2360,14 @@
+     /** Com o aparelho parado (carregando ou com bateria acima de 60%), separa a biblioteca aos poucos (favoritas e mais recentes primeiro). */
+     private fun startLibraryPreSeparation() {
+         viewModelScope.launch(Dispatchers.IO) {
+-            delay(90_000)
++            delay(8_000)   // antes eram 90 s: a biblioteca começa a ser separada logo que o app abre
+             val isEmu = android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.MODEL.contains("sdk", true)
+             if (isEmu) return@launch
+             while (isActive) {
+-                delay(20_000)
++                delay(4_000)
+                 if (!outPrefs.getBoolean("pre_stems", true)) continue
+                 if (!_neural.value.ready || !_neural.value.on) continue
+-                if (!isCharging() && batteryPercent() < 60) continue      // sem tomada, só com bateria boa
++                if (!isCharging() && batteryPercent() < 35) continue      // sem tomada, só com bateria razoável
+                 if (_decks.value.any { it.playing || it.loading || it.stemProgress in 0f..0.999f }) continue
+                 if (preJob?.isActive == true) continue
+                 val ctx = getApplication<Application>()
+@@ -3040,12 +3100,12 @@
+     private val displayPrefsLoaded: Boolean = run {
+         DisplayPrefs.keyLetters = outPrefs.getBoolean("key_letters", false)
+         DisplayPrefs.keyOpen = outPrefs.getBoolean("key_open", false)
+-        DisplayPrefs.remaining = outPrefs.getBoolean("remaining", false)
++        DisplayPrefs.timeMode = outPrefs.getInt("time_mode", if (outPrefs.getBoolean("remaining", false)) 1 else 0).coerceIn(0, 4)
+         DisplayPrefs.waveStyle = outPrefs.getInt("wave_style", 5).coerceIn(0, 11)
+         DisplayPrefs.waveType = outPrefs.getInt("wave_type", 0).coerceIn(0, 5)
+         viewModelScope.launch {
+-            androidx.compose.runtime.snapshotFlow { listOf(if (DisplayPrefs.keyLetters) 1 else 0, if (DisplayPrefs.remaining) 1 else 0, DisplayPrefs.waveStyle, DisplayPrefs.waveType, if (DisplayPrefs.keyOpen) 1 else 0) }
+-                .collect { (k, r, w, t, o) -> outPrefs.edit().putBoolean("key_open", o == 1).putBoolean("key_letters", k == 1).putBoolean("remaining", r == 1).putInt("wave_style", w).putInt("wave_type", t).apply() }
++            androidx.compose.runtime.snapshotFlow { listOf(if (DisplayPrefs.keyLetters) 1 else 0, DisplayPrefs.timeMode, DisplayPrefs.waveStyle, DisplayPrefs.waveType, if (DisplayPrefs.keyOpen) 1 else 0) }
++                .collect { (k, r, w, t, o) -> outPrefs.edit().putBoolean("key_open", o == 1).putBoolean("key_letters", k == 1).putInt("time_mode", r).putInt("wave_style", w).putInt("wave_type", t).apply() }
+         }
+         true
+     }
+@@ -3895,7 +3955,7 @@
+         slipFrom[deck] = null
+         setDeck(deck) {
+             it.copy(loading = true, loadProgress = 0f, title = row.title, artist = row.artist, stemProgress = -1f,
+-                stemGains = listOf(1f, 1f, 1f, 1f), reverse = false, keyShift = 0, syncLock = false, rollBeats = 0f, analyzing = false)
++                stemGains = listOf(1f, 1f, 1f, 1f), cueStems = false, cueStemGains = listOf(1f, 1f, 1f, 1f), reverse = false, keyShift = 0, syncLock = false, rollBeats = 0f, analyzing = false)
+         }
+         say("Carregando no deck ${deckName(deck)}…")
+         decodeJobs[deck] = viewModelScope.launch {
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -119,6 +119,8 @@
+     @JvmStatic external fun nativeStemProgress(deck: Int): Float
+     /** stem: 0 voz, 1 bateria, 2 baixo, 3 resto (melodia). Ganho 0..1. */
+     @JvmStatic external fun nativeSetStemGain(deck: Int, stem: Int, gain: Float)
++    @JvmStatic external fun nativeSetCueStemGain(deck: Int, stem: Int, gain: Float)
++    @JvmStatic external fun nativeSetCueStemMode(deck: Int, on: Boolean)
+     @JvmStatic external fun nativeSetStemStrength(s: Float)
+     /** Ganho de entrada do deck (auto-gain), 0..4, 1 = sem mudança. */
+     @JvmStatic external fun nativeSetTrim(deck: Int, gain: Float)
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1848,3 +1848,11 @@
+ 2e9ef468	设备
+ d89d7e26	两者
+ cbd7390e	学习 PAD MODE 和打击垫
++76f1e2fe	已播放
++a256d083	剩余
++357b23ee	总长
++c8b94743	结束于
++c10134a9	小节
++44aa0703	耳机试听
++d14b3826	耳机试听中
++3a94a6db	发送到主输出
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1848,3 +1848,11 @@
+ 2e9ef468	DISPOSITIVO
+ d89d7e26	ENTRAMBI
+ cbd7390e	INSEGNA PAD MODE E PAD
++76f1e2fe	TRASCORSO
++a256d083	RIMASTO
++357b23ee	TOTALE
++c8b94743	FINE ALLE
++c10134a9	BATTUTA
++44aa0703	PROVA IN CUFFIA
++d14b3826	PROVA IN CUFFIA…
++3a94a6db	INVIA ALL'AUDIO
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1848,3 +1848,11 @@
+ 2e9ef468	DEVICE
+ d89d7e26	BOTH
+ cbd7390e	TEACH PAD MODE AND PADS
++76f1e2fe	ELAPSED
++a256d083	REMAINING
++357b23ee	TOTAL
++c8b94743	ENDS AT
++c10134a9	BAR
++44aa0703	PREVIEW IN HEADPHONES
++d14b3826	PREVIEWING IN HEADPHONES
++3a94a6db	SEND TO MAIN OUT
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1848,3 +1848,11 @@
+ 2e9ef468	本体
+ d89d7e26	両方
+ cbd7390e	PADモードとパッドを教える
++76f1e2fe	経過
++a256d083	残り
++357b23ee	全長
++c8b94743	終了時刻
++c10134a9	小節
++44aa0703	ヘッドホンで試聴
++d14b3826	ヘッドホンで試聴中
++3a94a6db	メインへ送る
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1848,3 +1848,11 @@
+ 2e9ef468	APPAREIL
+ d89d7e26	LES DEUX
+ cbd7390e	APPRENDRE PAD MODE ET PADS
++76f1e2fe	ÉCOULÉ
++a256d083	RESTANT
++357b23ee	TOTAL
++c8b94743	FIN À
++c10134a9	MESURE
++44aa0703	ÉCOUTER AU CASQUE
++d14b3826	ÉCOUTE AU CASQUE
++3a94a6db	ENVOYER AU SON
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1848,3 +1848,11 @@
+ 2e9ef468	DISPOSITIVO
+ d89d7e26	LOS DOS
+ cbd7390e	ENSEÑAR PAD MODE Y PADS
++76f1e2fe	TRANSCURRIDO
++a256d083	RESTANTE
++357b23ee	TOTAL
++c8b94743	TERMINA A LAS
++c10134a9	COMPÁS
++44aa0703	ENSAYAR EN AURICULARES
++d14b3826	ENSAYANDO EN AURICULARES
++3a94a6db	ENVIAR AL SONIDO
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -491,6 +491,8 @@
+ }
+ JNI(void, nativeSetStemStrength)(JNIEnv*, jclass, jfloat s) { engine().setStemStrength(s); }
+ JNI(void, nativeSetStemGain)(JNIEnv*, jclass, jint deck, jint stem, jfloat gain) { engine().setStemGain(deck, stem, gain); }
++JNI(void, nativeSetCueStemGain)(JNIEnv*, jclass, jint deck, jint stem, jfloat gain) { engine().setCueStemGain(deck, stem, gain); }
++JNI(void, nativeSetCueStemMode)(JNIEnv*, jclass, jint deck, jboolean on) { engine().setCueStemMode(deck, on == JNI_TRUE); }
+ JNI(void, nativeSetTrim)(JNIEnv*, jclass, jint deck, jfloat gain) { engine().setTrim(deck, gain); }
+ // Volume médio da faixa em dBFS (0 = não medido).
+ JNI(jfloat, nativeAnalyzeLoudness)(JNIEnv*, jclass, jlong track) {
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -89,6 +89,10 @@
+   // Stems: ganho de 0 a 1 de cada parte (0 voz, 1 bateria, 2 baixo, 3 resto). Só tem efeito depois que a
+   // faixa tiver stems separados (Track::stemsReady). Todos em 1 = som original exato.
+   void setStemGain(int deck, int stem, float gain);
++  // Pré-escuta dos stems: com o modo ligado e o fone do deck ligado, o FONE toca a música com ganhos de stem próprios
++  // (ensaio: ouvir com e sem a voz, por exemplo) e o som geral não muda. 0 voz, 1 bateria, 2 baixo, 3 resto.
++  void setCueStemGain(int deck, int stem, float gain);
++  void setCueStemMode(int deck, bool on);
+   // Força da remoção dos stems: 0 = exata (sem sobre-subtração), 0.5 = normal, 1 = forte (tira até 50% a mais).
+   void setStemStrength(float s) { stemOver_.store(0.5f * std::min(1.f, std::max(0.f, s)), std::memory_order_relaxed); }
+   // Muda o tom em semitons (-12..12) sem mudar o andamento.
+@@ -155,7 +159,7 @@
+   float micPeak() const { return micPeak_.load(std::memory_order_relaxed); }
+ 
+  private:
+-  enum class CmdType : uint8_t { Play, Pause, Cue, Seek, Volume, Crossfader, Master, Load, Rate, Eq, Filter, LoopOn, LoopOff, Fx, KeyLock, Scratch, HpCue, HpLevel, HpMix, PlaySynced, SampLoad, SampPlay, SampStop, SampVol, SampRate, StemGain, KeyShift, Trim, XfCurve, ScratchMove, Nudge, MicOn, MicGain, Talkover, Censor };
++  enum class CmdType : uint8_t { Play, Pause, Cue, Seek, Volume, Crossfader, Master, Load, Rate, Eq, Filter, LoopOn, LoopOff, Fx, KeyLock, Scratch, HpCue, HpLevel, HpMix, PlaySynced, SampLoad, SampPlay, SampStop, SampVol, SampRate, StemGain, KeyShift, Trim, XfCurve, ScratchMove, Nudge, MicOn, MicGain, Talkover, Censor, CueStemGain, CueStemMode };
+   struct Cmd {
+     CmdType type = CmdType::Play;
+     uint8_t deck = 0;
+@@ -225,6 +229,9 @@
+     float stemSm[4] = {1.f, 1.f, 1.f, 1.f};
+     const int16_t* stemPtr = nullptr;   // válido durante o bloco
+     float stemC[4] = {1.f, 0.f, 0.f, 0.f};   // [resto, voz, bateria, baixo] já combinados
++    float cueStemTarget[4] = {1.f, 1.f, 1.f, 1.f};   // ganhos dos stems só para o fone (modo ensaio)
++    float cueStemSm[4] = {1.f, 1.f, 1.f, 1.f};
++    bool cueStemOn = false;
+     bool stemActive = false;
+     float keyShift = 0.f;               // semitons
+     float grainP = 1.f;                 // velocidade de leitura dos grãos (tom)
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -277,6 +277,18 @@
+   currentS_[slot].reset();
+ }
+ 
++void Engine::setCueStemGain(int deck, int stem, float gain) {
++  if (deck < 0 || deck >= kDecks || stem < 0 || stem > 3) return;
++  Cmd c; c.type = CmdType::CueStemGain; c.deck = static_cast<uint8_t>(deck); c.i = stem; c.f = clamp01(gain);
++  send(c);
++}
++
++void Engine::setCueStemMode(int deck, bool on) {
++  if (deck < 0 || deck >= kDecks) return;
++  Cmd c; c.type = CmdType::CueStemMode; c.deck = static_cast<uint8_t>(deck); c.i = on ? 1 : 0;
++  send(c);
++}
++
+ void Engine::setStemGain(int deck, int stem, float gain) {
+   if (deck < 0 || deck >= kDecks || stem < 0 || stem > 3) return;
+   Cmd c; c.type = CmdType::StemGain; c.deck = static_cast<uint8_t>(deck); c.i = stem; c.f = clamp01(gain);
+@@ -424,8 +436,9 @@
+     switch (c.type) {
+       case CmdType::Load:
+         D.track = c.track;
+-        for (int k = 0; k < 4; ++k) { D.stemTarget[k] = 1.f; D.stemSm[k] = 1.f; }
++        for (int k = 0; k < 4; ++k) { D.stemTarget[k] = 1.f; D.stemSm[k] = 1.f; D.cueStemTarget[k] = 1.f; D.cueStemSm[k] = 1.f; }
+         D.stemActive = false;
++        D.cueStemOn = false;
+         D.scratch = false;          // carregar outra música solta o prato (reverso, scratch)
+         D.scratchVel = 0.f;
+         D.scratchPos = false;
+@@ -515,6 +528,12 @@
+       case CmdType::StemGain:
+         D.stemTarget[c.i & 3] = c.f;
+         break;
++      case CmdType::CueStemGain:
++        D.cueStemTarget[c.i & 3] = c.f;
++        break;
++      case CmdType::CueStemMode:
++        D.cueStemOn = c.i != 0;
++        break;
+       case CmdType::KeyShift:
+         {
+           const bool was = D.keyLock || D.keyShift != 0.f;
+@@ -914,8 +933,11 @@
+       }
+ 
+       float l = 0.f, r = 0.f;
++      double cuePos = -1.0;   // posição lida neste quadro e ganho de tocar, para a pré-escuta dos stems
++      float cueG = 0.f;
+       if (D.track && D.playGain > 0.f) {
+         const int64_t frames = D.track->frames;
++        cuePos = D.pos;
+         float step = scr ? D.scratchSm : D.rateSm;
+         if (!scr && D.nudgeLeft != 0.0) {   // empurrão do prato: espalha o desvio em ~15 ms
+           const double part = D.nudgeLeft * nudgeCoef_;
+@@ -1012,6 +1034,7 @@
+           }
+         }
+         const float g = scr ? D.playGain * D.scratchGain : D.playGain;
++        cueG = g;
+         l *= g;
+         r *= g;
+       }
+@@ -1061,7 +1084,40 @@
+       }
+ 
+       for (int s = 0; s < kFxSlots; ++s) D.fx[s].process(l, r, smoothCoef_);
+-      if (D.cueOn) { cueL += l; cueR += r; }   // pré-escuta: antes do fader e do crossfader
++      if (D.cueOn) {   // pré-escuta: antes do fader e do crossfader
++        float cl = l, cr = r;
++        if (D.cueStemOn) {
++          for (int k = 0; k < 4; ++k) {
++            D.cueStemSm[k] += (D.cueStemTarget[k] - D.cueStemSm[k]) * smoothCoef_;
++            if (std::fabs(D.cueStemTarget[k] - D.cueStemSm[k]) < 1e-5f) D.cueStemSm[k] = D.cueStemTarget[k];
++          }
++          if (D.track && cuePos >= 0.0 && D.track->stemsReady.load(std::memory_order_acquire)) {
++            // mistura própria do fone: a posição vem do som geral (sem equalizador nem efeitos neste caminho)
++            const float gO = D.cueStemSm[3];
++            const float over = stemOver_.load(std::memory_order_relaxed);
++            auto eff = [gO, over](float g) { return g - over * (1.f - g) * gO; };
++            const float c1 = eff(D.cueStemSm[0]) - gO, c2 = eff(D.cueStemSm[1]) - gO, c3 = eff(D.cueStemSm[2]) - gO;
++            const int64_t fr = D.track->frames;
++            const int64_t i0 = static_cast<int64_t>(cuePos);
++            if (i0 >= 0 && i0 + 1 < fr) {
++              const float k16 = 1.0f / 32768.0f;
++              const float fq = static_cast<float>(cuePos - static_cast<double>(i0));
++              const int16_t* pcm = D.track->pcm.data();
++              const int16_t* st = D.track->stemPcm.data();
++              float v[2][2];
++              for (int q = 0; q < 2; ++q) {
++                const int64_t i = i0 + q;
++                const int16_t* s = st + 6 * i;
++                v[q][0] = gO * pcm[2 * i] * k16 + (c1 * s[0] + c2 * s[2] + c3 * s[4]) * k16;
++                v[q][1] = gO * pcm[2 * i + 1] * k16 + (c1 * s[1] + c2 * s[3] + c3 * s[5]) * k16;
++              }
++              cl = (v[0][0] + (v[1][0] - v[0][0]) * fq) * cueG;
++              cr = (v[0][1] + (v[1][1] - v[0][1]) * fq) * cueG;
++            }
++          }
++        }
++        cueL += cl; cueR += cr;
++      }
+ 
+       D.volSm += (D.vol - D.volSm) * smoothCoef_;
+       D.trimSm += (D.trim - D.trimSm) * smoothCoef_;
