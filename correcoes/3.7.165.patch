@@ -1,0 +1,82 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1306,7 +1306,9 @@
+                     val nx = adjPlan.next
+                     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                         Text(
+-                            if (adjState.mixing) "MIXANDO · ${adjPlan.style} · ${adjPlan.beats} bat" else "AUTO DJ · PRÓXIMA",
++                            if (adjState.mixing) "MIXANDO · ${adjPlan.style} · ${adjPlan.beats} bat"
++                            else if (adjState.waitSec >= 0) "AUTO DJ · TROCA EM ${adjState.waitSec / 60}:${"%02d".format(adjState.waitSec % 60)}"
++                            else "AUTO DJ · PRÓXIMA",
+                             color = Metal.DeckA, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, maxLines = 1,
+                         )
+                         if (nx != null) Text(
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -356,7 +356,7 @@
+     fun toggleAutoKey() { _autoKey.value = !_autoKey.value; prefs.edit().putBoolean("autoKey", _autoKey.value).apply() }
+ 
+ 
+-    data class State(val active: Boolean = false, val status: String = "", val mixing: Boolean = false, val held: Boolean = false)
++    data class State(val active: Boolean = false, val status: String = "", val mixing: Boolean = false, val held: Boolean = false, val waitSec: Int = -1)
+ 
+     private val _state = MutableStateFlow(State())
+     val state: StateFlow<State> = _state.asStateFlow()
+@@ -444,9 +444,9 @@
+         "${AppViewModel.deckName(i)}:" + if (!d.loaded) "vazio" else (if (d.playing) "toca" else "parado") + "@${(vm.live.value.decks[i].positionFrames / NativeEngine.SAMPLE_RATE)}s"
+     }
+ 
+-    private fun status(text: String, mixing: Boolean = false) {
++    private fun status(text: String, mixing: Boolean = false, waitSec: Int = -1) {
+         app.djfusion.SessionLog.status(text)
+-        _state.value = State(true, text, mixing)
++        _state.value = State(true, text, mixing, waitSec = waitSec)
+     }
+ 
+     // ----------------------------------------------------------------- laço principal
+@@ -748,6 +748,7 @@
+                 status(
+                     if (held) "Em espera: você pausou. Aperte PLAY para continuar"
+                     else "Próxima: ${next.title} · ${_plan.value.next?.compat ?: 50}% compatível (${keyText(dn)}, ${bpmText(dn)}, ${styleName(style)}) · entra em ${waitSec.coerceAtLeast(0.0).toInt()} s",
++                    waitSec = if (held) -1 else waitSec.coerceAtLeast(0.0).toInt(),
+                 )
+                 if (ended || waitSec <= 0.012) break
+                 if (replaceWith != null && waitSec > 4.0) break
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -3962,6 +3962,7 @@
+             val result = TrackDecoder.decode(getApplication(), Uri.parse(row.uri), deck) { p ->
+                 setDeck(deck) { it.copy(loadProgress = p) }
+             }
++            var stemJobRef: kotlinx.coroutines.Job? = null
+             when (result) {
+                 is DecodeResult.Ready -> try {
+                     val h = result.trackHandle
+@@ -3999,6 +4000,9 @@
+                     applyTrim(deck)
+                     setKeyShift(deck, keyPrefs.getInt("t${row.id}", 0))
+                     say(if (complete) "${row.title} pronta no deck ${deckName(deck)}." else "${row.title} pronta no deck ${deckName(deck)} (analisando andamento e tom…).")
++                    // 2a) stems começam JÁ, ao mesmo tempo que a análise (antes esperavam a análise terminar e só então começavam)
++                    val stemJob = launch(Dispatchers.Default) { separateStems(deck, h) }
++                    stemJobRef = stemJob
+                     // 2) o que falta (andamento, tom, energia, volume) em segundo plano, sem segurar o deck
+                     val result2 = withContext(Dispatchers.Default) {
+                         NeuralStems.workPriority()
+@@ -4037,10 +4041,11 @@
+                     applyAutoCues(deck)
+                     refreshAutoSamples(deck)
+                     if (!complete) say("${row.title}: ${if (a.bpm > 0) String.format(java.util.Locale.ROOT, "%.1f BPM", a.bpm) else "sem andamento"}${_decks.value[deck].key?.let { k -> ", tom ${k.code}" } ?: ""}.")
+-                    // 3) stems por último (demora mais)
+-                    separateStems(deck, h)
++                    // 3) espera os stems terminarem (a faixa só é solta depois, no finally)
++                    stemJob.join()
+                 } finally {
+-                    // sempre solta a referência nativa, mesmo se a carga for cancelada no meio da análise
++                    // sempre solta a referência nativa, mesmo se a carga for cancelada no meio da análise (antes para os stems)
++                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { stemJobRef?.cancelAndJoin() }
+                     NativeEngine.nativeFreeTrack(result.trackHandle)
+                 }
+ 

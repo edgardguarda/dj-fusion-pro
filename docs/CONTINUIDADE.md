@@ -64,3 +64,9 @@ Biblioteca: botão "LIMPAR TUDO" (com confirmação na própria tela; `LibraryDb
 - AUTO DJ mais suave: curva de mixagem mais suave (smootherstep), ECHO mais lento, DROP/RISER (corte seco) deixam de ser escolhidos sozinhos por salto de energia (só se o DJ escolher).
 Nada disso foi testado em aparelho físico.
 - Stems automáticos: a pré-separação da biblioteca começa 8 s após abrir o app (era 90 s), confere a cada 4 s (era 20 s) e só exige bateria ≥ 35% sem tomada (era 60%). Continua parando enquanto um deck toca (para não falhar o áudio). Ganho não medido em aparelho.
+
+## 3.7.165
+3.7.164 verde (re-execução: a 1ª falhou só porque a imagem do emulador baixou corrompida). 3.7.165:
+- Stems começam junto com a análise ao carregar a música (antes esperavam a análise acabar); o `finally` da carga cancela e espera os stems antes de soltar a faixa nativa. Risco a observar na CI: análise e separação lendo a mesma faixa ao mesmo tempo.
+- AUTO DJ: contagem regressiva "TROCA EM m:ss" na DJ LIVE (`AutoDj.State.waitSec`).
+Ainda faltam, dependendo de dados do aparelho: LED do PAD MODE, números dos pads e do botão CC28 da Party Mix Live, causa do fone/alto-falante (RELATÓRIO do dono). Nada testado em aparelho físico.
