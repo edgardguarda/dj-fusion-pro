@@ -96,3 +96,7 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 - Assinatura mensal pela Play (`license/LicenseLogic.kt`, `LicenseManager.kt`, `ui/Paywall.kt`), ligada só com `DJ_LICENSE=1` (workflow `publicar-play.yml`, manual). Guia: `docs/ASSINATURA_PASSO_A_PASSO.md`. Compilação desta parte **não foi testada** (sem SDK local): conferir no CI. Teste grátis da Play tem mínimo de 3 dias (o dono pediu 2).
 - Pendentes que dependem de dados do aparelho: Party Mix Live (CCs dos botões BASS/TREBLE/FILTER/LEVEL, notas dos pads e LEDs, falante da controladora), velocidade dos stems.
 - Repositório está PÚBLICO por escolha do dono (espaço de CI); a chave antiga `assinatura-edgard.p12` está dentro do projeto.zip: nunca usar na Play.
+
+## 3.7.170 (LOCAL, ainda NÃO enviado ao GitHub — dono quer um único envio no fim)
+- Relógio do deck pisca em vermelho nos últimos 15 s com o deck tocando.
+- Lista de sugestões (arquivo colado 17/12 18:32): já existem EQ KILL (MIDI: `eqKill`), medidor de fase no "pronto para entrar", ajuste de grade/downbeat, monitor MIDI, backup de MIDI/macros/perfis. Faltam: KILL na tela, botão de loop de emergência, fila editável do AUTO DJ, filtros combinados na biblioteca, exportar/importar mapa MIDI avulso.

@@ -1,0 +1,22 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -285,13 +285,17 @@
+         }
+         else -> formatTimeTenths(framesToMs(pos))
+     }
++    // aviso de fim de música: nos últimos 15 s (com o deck tocando) o relógio pisca em vermelho, em qualquer modo
++    val leftSec = if (ui.loaded && length > 0) (length - pos) / (48000.0 * ui.rate.coerceAtLeast(0.1f)) else 999.0
++    val ending = ui.playing && leftSec in 0.0..15.0
++    val shownColor = if (ending && ((length - pos) / 24000L) % 2L == 0L) Color(0xFFFF4D4D) else color
+     val next = { 
+         DisplayPrefs.timeMode = (DisplayPrefs.timeMode + 1) % DisplayPrefs.TIME_MODE_NAMES.size
+         vm.say("Visor de tempo: ${DisplayPrefs.TIME_MODE_NAMES[DisplayPrefs.timeMode]}. Toque de novo para trocar.")
+     }
+     Text(
+         text,
+-        color = color, fontSize = sizeSp.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1,
++        color = shownColor, fontSize = sizeSp.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1,
+         modifier = modifier
+             .semantics { contentDescription = "Tempo do deck: toque para trocar entre tocado, restante, total, hora do fim e compasso"; role = Role.Button; onClick { next(); true } }
+             .pointerInput(Unit) { detectTapGestures(onTap = { next() }) },
