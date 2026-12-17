@@ -80,3 +80,8 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 - AUTO DJ: entrada alinhada à FRASE de 8 batidas (antes compasso de 4) fora dos casos de drop/ponto manual.
 - Ajustes › Sobre › AVISOS IMPORTANTES (compatibilidade, audição, direitos autorais, uso ao vivo, IA, luz piscando, privacidade) — revisar com advogado. `docs/SEGURANCA_E_LICENCA.md`: plano do teste de 5 dias e proteção.
 - NÃO feito nesta rodada (pedido pelo dono): skins/ondas novas e configuráveis, idiomas russo e outros (1858 textos por idioma), mais opções de pitch/controle, revisão profunda do motor do AUTO DJ (precisa do relatório do aparelho), Play Billing/teste de 5 dias (depende de decisão e do Play Console).
+
+## 3.7.168 (preparada; enviar só depois da CI da 3.7.167)
+- 15 skins novas (depois da PERSONALIZADA, que continua no índice 13: `Metal.CUSTOM_INDEX`; a skin salva de quem já usa não muda). i18n add23.
+- Ondas: 9 paletas novas (NEON, PÔR DO SOL, MAR, ARCO-ÍRIS, MATRIX, ROSA E AZUL, OURO, BRASA, ESCOLHER COR), `ESCOLHER COR` com duas barras (graves/agudos) e ALTURA DAS ONDAS (70/100/130/160%) — `DisplayPrefs.waveStyle` 0..20, `waveGainPct`, `waveHueLo/Hi`, salvos em `outPrefs`. Corrigido: restaurar perfil limitava o estilo da onda a 0..5. i18n add24.
+- AUTO DJ (estilo EQ): troca dos graves em 2 batidas com curva suave (antes 1, linear) e a que sai desaparece em 3 a 8 batidas com curva suave (antes 2 a 4, linear). Qualidade do som não medida em aparelho.
