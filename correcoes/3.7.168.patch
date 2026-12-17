@@ -36,9 +36,12 @@ diff --git a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt b/app/src/main/java/
 diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
 --- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
 +++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
-@@ -415,6 +415,45 @@
+@@ -413,8 +413,47 @@
+                 "ROXO E ROSA" to "Ondas roxas nos graves, rosa nos médios e rosa claro nos agudos",
+                 "FOGO" to "Ondas vermelhas nos graves, laranja nos médios e amarelo claro nos agudos",
              ),
-             if (DisplayPrefs.waveStyle >= 9) DisplayPrefs.waveStyle - 9 else -1,
+-            if (DisplayPrefs.waveStyle >= 9) DisplayPrefs.waveStyle - 9 else -1,
++            if (DisplayPrefs.waveStyle in 9..11) DisplayPrefs.waveStyle - 9 else -1,
          ) { DisplayPrefs.waveStyle = 9 + it }
 +        ChoiceRow(
 +            listOf(
