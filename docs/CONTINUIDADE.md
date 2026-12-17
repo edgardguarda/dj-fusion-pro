@@ -90,3 +90,9 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 - 3.7.168, 2ª/3ª análise (sem rodar CI): as falhas de "sem som" (STEMS COM IA e 4 DECKS) têm como causa provável o deck A parado no FIM da faixa depois do AUTO DJ (ele é o deck que sai quando `cur == 0`) — silêncio medido, não bug de áudio. Os dois passos agora fazem `nativeSeek(0, 8 s)` antes de medir. Hipótese NÃO confirmada pela CI.
 - REGRA DO DONO: não enviar a cada passo nem repetir execuções da CI sem necessidade (gasta minutos do GitHub). Juntar tudo e enviar uma vez.
 - Revisão final antes do envio: corrigido `waveStyle >= 9` na linha VERDE E AMARELO/ROXO E ROSA/FOGO (com os estilos 12..20 novos marcaria índice fora da lista; agora `in 9..11`). Revisados à mão (sem compilador local) todos os trechos Kotlin alterados desde a 3.7.166.
+
+## 3.7.169 (pedido de 17/12 à tarde)
+- Relógio do cabeçalho da onda (`RemainingText`) agora usa os mesmos modos e troca ao toque (antes era um texto fixo "restante").
+- Assinatura mensal pela Play (`license/LicenseLogic.kt`, `LicenseManager.kt`, `ui/Paywall.kt`), ligada só com `DJ_LICENSE=1` (workflow `publicar-play.yml`, manual). Guia: `docs/ASSINATURA_PASSO_A_PASSO.md`. Compilação desta parte **não foi testada** (sem SDK local): conferir no CI. Teste grátis da Play tem mínimo de 3 dias (o dono pediu 2).
+- Pendentes que dependem de dados do aparelho: Party Mix Live (CCs dos botões BASS/TREBLE/FILTER/LEVEL, notas dos pads e LEDs, falante da controladora), velocidade dos stems.
+- Repositório está PÚBLICO por escolha do dono (espaço de CI); a chave antiga `assinatura-edgard.p12` está dentro do projeto.zip: nunca usar na Play.
