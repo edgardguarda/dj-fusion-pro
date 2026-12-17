@@ -103,5 +103,6 @@ Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto par
 ## 3.7.171 (pedido de 17/12 18:40: fazer o que faltou)
 Feito: aba ONDAS (duas ondas empilhadas no mesmo zoom, com as batidas de um deck projetadas no outro); visão geral com faixa colorida das partes (intro/verso/refrão/drop...) e marca laranja do ponto de saída sugerido; botão MARCAR durante a gravação (salva `<set>_marcas.txt`); EDITAR EM LOTE na biblioteca (gênero, andamento ×2/÷2, reanalisar) sobre a lista que está aparecendo.
 Já existia: partes da música (INTRO/VERSO/BREAK/BUILDUP/REFRÃO/SAÍDA/DROP) na onda rolante via `TrackShape.sections` (estimativa pela forma de onda).
+Relógio do deck agora mostra rótulo (TOCADO/FALTA/TOTAL/FIM/COMPASSO/FRASE) antes do valor; aviso "batida incerta" reescrito deixando claro que não é falha.
 Sobra: presets de efeitos só P1-P3 sem nome; edição em lote não muda tom à mão (só reanalisa).
 Compilação não verificada localmente (sem SDK): conferir no CI.

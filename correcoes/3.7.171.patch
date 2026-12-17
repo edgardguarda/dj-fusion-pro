@@ -151,7 +151,17 @@ diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java
 diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
 --- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
 +++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
-@@ -230,6 +230,7 @@
+@@ -42,6 +42,9 @@
+ import androidx.compose.ui.semantics.onClick
+ import androidx.compose.ui.semantics.role
+ import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.text.SpanStyle
++import androidx.compose.ui.text.buildAnnotatedString
++import androidx.compose.ui.text.withStyle
+ import androidx.compose.ui.text.font.FontFamily
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.style.TextOverflow
+@@ -230,6 +233,7 @@
              modifier = Modifier.fillMaxWidth().height(26.dp),
              hotcues = ui.hotcues,
              loop = loopRegion,
@@ -159,7 +169,61 @@ diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/ja
          )
      }
  }
-@@ -1459,6 +1460,7 @@
+@@ -303,28 +307,30 @@
+     val pos = live.value.decks[deck].positionFrames
+     val length = ui.lengthFrames
+     val mode = if (length > 0) DisplayPrefs.timeMode.coerceIn(0, 5) else 0
+-    val text = when {
++    // rótulo (pequeno) + valor: assim dá para saber qual tempo está na tela
++    val label = if (!ui.loaded) "" else when (mode) { 1 -> "FALTA"; 2 -> "TOTAL"; 3 -> "FIM"; 4 -> "COMPASSO"; 5 -> "FRASE"; else -> "TOCADO" }
++    val value = when {
+         !ui.loaded -> "-:--.-"
+         mode == 1 -> "-" + formatTimeTenths(framesToMs(length - pos))
+-        mode == 2 -> "T " + formatTimeTenths(framesToMs(length))
++        mode == 2 -> formatTimeTenths(framesToMs(length))
+         mode == 3 -> {
+             // hora do relógio em que a música acaba, no ritmo em que está tocando (pitch incluído)
+             val ms = framesToMs((length - pos).coerceAtLeast(0)) / ui.rate.coerceAtLeast(0.1f)
+             val c = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MILLISECOND, ms.toInt()) }
+-            String.format(java.util.Locale.ROOT, "FIM %02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
++            String.format(java.util.Locale.ROOT, "%02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
+         }
+         mode == 4 -> {
+-            if (!ui.hasBpm || ui.bpm <= 0.0 || pos < ui.firstBeatFrame) "C --"
++            if (!ui.hasBpm || ui.bpm <= 0.0 || pos < ui.firstBeatFrame) "--"
+             else {
+                 val beats = (pos - ui.firstBeatFrame) / (48000.0 * 60.0 / ui.bpm)
+-                String.format(java.util.Locale.ROOT, "C %d.%d", (beats / 4).toInt() + 1, (beats % 4).toInt() + 1)
++                String.format(java.util.Locale.ROOT, "%d.%d", (beats / 4).toInt() + 1, (beats % 4).toInt() + 1)
+             }
+         }
+         mode == 5 -> {
+-            if (!ui.hasBpm || ui.bpm <= 0.0 || pos < ui.firstBeatFrame) "F --"
++            if (!ui.hasBpm || ui.bpm <= 0.0 || pos < ui.firstBeatFrame) "--"
+             else {
+                 val beats = (pos - ui.firstBeatFrame) / (48000.0 * 60.0 / ui.bpm)
+-                String.format(java.util.Locale.ROOT, "F%d.%d", (beats / 16).toInt() + 1, (beats % 16).toInt() + 1)
++                String.format(java.util.Locale.ROOT, "%d.%d", (beats / 16).toInt() + 1, (beats % 16).toInt() + 1)
+             }
+         }
+         else -> formatTimeTenths(framesToMs(pos))
+@@ -337,8 +343,14 @@
+         DisplayPrefs.timeMode = (DisplayPrefs.timeMode + 1) % DisplayPrefs.TIME_MODE_NAMES.size
+         vm.say("Visor de tempo: ${DisplayPrefs.TIME_MODE_NAMES[DisplayPrefs.timeMode]}. Toque de novo para trocar.")
+     }
++    val shown = buildAnnotatedString {
++        if (label.isNotEmpty()) {
++            withStyle(SpanStyle(fontSize = (sizeSp * 0.55f).sp, fontWeight = FontWeight.Normal)) { append(label + " ") }
++        }
++        append(value)
++    }
+     Text(
+-        text,
++        shown,
+         color = shownColor, fontSize = sizeSp.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1,
+         modifier = modifier
+             .semantics { contentDescription = "Tempo do deck: toque para trocar entre tocado, restante, total, hora do fim, compasso e frase"; role = Role.Button; onClick { next(); true } }
+@@ -1459,6 +1471,7 @@
              onSeek = { vm.seekFraction(deck, it) },
              modifier = Modifier.fillMaxWidth().height(38.dp).padding(top = 3.dp),
              hotcues = ui.hotcues,
@@ -167,7 +231,7 @@ diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/ja
              loop = loops[deck],
          )
      }
-@@ -1535,3 +1537,61 @@
+@@ -1535,3 +1548,61 @@
          }
      }
  }
@@ -232,6 +296,15 @@ diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/ja
 diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
 --- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
 +++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -654,7 +654,7 @@
+                 ) { resetPitch(d) })
+             }
+             if (ui.loaded && !ui.analyzing && ui.bpm > 0 && ui.bpmConfidence < GRID_TRUST) {
+-                out.add(Problem("Batida incerta no deck $n", "${ui.title}: o app não tem certeza da grade (${Math.round(ui.bpmConfidence * 100)}%). O AUTO DJ usa transição segura com eco; para mixar à mão, confira a grade com TAP."))
++                out.add(Problem("Aviso: batida incerta no deck $n", "${ui.title}: o app não tem certeza da grade (${Math.round(ui.bpmConfidence * 100)}%). Isto NÃO é uma falha do app: é só um aviso, e a música toca normalmente. O AUTO DJ usa uma transição segura com eco; para mixar à mão, confira a grade (toque em TAP no ritmo, ou use EDITAR GRADE)."))
+             }
+         }
+         // regra de ouro do DJ: nunca dois graves cheios ao mesmo tempo (vira lama e distorce). Só avisa depois de 6 s seguidos.
 @@ -4451,6 +4451,7 @@
          val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.ROOT).format(java.util.Date())
          val f = java.io.File(dir, "set_$stamp.wav")
