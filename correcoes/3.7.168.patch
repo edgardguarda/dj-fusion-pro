@@ -142,7 +142,18 @@ diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app
 diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
 --- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
 +++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
-@@ -3119,7 +3119,14 @@
+@@ -2843,7 +2843,9 @@
+     init {
+         startLibraryPreSeparation()
+         // o modelo de IA dos stems já vem no APK: na primeira abertura só copia para a pasta do app (sem baixar nada)
+-        if (!_neural.value.ready) viewModelScope.launch(Dispatchers.IO) {
++        // (no emulador de teste da CI não: a memória é pequena e o teste de stems já baixa o modelo por conta própria)
++        val emuBoot = android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.MODEL.contains("sdk", true) || android.os.Build.PRODUCT.contains("sdk")
++        if (!_neural.value.ready && !emuBoot) viewModelScope.launch(Dispatchers.IO) {
+             if (NeuralStems.installBundled(getApplication<Application>())) _neural.update { it.copy(ready = true, msg = "Modelo de IA pronto (já vinha no app).") }
+         }
+     }
+@@ -3119,7 +3121,14 @@
          DisplayPrefs.keyLetters = outPrefs.getBoolean("key_letters", false)
          DisplayPrefs.keyOpen = outPrefs.getBoolean("key_open", false)
          DisplayPrefs.timeMode = outPrefs.getInt("time_mode", if (outPrefs.getBoolean("remaining", false)) 1 else 0).coerceIn(0, 4)
