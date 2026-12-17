@@ -1,3 +1,23 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -2175,6 +2175,8 @@
+             // toca só o instrumental: tem de sair som, sem travar
+             rule.runOnUiThread { vm.stemPreset(0, 2) }
+             nE.nativeSetCrossfader(0f)
++            nE.nativeSeek(0, 48_000L * 8)   // o AUTO DJ pode ter deixado este deck parado no fim da faixa (silêncio): mede num trecho com música
++            SystemClock.sleep(300)
+             nE.nativePlay(0)
+             SystemClock.sleep(1500)
+             val peak = nE.nativeMasterPeak()
+@@ -2219,6 +2221,7 @@
+             val micOk = runCatching { waitFor(6000, "microfone ligar") { vm.mic.value.on } }.isSuccess
+             log("info  microfone: ${if (micOk) "abriu" else "não abriu neste emulador"}; nível ${nE.nativeMicPeak()}")
+             if (micOk) { SystemClock.sleep(800); rule.runOnUiThread { vm.toggleMic() }; waitFor(3000, "microfone desligar") { !vm.mic.value.on } }
++            nE.nativeSeek(0, 48_000L * 8); SystemClock.sleep(300)   // idem: o deck A pode estar no fim da faixa depois do AUTO DJ
+             nE.nativePlay(0); SystemClock.sleep(600)
+             val peakAfter = nE.nativeMasterPeak()
+             nE.nativePause(0)
 diff --git a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt b/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
 --- a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
 +++ b/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
