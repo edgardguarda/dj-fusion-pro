@@ -97,6 +97,8 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 - Pendentes que dependem de dados do aparelho: Party Mix Live (CCs dos botões BASS/TREBLE/FILTER/LEVEL, notas dos pads e LEDs, falante da controladora), velocidade dos stems.
 - Repositório está PÚBLICO por escolha do dono (espaço de CI); a chave antiga `assinatura-edgard.p12` está dentro do projeto.zip: nunca usar na Play.
 
-## 3.7.170 (LOCAL, ainda NÃO enviado ao GitHub — dono quer um único envio no fim)
-- Relógio do deck pisca em vermelho nos últimos 15 s com o deck tocando.
-- Lista de sugestões (arquivo colado 17/12 18:32): já existem EQ KILL (MIDI: `eqKill`), medidor de fase no "pronto para entrar", ajuste de grade/downbeat, monitor MIDI, backup de MIDI/macros/perfis. Faltam: KILL na tela, botão de loop de emergência, fila editável do AUTO DJ, filtros combinados na biblioteca, exportar/importar mapa MIDI avulso.
+## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
+Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
+Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+NÃO feito: waveform dupla alinhada/marcador de ponto de mixagem, marcadores durante a gravação (existe a lista das músicas com hora), edição em lote de BPM/tom/tags, marcação de frases (intro/verso/drop) na onda, presets de efeitos nomeados.
+Compilação não verificada localmente (sem SDK): conferir no CI.
