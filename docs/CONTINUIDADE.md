@@ -71,3 +71,12 @@ Nada disso foi testado em aparelho físico.
 - AUTO DJ: contagem regressiva "TROCA EM m:ss" na DJ LIVE (`AutoDj.State.waitSec`).
 Ainda faltam, dependendo de dados do aparelho: LED do PAD MODE, números dos pads e do botão CC28 da Party Mix Live, causa do fone/alto-falante (RELATÓRIO do dono). Nada testado em aparelho físico.
 - 3.7.165 não compilou (`cancelAndJoin` sem import, erro já conhecido de extensões); corrigido na 3.7.166 com `cancel(); join()`.
+
+## 3.7.167
+Feito sem enviar passo a passo (pedido do dono: um único push no fim).
+- Controladoras: reconhecimento por modelo+nome+fabricante e apelidos (`MidiPresets.matchIn`, teste JUnit `reconheceControladorasPeloNomeDeVariosJeitos`); DJ2GO2 reconhecida com qualquer grafia; mapa guardado incompleto é completado uma vez com o mapa pronto (`merge_v1_<dev>`); PAD MODE físico (hot/loop/sample) faz o painel de pads da tela acompanhar (`syncPadMode`).
+- Stems: modelo Spleeter (~80 MB) entra no APK na montagem da CI (`.github/workflows/e2e.yml` baixa de huggingface com versão fixa; se falhar, o app ainda baixa como antes) e `NeuralStems.installBundled` copia na 1ª abertura. APK fica ~130 MB (limite da Play: 150 MB; considerar Play Asset Delivery).
+- Crossfader: curvas LINEAR e RÁPIDA (motor + teste nativo `testXfaderCurves`); tocar no rótulo CROSSFADER da DJ LIVE troca a curva.
+- AUTO DJ: entrada alinhada à FRASE de 8 batidas (antes compasso de 4) fora dos casos de drop/ponto manual.
+- Ajustes › Sobre › AVISOS IMPORTANTES (compatibilidade, audição, direitos autorais, uso ao vivo, IA, luz piscando, privacidade) — revisar com advogado. `docs/SEGURANCA_E_LICENCA.md`: plano do teste de 5 dias e proteção.
+- NÃO feito nesta rodada (pedido pelo dono): skins/ondas novas e configuráveis, idiomas russo e outros (1858 textos por idioma), mais opções de pitch/controle, revisão profunda do motor do AUTO DJ (precisa do relatório do aparelho), Play Billing/teste de 5 dias (depende de decisão e do Play Console).

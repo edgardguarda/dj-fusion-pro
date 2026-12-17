@@ -438,6 +438,29 @@ static void testCueStems() {
   }
 }
 
+// ------------------------------------------------------- curvas do crossfader
+static void testXfaderCurves() {
+  std::printf("curvas do crossfader: ganho de cada lado no meio e nas pontas\n");
+  auto level = [&](int curve, float pos) {
+    Engine e(kSr, 512);
+    e.loadTrack(0, makeConst(kSr * 3, 0.5f)); e.loadTrack(1, makeConst(kSr * 3, 0.0f));
+    e.setCrossfaderCurve(curve); e.setCrossfader(pos); e.setMaster(1.f);
+    settle(e); e.play(0); e.play(1);
+    renderN(e, 12000);
+    std::vector<float> o(2048 * 2);
+    e.render(o.data(), 2048);
+    double s = 0; for (int i = 0; i < 2048; ++i) s += std::fabs(o[2 * i]);
+    return s / 2048;
+  };
+  const double a0 = level(3, 0.f), a5 = level(3, 0.5f), a1 = level(3, 1.f);
+  CHECK(a0 > 0.4);          // linear: tudo no deck A na ponta
+  CHECK(a1 < 0.01);         // e nada na outra ponta
+  CHECK_NEAR(a5, a0 * 0.5, 0.03);   // meio: metade do volume
+  const double r5 = level(4, 0.5f), r1 = level(4, 1.f), r02 = level(4, 0.02f);
+  CHECK(r5 > 0.1 && r1 < 0.01);
+  CHECK(r02 > level(4, 0.f) * 0.5);   // rápida: já bem aberta perto da ponta
+}
+
 int main() {
   testQueue();
   testResampler();
@@ -448,6 +471,7 @@ int main() {
   testLoadAndGarbage();
   testMeterDecay();
   testCueStems();
+  testXfaderCurves();
   std::printf("\n%d verificações, %d falhas\n", g_checks, g_fail);
   return g_fail == 0 ? 0 : 1;
 }
