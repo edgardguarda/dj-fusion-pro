@@ -1,0 +1,402 @@
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -62,6 +62,7 @@
+     val libFilter by vm.libFilter.collectAsStateWithLifecycle()
+     val queue by vm.autoDj.queue.collectAsStateWithLifecycle()
+     var showPl by remember { mutableStateOf(false) }
++    var showBatch by remember { mutableStateOf(false) }
+     if (showPl) PlaylistDialog(vm) { showPl = false }
+     QueueWhereDialog(vm)
+     val setPos = remember(setOrder) { setOrder.withIndex().associate { it.value to it.index + 1 } }
+@@ -89,6 +90,7 @@
+         if (group == 0 || groupSel == null) base else base.filter { groupKey(it, group) == groupSel }
+     }
+ 
++    if (showBatch) BatchEditDialog(vm, shown.map { it.id }) { showBatch = false }
+     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+         vm.importUris(uris)
+     }
+@@ -212,6 +214,7 @@
+             SortChip("Tom que combina", quick and 1 != 0, "Mostrar só músicas com tom que combina com o deck tocando (pode juntar com os outros filtros)") { quick = quick xor 1 }
+             SortChip("BPM parecido", quick and 2 != 0, "Mostrar só músicas com andamento até 6% de diferença do deck tocando (pode juntar com os outros filtros)") { quick = quick xor 2 }
+             SortChip("Não tocadas", quick and 4 != 0, "Mostrar só músicas que ainda não tocaram hoje (pode juntar com os outros filtros)") { quick = quick xor 4 }
++            SortChip("Editar em lote", showBatch, "Editar de uma vez as músicas que aparecem na lista agora: gênero, andamento ×2 ou ÷2, reanalisar") { showBatch = true }
+             SortChip("Energia parecida", quick and 8 != 0, "Mostrar só músicas com energia até 2 níveis de diferença do deck tocando (pode juntar com os outros filtros)") { quick = quick xor 8 }
+             SortChip("Importação", sort == SortOrder.IMPORT) { vm.setSort(SortOrder.IMPORT) }
+             val autoOrder by vm.autoOrder.collectAsStateWithLifecycle()
+@@ -539,4 +542,26 @@
+             }
+         },
+     )
++}
++
++
++/** Edição em lote: vale para as músicas que aparecem na lista agora (com busca e filtros). */
++@Composable
++private fun BatchEditDialog(vm: AppViewModel, ids: List<Long>, onClose: () -> Unit) {
++    var genre by remember { mutableStateOf("") }
++    AlertDialog(
++        onDismissRequest = onClose,
++        confirmButton = { androidx.compose.material3.TextButton(onClick = onClose) { Text("FECHAR") } },
++        title = { Text("Editar ${ids.size} música(s) da lista") },
++        text = {
++            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
++                Text("Vale só para as músicas que estão aparecendo agora (busca e filtros contam). Não tem desfazer.", fontSize = 12.sp)
++                OutlinedTextField(value = genre, onValueChange = { genre = it }, singleLine = true, label = { Text("Gênero") })
++                androidx.compose.material3.TextButton(onClick = { vm.batchEdit(ids, 0, genre); onClose() }, enabled = genre.isNotBlank()) { Text("APLICAR GÊNERO") }
++                androidx.compose.material3.TextButton(onClick = { vm.batchEdit(ids, 1); onClose() }) { Text("ANDAMENTO ×2 (corrige metade)") }
++                androidx.compose.material3.TextButton(onClick = { vm.batchEdit(ids, 2); onClose() }) { Text("ANDAMENTO ÷2 (corrige dobro)") }
++                androidx.compose.material3.TextButton(onClick = { vm.batchEdit(ids, 3); onClose() }) { Text("REANALISAR TOM E ANDAMENTO") }
++            }
++        },
++    )
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -52,7 +52,7 @@
+ import app.djfusion.ui.theme.Metal
+ import kotlinx.coroutines.delay
+ 
+-internal enum class Screen { LIVE, LIBRARY, AUTODJ, FX, SAMPLER, MIDI, SETTINGS }
++internal enum class Screen { LIVE, LIBRARY, AUTODJ, FX, SAMPLER, MIDI, SETTINGS, STACK }
+ 
+ /** Aplica o tamanho de texto escolhido em AJUSTES › TELA (a fonte do sistema continua valendo, e o escolhido soma a ela). */
+ @Composable
+@@ -128,6 +128,7 @@
+                                 Tab("MESA", selected = false, enabled = true) { screen = Screen.LIVE }
+                                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
++                                Tab("ONDAS", selected = screen == Screen.STACK, enabled = true) { screen = Screen.STACK }
+                                 Tab("EFEITOS", selected = screen == Screen.FX, enabled = true) { screen = Screen.FX }
+                                 Tab("SAMPLERS", selected = screen == Screen.SAMPLER, enabled = true) { screen = Screen.SAMPLER }
+                                 Tab("CONTROLADORA", selected = screen == Screen.MIDI, enabled = true) { screen = Screen.MIDI }
+@@ -146,6 +147,7 @@
+                                         Screen.MIDI -> MidiScreen(vm)
+                                         Screen.SAMPLER -> SamplerScreen(vm)
+                                         Screen.FX -> FxScreen(vm)
++                                        Screen.STACK -> StackedWavesScreen(vm)
+                                         Screen.AUTODJ -> AutoDjScreen(vm)
+                                         Screen.SETTINGS -> SettingsScreen(vm)
+                                         else -> {}
+@@ -188,6 +190,7 @@
+                 Tab("DJ LIVE", selected = screen == Screen.LIVE, enabled = true) { screen = Screen.LIVE }
+                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
++                Tab("ONDAS", selected = screen == Screen.STACK, enabled = true) { screen = Screen.STACK }
+                 Tab("EFEITOS", selected = screen == Screen.FX, enabled = true) { screen = Screen.FX }
+                 Tab("SAMPLERS", selected = screen == Screen.SAMPLER, enabled = true) { screen = Screen.SAMPLER }
+                 Tab("CONTROLADORA", selected = screen == Screen.MIDI, enabled = true) { screen = Screen.MIDI }
+@@ -226,6 +229,7 @@
+                     Screen.MIDI -> MidiScreen(vm)
+                     Screen.SAMPLER -> SamplerScreen(vm)
+                     Screen.FX -> FxScreen(vm)
++                    Screen.STACK -> StackedWavesScreen(vm)
+                     Screen.AUTODJ -> AutoDjScreen(vm)
+                     Screen.SETTINGS -> SettingsScreen(vm)
+                 }
+@@ -309,6 +313,14 @@
+             while (true) { now = System.currentTimeMillis(); delay(500) }
+         }
+     }
++    if (since != null) {
++        MetalButton(
++            description = "Marcar este ponto da gravação (fica numa lista de marcas salva junto com o set)",
++            onPress = { vm.markRecording() },
++            modifier = Modifier.width(76.dp).height(44.dp),
++        ) { Text("MARCAR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
++        Spacer(Modifier.width(6.dp))
++    }
+     MetalButton(
+         description = if (since != null) "Parar a gravação do set e salvar" else "Gravar o set: tudo o que sai no som geral vira um arquivo WAV",
+         onPress = { vm.toggleRecording() },
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -911,8 +911,13 @@
+     modifier: Modifier = Modifier,
+     hotcues: List<Long> = emptyList(),
+     loop: Pair<Long, Long>? = null,
++    /** Com a grade da música, a faixa mostra as partes (intro, verso, refrão, drop...) e o ponto de saída sugerido. */
++    bpm: Double = 0.0,
++    firstBeatFrame: Long = 0L,
++    vocal: ByteArray? = null,
+ ) {
+     val latest = rememberUpdatedState(onSeek)
++    val parts = remember(peaks, firstBeatFrame, bpm, vocal) { if (bpm > 0.0) TrackShape.sections(peaks, firstBeatFrame, 48000.0 * 60.0 / bpm, vocal) else emptyList() }
+     val waveStyle = DisplayPrefs.waveStyle
+     val paints = remember(waveStyle, if (waveStyle == 20) DisplayPrefs.waveHueLo * 1000 + DisplayPrefs.waveHueHi else 0) { specPaints(waveStyle) }
+     BoxWithConstraints(
+@@ -961,6 +966,19 @@
+                 val x1 = w * loop.second.toFloat() / lengthFrames
+                 drawRect(Color(0x5534C759), Offset(x0, 0f), Size((x1 - x0).coerceAtLeast(2f), h))
+             }
++            // partes da música em faixas coloridas no alto; a SAÍDA ganha uma marca laranja (ponto de saída sugerido para mixar)
++            if (parts.isNotEmpty() && bpm > 0.0) {
++                val beatF = 48000.0 * 60.0 / bpm
++                for (s in parts) {
++                    val xa = (w * (firstBeatFrame + s.startBeat * beatF) / lengthFrames).toFloat().coerceIn(0f, w)
++                    val xb = (w * (firstBeatFrame + s.endBeat * beatF) / lengthFrames).toFloat().coerceIn(0f, w)
++                    drawRect(SECTION_COLORS[s.kind.coerceIn(0, SECTION_COLORS.size - 1)].copy(alpha = 0.9f), Offset(xa, 0f), Size((xb - xa - 1f).coerceAtLeast(1f), 3.dp.toPx()))
++                }
++                parts.lastOrNull { it.kind == 5 }?.let { s ->
++                    val xe = (w * (firstBeatFrame + s.startBeat * beatF) / lengthFrames).toFloat().coerceIn(0f, w)
++                    drawRect(Color(0xFFFFB020), Offset(xe - 1.5f, 0f), Size(3f, h))
++                }
++            }
+             hotcues.forEachIndexed { i, f ->
+                 if (f >= 0) {
+                     val x = w * f.toFloat() / lengthFrames
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -230,6 +230,7 @@
+             modifier = Modifier.fillMaxWidth().height(26.dp),
+             hotcues = ui.hotcues,
+             loop = loopRegion,
++            bpm = if (ui.hasBpm) ui.bpm else 0.0, firstBeatFrame = ui.firstBeatFrame, vocal = ui.vocal,
+         )
+     }
+ }
+@@ -1459,6 +1460,7 @@
+             onSeek = { vm.seekFraction(deck, it) },
+             modifier = Modifier.fillMaxWidth().height(38.dp).padding(top = 3.dp),
+             hotcues = ui.hotcues,
++            bpm = if (ui.hasBpm) ui.bpm else 0.0, firstBeatFrame = ui.firstBeatFrame, vocal = ui.vocal,
+             loop = loops[deck],
+         )
+     }
+@@ -1535,3 +1537,61 @@
+         }
+     }
+ }
++
++
++/** ONDAS: as duas músicas uma sobre a outra, no mesmo zoom, com as batidas de cada uma projetadas na outra (para ver onde batidas e frases casam). */
++@Composable
++fun StackedWavesScreen(vm: AppViewModel) {
++    val decks by vm.decks.collectAsStateWithLifecycle()
++    val live = vm.live.collectAsStateWithLifecycle()
++    val ly by vm.layers.collectAsStateWithLifecycle()
++    val loops by vm.loopRegion.collectAsStateWithLifecycle()
++    val zoom by vm.waveZoom.collectAsStateWithLifecycle()
++    val zoomSec = AppViewModel.WAVE_ZOOMS[zoom]
++    Column(Modifier.fillMaxSize().background(Metal.Bg).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
++        for (deck in listOf(ly[0], ly[1])) {
++            val ui = decks[deck]
++            val color = deckColor(deck)
++            Column(Modifier.fillMaxWidth().weight(1f)) {
++                Row(verticalAlignment = Alignment.CenterVertically) {
++                    Text("DECK ${AppViewModel.deckName(deck)}", color = color, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
++                    Text(if (ui.loaded) "  ${ui.title}" else "  vazio", color = Metal.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
++                    if (ui.hasBpm) Text(String.format(java.util.Locale.ROOT, "%.1f BPM", ui.playedBpm), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++                    ui.shownKey?.let { Text("   " + DisplayPrefs.keyText(it), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
++                    Text(
++                        "   ZOOM ${zoomSec.toInt()} s", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
++                        modifier = Modifier.clickable { vm.cycleWaveZoom() }
++                            .semantics { contentDescription = "Mudar o zoom das ondas" }.padding(4.dp),
++                    )
++                }
++                ScrollingWave(
++                    peaks = ui.wave,
++                    position = { live.value.decks[deck].positionFrames },
++                    bpm = if (ui.hasBpm) ui.bpm else 0.0,
++                    firstBeatFrame = ui.firstBeatFrame,
++                    hotcues = ui.hotcues, cueNames = ui.hotcueNames,
++                    cue = { live.value.decks[deck].cueFrames },
++                    deckColor = color,
++                    viewSeconds = zoomSec,
++                    ghost = { ghostBeats(vm, deck, live) },
++                    loop = loops[deck], vocal = ui.vocal,
++                    modifier = Modifier.fillMaxWidth().weight(1f)
++                        .semantics { contentDescription = "Onda do deck ${AppViewModel.deckName(deck)}, alinhada no tempo com a do outro deck" },
++                )
++                OverviewStrip(
++                    peaks = ui.wave,
++                    position = { live.value.decks[deck].positionFrames },
++                    lengthFrames = ui.lengthFrames,
++                    deckColor = color,
++                    description = "Visão geral do deck ${AppViewModel.deckName(deck)}. Toque para ir a outro ponto da música.",
++                    onSeek = { vm.seekFraction(deck, it) },
++                    modifier = Modifier.fillMaxWidth().height(30.dp).padding(top = 3.dp),
++                    hotcues = ui.hotcues,
++                    bpm = if (ui.hasBpm) ui.bpm else 0.0, firstBeatFrame = ui.firstBeatFrame, vocal = ui.vocal,
++                    loop = loops[deck],
++                )
++            }
++        }
++        Text("Faixa colorida no alto da visão geral = partes da música (estimadas pela forma de onda). Marca laranja = ponto de saída sugerido. Linhas finas na onda = batidas do outro deck.", color = Metal.TextMuted, fontSize = 11.sp)
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -4451,6 +4451,7 @@
+         val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.ROOT).format(java.util.Date())
+         val f = java.io.File(dir, "set_$stamp.wav")
+         if (!NativeEngine.nativeRecordStart(f.absolutePath)) { say("Não consegui começar a gravar."); return }
++        recMarks.clear()
+         recFile = f
+         _recStart.value = System.currentTimeMillis()
+         say("Gravando o set. Toque em GRAVAR de novo para parar e salvar.")
+@@ -4471,6 +4472,7 @@
+             val where = publishRecording(final)
+             val list = tracklistText(startedAt, "Edgard Guarda DJ Studio · ${final.nameWithoutExtension}")
+             if (_history.value.any { it.atMs >= (startedAt ?: 0L) - 60_000 }) saveText(final.nameWithoutExtension + "_musicas.txt", list)
++            if (recMarks.isNotEmpty()) saveText(final.nameWithoutExtension + "_marcas.txt", recMarks.joinToString("\n"))
+             say("Set gravado: ${final.name} (${secs / 60}:${String.format(java.util.Locale.ROOT, "%02d", secs % 60)}) em $where, com a lista das músicas em Documentos.")
+         }
+     }
+@@ -4619,6 +4621,42 @@
+     }
+ 
+     /** Restaura um backup .zip escolhido pelo usuário. O app precisa ser reaberto depois. */
++    /** Edição em lote da biblioteca. [what]: 0 = gênero, 1 = andamento ×2, 2 = andamento ÷2, 3 = reanalisar tom e andamento. */
++    fun batchEdit(ids: List<Long>, what: Int, genre: String = "") {
++        if (ids.isEmpty()) { say("Nenhuma música na lista."); return }
++        viewModelScope.launch {
++            withContext(Dispatchers.IO) {
++                when (what) {
++                    0 -> db.setGenreMany(ids, genre.trim())
++                    1 -> db.scaleBpm(ids, 2.0)
++                    2 -> db.scaleBpm(ids, 0.5)
++                    else -> db.clearAnalysis(ids)
++                }
++            }
++            libraryVersion.update { it + 1 }
++            val msg = when (what) {
++                0 -> "Gênero \"${genre.trim()}\" aplicado a ${ids.size} música(s)."
++                1 -> "Andamento ×2 em ${ids.size} música(s)."
++                2 -> "Andamento ÷2 em ${ids.size} música(s)."
++                else -> "${ids.size} música(s) vão ser reanalisadas (tom e andamento)."
++            }
++            say(if (what == 1 || what == 2) "$msg Quem já está num deck só muda ao carregar de novo." else msg)
++        }
++    }
++
++    private val recMarks = ArrayList<String>()
++
++    /** Durante a gravação: marca este ponto (hora do set e a música que está tocando) para achar depois. */
++    fun markRecording() {
++        val start = _recStart.value
++        if (start == null) { say("Marcas só valem durante a gravação (botão GRAVAR)."); return }
++        val s = ((System.currentTimeMillis() - start) / 1000).coerceAtLeast(0)
++        val title = _history.value.lastOrNull()?.let { " · ${it.artist.ifBlank { "?" }} - ${it.title}" } ?: ""
++        val stamp = String.format(java.util.Locale.ROOT, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
++        recMarks.add("MARCA ${recMarks.size + 1}  $stamp$title")
++        say("Marca ${recMarks.size} em $stamp.")
++    }
++
+     /** Salva o mapa MIDI de agora num arquivo de texto (para backup ou para passar a outro aparelho). */
+     fun exportMidiMap(uri: Uri) {
+         val text = midi.exportMapText()
+diff --git a/app/src/main/java/app/djfusion/data/LibraryDb.kt b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+--- a/app/src/main/java/app/djfusion/data/LibraryDb.kt
++++ b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+@@ -108,6 +108,39 @@
+         writableDatabase.update("tracks", v, "id = ?", arrayOf(trackId.toString()))
+     }
+ 
++    /** Edição em lote: multiplica o andamento das faixas por [factor] (0,5 ou 2 corrigem "metade/dobro") e marca como corrigido à mão. */
++    fun scaleBpm(ids: List<Long>, factor: Double) {
++        if (ids.isEmpty()) return
++        val db = writableDatabase
++        db.beginTransaction()
++        try {
++            for (id in ids) db.execSQL("UPDATE tracks SET bpm = bpm * ?, bpm_conf = MAX(IFNULL(bpm_conf, 0), 1.0) WHERE id = ? AND bpm IS NOT NULL AND bpm > 0", arrayOf<Any>(factor, id))
++            db.setTransactionSuccessful()
++        } finally { db.endTransaction() }
++    }
++
++    /** Edição em lote: apaga andamento e tom (menos o que o DJ corrigiu à mão) para a análise refazer. */
++    fun clearAnalysis(ids: List<Long>) {
++        if (ids.isEmpty()) return
++        val db = writableDatabase
++        db.beginTransaction()
++        try {
++            for (id in ids) db.execSQL("UPDATE tracks SET key_tonic = NULL, key_minor = NULL, key_conf = NULL, energy = NULL, bpm = CASE WHEN IFNULL(bpm_conf, 0) >= 1.0 THEN bpm ELSE NULL END WHERE id = ?", arrayOf<Any>(id))
++            db.setTransactionSuccessful()
++        } finally { db.endTransaction() }
++    }
++
++    /** Edição em lote: define o gênero (etiqueta) de várias faixas. */
++    fun setGenreMany(ids: List<Long>, genre: String) {
++        if (ids.isEmpty()) return
++        val db = writableDatabase
++        db.beginTransaction()
++        try {
++            for (id in ids) db.update("tracks", ContentValues().apply { put("genre", genre) }, "id = ?", arrayOf(id.toString()))
++            db.setTransactionSuccessful()
++        } finally { db.endTransaction() }
++    }
++
+     fun setGenre(trackId: Long, genre: String) {
+         val v = ContentValues().apply { put("genre", genre) }
+         writableDatabase.update("tracks", v, "id = ?", arrayOf(trackId.toString()))
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1904,3 +1904,7 @@
+ cedbee7d	导出映射
+ c0dacd6a	导入映射
+ e5b0f512	点按正确的调。将为这首歌保存。
++184873c4	标记
++d0387c71	批量编辑
++1cd75924	应用流派
++5ad7b446	重新分析调与速度
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1904,3 +1904,7 @@
+ cedbee7d	ESPORTA MAPPA
+ c0dacd6a	IMPORTA MAPPA
+ e5b0f512	Tocca il tono giusto. Viene salvato per questo brano.
++184873c4	MARCA
++d0387c71	Modifica in blocco
++1cd75924	APPLICA GENERE
++5ad7b446	RIANALIZZA TONO E TEMPO
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1904,3 +1904,7 @@
+ cedbee7d	EXPORT MAP
+ c0dacd6a	IMPORT MAP
+ e5b0f512	Tap the right key. It is saved for this track.
++184873c4	MARK
++d0387c71	Batch edit
++1cd75924	APPLY GENRE
++5ad7b446	RE-ANALYZE KEY AND TEMPO
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1904,3 +1904,7 @@
+ cedbee7d	マップを書き出す
+ c0dacd6a	マップを読み込む
+ e5b0f512	正しいキーをタップ。この曲に保存されます。
++184873c4	マーク
++d0387c71	一括編集
++1cd75924	ジャンルを適用
++5ad7b446	キーとテンポを再解析
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1904,3 +1904,7 @@
+ cedbee7d	EXPORTER LE MAPPAGE
+ c0dacd6a	IMPORTER LE MAPPAGE
+ e5b0f512	Touchez la bonne tonalité. Elle est enregistrée pour ce morceau.
++184873c4	MARQUER
++d0387c71	Édition par lot
++1cd75924	APPLIQUER LE GENRE
++5ad7b446	RÉANALYSER TONALITÉ ET TEMPO
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1904,3 +1904,7 @@
+ cedbee7d	EXPORTAR MAPA
+ c0dacd6a	IMPORTAR MAPA
+ e5b0f512	Toca el tono correcto. Se guarda para esta canción.
++184873c4	MARCAR
++d0387c71	Editar en lote
++1cd75924	APLICAR GÉNERO
++5ad7b446	REANALIZAR TONO Y TEMPO

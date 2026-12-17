@@ -100,5 +100,8 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
-NÃO feito: waveform dupla alinhada/marcador de ponto de mixagem, marcadores durante a gravação (existe a lista das músicas com hora), edição em lote de BPM/tom/tags, marcação de frases (intro/verso/drop) na onda, presets de efeitos nomeados.
+## 3.7.171 (pedido de 17/12 18:40: fazer o que faltou)
+Feito: aba ONDAS (duas ondas empilhadas no mesmo zoom, com as batidas de um deck projetadas no outro); visão geral com faixa colorida das partes (intro/verso/refrão/drop...) e marca laranja do ponto de saída sugerido; botão MARCAR durante a gravação (salva `<set>_marcas.txt`); EDITAR EM LOTE na biblioteca (gênero, andamento ×2/÷2, reanalisar) sobre a lista que está aparecendo.
+Já existia: partes da música (INTRO/VERSO/BREAK/BUILDUP/REFRÃO/SAÍDA/DROP) na onda rolante via `TrackShape.sections` (estimativa pela forma de onda).
+Sobra: presets de efeitos só P1-P3 sem nome; edição em lote não muda tom à mão (só reanalisa).
 Compilação não verificada localmente (sem SDK): conferir no CI.
