@@ -100,6 +100,12 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.177 (pedido de 18/12 09:32: menu, mapeamento e ondas)
+- Barra de abas (AppRoot.kt `FitTabs` + `LocalTabScale`): mede os rótulos já traduzidos e encolhe letra/folga até 70% para caberem todas sem rolar (celular deitado e tablet em pé); só rola se mesmo assim não couber.
+- Mapeamento MIDI (MidiHub): o assistente agora pede o mesmo controle do outro deck logo em seguida (`pairOrder`: volume A → volume B); no ENSINAR de um controle só, a tela mostra "Próximo provável: <mesmo controle do outro deck>" com ENSINAR AGORA / AGORA NÃO (`suggest`, `acceptSuggest`, `dismissSuggest`). Nada é automático: o app só sugere.
+- Ondas: 3 desenhos novos (6 NEON com halo, 7 REFLEXO, 8 AGULHAS; `waveType` agora 0..8, coerceIn nas prefs/backup) e troca rápida: tocar e segurar (550 ms) em qualquer onda abre `WaveStyleDialog` (reusa `WavePanel` dos Ajustes: desenho, cor, altura). Na mesa deitada o toque longo não pula a música.
+- Strings novas em 6 idiomas. Compilação só no CI; nada testado em aparelho (o visual das ondas novas precisa de olho humano).
+
 ## 3.7.176 (correção de compilação da 3.7.175)
 O CI da 3.7.175 não compilou: (1) trecho duplicado/quebrado em SettingsScreen.kt (LatencyPanel) por edição minha; (2) `app.djfusion.BuildConfig` dentro do AppViewModel não resolve porque o parâmetro `app` esconde o pacote — agora `import app.djfusion.BuildConfig`; (3) o passo de testes nativos falhou no g++ do GitHub (`-Wmismatched-new-delete` do test_realtime) — adicionado `-Wno-mismatched-new-delete` em run_ci.sh (o passo é não bloqueante). Lição: a edição por script em SettingsScreen deve ser conferida lendo o trecho; só o CI compila.
 
