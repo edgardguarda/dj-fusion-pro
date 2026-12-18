@@ -100,6 +100,13 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.179 (aba ONDAS, etapa 1 de 3: pré-escuta e controles)
+- Sob cada onda: FONE (liga o PFL do deck), VOLTAR (desfaz o último pulo feito pela aba: `jumpTo/jumpBySeconds/undoJump`), SLIP, ROLL ½ e ROLL 1, QUANTIZE (liga/desliga e mostra o estado).
+- Segurar uma CUE liga um loop de 4 batidas a partir dela (`cueLoop`); de novo desliga.
+- ENSAIAR SAÍDA NO FONE (`rehearseInHeadphones`): liga o FONE do deck, vai às últimas 16 batidas antes do fim musical e toca; só funciona com o fader do deck <= 5% (senão avisa). NÃO usa motor separado: é o PFL do próprio deck; o crossfader não é considerado (conservador).
+- Embaixo: knobs FONE e MIX FONE e botão TRAVA (`wavesLocked`, guardado em prefs `waves_lock`): travada, tocar na onda/visão geral/mapa/loops/roll não faz nada e avisa.
+- Etapas 2 (grade, zoom, frases, energia) e 3 (pré-escuta por toque com motor próprio, stems na onda) ainda não feitas. Nada testado em aparelho.
+
 ## 3.7.178 (pedido de 18/12 10:40: loop, avisos, aba ONDAS)
 - Loop do deck (`EmergencyLoopChip`, DjLiveScreen.kt): um toque liga LOOP 4; cada toque seguinte dobra (8, 16, 32, 64, 128) e depois desliga; segurar desliga na hora; se o tamanho não couber (fim da música), desliga.
 - VERIFICAR: botão APAGAR AVISO em cada aviso e LIMPAR TUDO (`dismissProblem`/`dismissAllProblems`). Aviso apagado só volta se o problema sumir e reaparecer; apagar "Som reiniciado" zera o contador e "O app fechou" limpa o registro de fechamentos.
