@@ -100,6 +100,14 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.182 (aba ONDAS, etapa 3 de 3: PRÉ-OUVIR independente no fone)
+- Motor (C++): voz de pré-escuta própria (`Engine::previewStart/previewStop/previewPos`, comandos `PrevLoad/PrevPlay/PrevStop`, struct `PrevVoice`). Lê a mesma faixa do deck (shared_ptr guardado em `currentP_` e liberado pelo mesmo mecanismo `retired_`), numa posição independente, e soma SÓ no barramento do fone (`hp`, e no lado esquerdo do SPLIT CUE); nunca entra no som geral nem move o deck. Para sozinha em 30 s ou no fim da faixa; rampa de 4 ms (rampStep_).
+- JNI: `nativePreviewStart/Stop/Pos`. Kotlin: `vm.previewMode/previewDeck/togglePreviewMode/previewAt/previewAtSeconds/stopPreview/previewEnded`.
+- Aba ONDAS: botão PRÉ-OUVIR; ligado, tocar na onda, visão geral, seções, cues e SAÍDA toca o ponto só no fone (PRÉVIA m:ss no cabeçalho do deck); PARAR PRÉVIA.
+- Teste nativo novo `testPreview` (hp tem o tom, som geral zero, deck não anda, para com stop e no tempo máximo); `run_ci.sh` completo passou localmente (ASan/UBSan, sem alocação, TSan).
+- NÃO feito (precisa de motor/medição a mais): onda colorida por stems (só existe a curva de voz), efeito por stem, ensaio de transição com duas faixas.
+- Nada testado em aparelho. Só se ouve com fone/saída de fone ou SPLIT CUE.
+
 ## 3.7.181 (conserto de compilação da 3.7.180: faltava o import de detectTransformGestures; sem mudança de comportamento)
 
 ## 3.7.180 (aba ONDAS, etapa 2 de 3: grade, zoom, frases, energia)
