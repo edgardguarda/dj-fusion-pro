@@ -1,0 +1,369 @@
+diff --git a/app/src/main/java/app/djfusion/ui/StatusUi.kt b/app/src/main/java/app/djfusion/ui/StatusUi.kt
+--- a/app/src/main/java/app/djfusion/ui/StatusUi.kt
++++ b/app/src/main/java/app/djfusion/ui/StatusUi.kt
+@@ -95,9 +95,14 @@
+                         Text("⚠ " + p.title, color = Metal.Warning, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                         Text(p.detail, color = Metal.Text, fontSize = 12.sp)
+                         val fix = p.fix
+-                        if (fix != null && p.fixLabel != null) {
+-                            MetalButton("Corrigir: ${p.fixLabel}", { fix(); vm.refreshProblemsNow() }, modifier = Modifier.height(36.dp)) {
+-                                Text(p.fixLabel, color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center).padding(horizontal = 12.dp))
++                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                            if (fix != null && p.fixLabel != null) {
++                                MetalButton("Corrigir: ${p.fixLabel}", { fix(); vm.refreshProblemsNow() }, modifier = Modifier.height(36.dp)) {
++                                    Text(p.fixLabel, color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center).padding(horizontal = 12.dp))
++                                }
++                            }
++                            MetalButton("Apagar este aviso: já vi", { vm.dismissProblem(p.title) }, modifier = Modifier.height(36.dp)) {
++                                Text("APAGAR AVISO", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center).padding(horizontal = 12.dp))
+                             }
+                         }
+                     }
+@@ -111,6 +116,7 @@
+         confirmButton = { TextButton(onClick = { vm.exportDiagnostics() }) { Text("RELATÓRIO") } },
+         dismissButton = {
+             Row {
++                if (problems.isNotEmpty()) TextButton(onClick = { vm.dismissAllProblems() }) { Text("LIMPAR TUDO") }
+                 if (devices.isNotEmpty()) TextButton(onClick = { vm.openMidiScreen(); onClose() }) { Text("CONTROLADORA") }
+                 TextButton(onClick = onClose) { Text("FECHAR") }
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -606,7 +606,7 @@
+  * agulha fixa no centro, grade de batidas (compasso mais forte, início de frase de 16 batidas destacado) e
+  * as marcas de cue e hot cues. A posição é lida só na hora de desenhar. [viewSeconds] = zoom.
+  */
+-private val SECTION_COLORS = listOf(Color(0xFF8E99A4), Color(0xFF4DA3FF), Color(0xFFB36BFF), Color(0xFFFFB020), Color(0xFFFF4D4D), Color(0xFF8E99A4), Color(0xFFFF2DAA), Color(0xFF3DDC97))
++internal val SECTION_COLORS = listOf(Color(0xFF8E99A4), Color(0xFF4DA3FF), Color(0xFFB36BFF), Color(0xFFFFB020), Color(0xFFFF4D4D), Color(0xFF8E99A4), Color(0xFFFF2DAA), Color(0xFF3DDC97))
+ 
+ @Composable
+ fun ScrollingWave(
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -14,7 +14,12 @@
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.RowScope
++import androidx.compose.foundation.horizontalScroll
+ import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.heightIn
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.foundation.layout.fillMaxHeight
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+@@ -268,16 +273,36 @@
+     ElapsedText(vm, live, deck, ui, Metal.Text, modifier.background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp), 13)
+ }
+ 
+-/** Loop de emergência: segura 4 batidas no deck se a próxima música atrasar ou falhar. Toque de novo sai do loop. */
++/**
++ * Loop rápido do deck: um toque liga o loop de 4 batidas; a cada toque seguinte o loop dobra (8, 16, 32, 64, 128) e depois
++ * desliga. Segurar o dedo desliga na hora. Serve também de loop de emergência se a próxima música atrasar.
++ */
+ @Composable
+ private fun EmergencyLoopChip(vm: AppViewModel, deck: Int, ui: DeckUi) {
+-    val on = ui.loopBeats == 4
++    val sizes = intArrayOf(4, 8, 16, 32, 64, 128)
++    val on = ui.loopBeats in sizes
+     Text(
+-        "LOOP 4", color = if (on) Color.White else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
++        if (on) "LOOP ${ui.loopBeats}" else "LOOP 4", color = if (on) Color.White else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
+         modifier = Modifier.padding(start = 4.dp).clip(RoundedCornerShape(4.dp))
+             .background(if (on) Color(0xFFB3261E) else Color(0xAA000000))
+-            .clickable { vm.toggleLoop(deck, 4) }
+-            .semantics { contentDescription = "Loop de emergência de 4 batidas no deck ${AppViewModel.deckName(deck)}: segura a música se a próxima atrasar. Toque de novo para sair" }
++            .pointerInput(deck) {
++                detectTapGestures(
++                    onTap = {
++                        val cur = vm.decks.value[deck].loopBeats
++                        val idx = sizes.indexOf(cur)
++                        when {
++                            idx < 0 -> vm.toggleLoop(deck, 4)                               // sem loop: liga em 4
++                            idx < sizes.size - 1 -> {                                       // dobra: 4, 8, 16, 32, 64, 128
++                                vm.toggleLoop(deck, sizes[idx + 1])
++                                if (vm.decks.value[deck].loopBeats != sizes[idx + 1]) vm.toggleLoop(deck, cur)   // não coube (fim da música): desliga
++                            }
++                            else -> vm.toggleLoop(deck, cur)                                // depois de 128: desliga
++                        }
++                    },
++                    onLongPress = { val cur = vm.decks.value[deck].loopBeats; if (cur > 0) vm.toggleLoop(deck, cur) },
++                )
++            }
++            .semantics { contentDescription = "Loop do deck ${AppViewModel.deckName(deck)}: toque para ligar em 4 batidas e toque de novo para dobrar (8, 16, 32, 64, 128) até desligar; segure para desligar na hora" }
+             .padding(horizontal = 5.dp, vertical = 2.dp),
+     )
+ }
+@@ -1592,7 +1617,7 @@
+ }
+ 
+ 
+-/** ONDAS: as duas músicas uma sobre a outra, no mesmo zoom, com as batidas de cada uma projetadas na outra (para ver onde batidas e frases casam). */
++/** ONDAS: as duas músicas uma sobre a outra, no mesmo zoom, com o mapa de cada uma (partes, cues, loops) e o que combina entre as duas. */
+ @Composable
+ fun StackedWavesScreen(vm: AppViewModel) {
+     val decks by vm.decks.collectAsStateWithLifecycle()
+@@ -1601,16 +1626,28 @@
+     val loops by vm.loopRegion.collectAsStateWithLifecycle()
+     val zoom by vm.waveZoom.collectAsStateWithLifecycle()
+     val zoomSec = AppViewModel.WAVE_ZOOMS[zoom]
+-    Column(Modifier.fillMaxSize().background(Metal.Bg).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
++    var help by remember { mutableStateOf(false) }
++    Column(Modifier.fillMaxSize().background(Metal.Bg).padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+         for (deck in listOf(ly[0], ly[1])) {
+             val ui = decks[deck]
++            val other = decks[if (deck == ly[0]) ly[1] else ly[0]]
+             val color = deckColor(deck)
+             Column(Modifier.fillMaxWidth().weight(1f)) {
++                val remain by remember(ui.lengthFrames, ui.rate) {
++                    androidx.compose.runtime.derivedStateOf {
++                        ((ui.lengthFrames - live.value.decks[deck].positionFrames) / (48000.0 * ui.rate.coerceAtLeast(0.1f))).toLong().coerceAtLeast(0L)
++                    }
++                }
+                 Row(verticalAlignment = Alignment.CenterVertically) {
+                     Text("DECK ${AppViewModel.deckName(deck)}", color = color, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+-                    Text(if (ui.loaded) "  ${ui.title}" else "  vazio", color = Metal.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+-                    if (ui.hasBpm) Text(String.format(java.util.Locale.ROOT, "%.1f BPM", ui.playedBpm), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+-                    ui.shownKey?.let { Text("   " + DisplayPrefs.keyText(it), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
++                    Text(
++                        if (ui.loaded) "  ${ui.title}" + if (ui.artist.isNotBlank()) " · ${ui.artist}" else "" else "  vazio",
++                        color = Metal.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
++                    )
++                    if (ui.loaded && ui.lengthFrames > 0) Text("  FALTA %d:%02d".format(java.util.Locale.ROOT, remain / 60, remain % 60), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++                    if (ui.loaded && ui.energy >= 0f) Text("  ENERGIA ${Math.round(ui.energy * 100)}%", color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++                    if (ui.hasBpm) Text(String.format(java.util.Locale.ROOT, "  %.1f BPM", ui.playedBpm), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++                    ui.shownKey?.let { k -> Spacer(Modifier.width(6.dp)); KeyChip(k, other.shownKey, small = true) }
+                     Text(
+                         "   ZOOM ${zoomSec.toInt()} s", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+                         modifier = Modifier.clickable { vm.cycleWaveZoom() }
+@@ -1629,7 +1666,13 @@
+                     ghost = { ghostBeats(vm, deck, live) },
+                     loop = loops[deck], vocal = ui.vocal,
+                     modifier = Modifier.fillMaxWidth().weight(1f)
+-                        .semantics { contentDescription = "Onda do deck ${AppViewModel.deckName(deck)}, alinhada no tempo com a do outro deck" },
++                        .semantics { contentDescription = "Onda do deck ${AppViewModel.deckName(deck)}, alinhada no tempo com a do outro deck. Toque para ir àquele ponto; toque e segure para mudar o estilo da onda" }
++                        .pointerInput(deck, zoomSec) {
++                            detectTapGestures(
++                                onTap = { off -> vm.seekBySeconds(deck, (off.x - size.width / 2f) / size.width * zoomSec.toDouble()) },
++                                onLongPress = { DisplayPrefs.wavePicker = true },
++                            )
++                        },
+                 )
+                 OverviewStrip(
+                     peaks = ui.wave,
+@@ -1643,8 +1686,94 @@
+                     bpm = if (ui.hasBpm) ui.bpm else 0.0, firstBeatFrame = ui.firstBeatFrame, vocal = ui.vocal,
+                     loop = loops[deck],
+                 )
++                DeckMapRow(vm, deck, ui, live)
++            }
++        }
++        // o que combina entre as duas músicas
++        val a = decks[ly[0]]
++        val b = decks[ly[1]]
++        if (a.loaded && b.loaded) {
++            val rel = app.djfusion.harmony.MixAdvisor.keyRelation(a.shownKey, b.shownKey)
++            val fit = app.djfusion.harmony.MixAdvisor.bpmFit(a.playedBpm, b.playedBpm)
++            val tone = if (rel.keyScore <= 1.0) Metal.Success else if (rel.keyScore <= 2.0) Metal.Warning else Metal.Danger
++            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color(0xFF16191D)).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
++                Text("ENTRE AS DUAS  ", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
++                Text("Tom: ${rel.name} · ${rel.technique}", color = tone, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
++                Text("   Andamento: ${fit.label}", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
++            }
++        }
++        Text(
++            if (help) "O QUE É CADA COISA?  ▴" else "O QUE É CADA COISA?  ▾", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
++            modifier = Modifier.clickable { help = !help }.semantics { contentDescription = "Mostrar ou esconder a explicação de cada parte da tela" }.padding(vertical = 2.dp),
++        )
++        if (help) {
++            Column(Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
++                Text("Faixa colorida no alto da visão geral = partes da música (estimadas pela forma de onda). Marca laranja = ponto de saída sugerido. Linhas finas na onda = batidas do outro deck.", color = Metal.TextMuted, fontSize = 11.sp)
++                Text("Botões coloridos sob cada onda: cada PARTE da música (toque para ir até ela; a atual fica acesa), seus CUES e atalhos de LOOP de 4 a 32 batidas.", color = Metal.TextMuted, fontSize = 11.sp)
++                Text("Barras verticais mais claras e altas = batida forte; a linha do meio é a posição atual. Toque na onda para pular; toque e segure para mudar o estilo.", color = Metal.TextMuted, fontSize = 11.sp)
++                Text("ENTRE AS DUAS: relação de tom na Roda de Camelot (verde combina, amarelo pede cuidado, vermelho só com corte, eco ou filtro) e a diferença de andamento.", color = Metal.TextMuted, fontSize = 11.sp)
++            }
++        }
++    }
++}
++
++private fun mmss(frames: Long): String {
++    val s = (frames / 48000L).coerceAtLeast(0L)
++    return "%d:%02d".format(java.util.Locale.ROOT, s / 60, s % 60)
++}
++
++/** Botão pequeno do mapa da música: apagado = disponível, aceso = é onde a música está agora. */
++@Composable
++private fun MapChip(text: String, color: Color, active: Boolean, description: String, onClick: () -> Unit) {
++    Text(
++        text, color = if (active) Color.Black else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
++        modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(5.dp))
++            .background(if (active) color else color.copy(alpha = 0.22f))
++            .clickable { onClick() }
++            .semantics { contentDescription = description }
++            .padding(horizontal = 7.dp, vertical = 5.dp),
++    )
++}
++
++/** Mapa da música do deck: partes (INTRO, VERSO, REFRÃO…), cues, loops e a saída, tudo a um toque de distância. */
++@Composable
++private fun DeckMapRow(vm: AppViewModel, deck: Int, ui: DeckUi, live: State<LiveUi>) {
++    val name = AppViewModel.deckName(deck)
++    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
++        if (!ui.loaded || ui.lengthFrames <= 0L) {
++            Text("Carregue uma música para ver o mapa dela aqui.", color = Metal.TextMuted, fontSize = 11.sp)
++            return@Row
++        }
++        val beat = if (ui.hasBpm) 48000.0 * 60.0 / ui.bpm else 0.0
++        val secs = remember(ui.wave, ui.firstBeatFrame, ui.bpm, ui.vocal) {
++            if (beat > 0.0) app.djfusion.harmony.TrackShape.sections(ui.wave, ui.firstBeatFrame, beat, ui.vocal) else emptyList()
++        }
++        val cur by remember(secs, ui.firstBeatFrame, beat) {
++            androidx.compose.runtime.derivedStateOf {
++                val p = live.value.decks[deck].positionFrames
++                secs.indexOfFirst { p >= ui.firstBeatFrame + (it.startBeat * beat).toLong() && p < ui.firstBeatFrame + (it.endBeat * beat).toLong() }
++            }
++        }
++        for ((i, sc) in secs.withIndex()) {
++            val kind = sc.kind.coerceIn(0, app.djfusion.harmony.TrackShape.SECTION_NAMES.size - 1)
++            val start = ui.firstBeatFrame + (sc.startBeat * beat).toLong()
++            val label = app.djfusion.harmony.TrackShape.SECTION_NAMES[kind]
++            MapChip("$label ${mmss(start)}", SECTION_COLORS[kind], i == cur, "Ir para ${label.lowercase()} do deck $name, em ${mmss(start)}") { vm.seekToFrame(deck, start) }
++        }
++        for ((i, f) in ui.hotcues.withIndex()) {
++            if (f < 0L) continue
++            val nm = ui.hotcueNames.getOrNull(i).orEmpty().ifBlank { "CUE ${i + 1}" }
++            MapChip("$nm ${mmss(f)}", Metal.Warning, false, "Ir para o cue $nm do deck $name, em ${mmss(f)}") { vm.seekToFrame(deck, f) }
++        }
++        if (ui.hasBpm) {
++            for (n in intArrayOf(4, 8, 16, 32)) {
++                MapChip("LOOP $n", Metal.Danger, ui.loopBeats == n, "Loop de $n batidas no deck $name. Toque de novo para sair") { vm.toggleLoop(deck, n) }
++            }
++            val end = app.djfusion.harmony.TrackShape.musicalEnd(ui.wave, ui.lengthFrames)
++            if (end > 0L) {
++                val rehearse = (end - (16 * beat).toLong()).coerceAtLeast(0L)
++                MapChip("SAÍDA ${mmss(end)}", Color(0xFFFFB020), false, "Fim musical da música em ${mmss(end)}. Toque para ouvir as últimas 16 batidas") { vm.seekToFrame(deck, rehearse) }
+             }
+         }
+-        Text("Faixa colorida no alto da visão geral = partes da música (estimadas pela forma de onda). Marca laranja = ponto de saída sugerido. Linhas finas na onda = batidas do outro deck.", color = Metal.TextMuted, fontSize = 11.sp)
+     }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -600,6 +600,16 @@
+     val gotoMidi: StateFlow<Int> = _gotoMidi.asStateFlow()
+     fun openMidiScreen() { _gotoMidi.update { it + 1 } }
+ 
++    private val dismissedProblems = HashSet<String>()
++    /** O DJ já viu este aviso: apaga da lista (e zera o contador do som reiniciado / fechamentos antigos). */
++    fun dismissProblem(title: String) {
++        dismissedProblems.add(title)
++        if (title.startsWith("Som reiniciado")) audioRestarts = 0
++        if (title.startsWith("O app fechou")) ErrorLog.clearCrashes(getApplication<Application>())
++        refreshProblemsNow()
++    }
++    fun dismissAllProblems() { for (p in _problems.value.toList()) dismissProblem(p.title) }
++
+     /** Confere de novo agora (ao abrir VERIFICAR e depois de cada correção). */
+     fun refreshProblemsNow() { _problems.value = checkProblems() }
+ 
+@@ -770,7 +780,9 @@
+             out.add(Problem("Stems com qualidade fraca", "Os stems (voz, bateria, baixo, melodia) estão usando o separador comum. Baixe o modelo de IA uma vez (80 MB, precisa de internet) e recarregue a música para separar com qualidade de estúdio.", if (_neural.value.busy) null else "BAIXAR A IA") { downloadNeural() })
+         }
+         protectionProblem()?.let { out.add(it) }
+-        return out
++        // avisos que o DJ já viu e apagou: só voltam a aparecer se o problema sumir e depois acontecer de novo (ou mudar de título)
++        dismissedProblems.retainAll(out.map { it.title }.toSet())
++        return out.filter { it.title !in dismissedProblems }
+     }
+ 
+     // ------------------------------------------------------------------ ATUALIZAÇÕES (Play Store)
+@@ -2913,6 +2925,13 @@
+         NativeEngine.nativeSeek(deck, target)
+     }
+ 
++    /** Vai para um quadro exato da música (toque num botão do mapa da música). */
++    fun seekToFrame(deck: Int, frame: Long) {
++        val d = _decks.value[deck]
++        if (d.lengthFrames <= 0 || d.loading) return
++        NativeEngine.nativeSeek(deck, frame.coerceIn(0L, d.lengthFrames - 1))
++    }
++
+     fun seekFraction(deck: Int, fraction: Float) {
+         val length = _decks.value[deck].lengthFrames
+         if (length <= 0) return
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1941,3 +1941,8 @@
+ e66b7385	倒影波形：上方完整，下方是较短的倒影，像水面
+ 60ef2c75	细线波形：细线之间留有空隙，外观轻盈
+ 157f7eea	另有 3 种样式：霓虹（明亮光晕）、倒影（像水面）和细线。提示：在混音台上长按任意波形即可立即切换样式。
++fa6db3af	载入一首歌即可在此查看它的地图。
++6ebf552f	每个波形下方的彩色按钮：歌曲的每个部分（点按跳转，当前部分会亮起）、提示点（CUE）以及 4 到 32 拍的循环快捷键。
++6ba0ebc4	更亮更高的竖条 = 强拍；中间的线是当前位置。点按波形可跳转；长按可更换样式。
++c8d44ebc	两首之间：Camelot 轮盘上的调性关系（绿色合适，黄色需小心，红色只能用切换、回声或滤波）以及速度差。
++b6bc1801	清除提示
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1941,3 +1941,8 @@
+ e66b7385	Onda con riflesso: piena sopra e un riflesso più corto sotto, come nell'acqua
+ 60ef2c75	Onda ad aghi: linee sottili distanziate, aspetto leggero
+ 157f7eea	3 stili in più: NEON (alone luminoso), RIFLESSO (come l'acqua) e AGHI (linee sottili). Suggerimento: tieni premuta un'onda sul mixer per cambiare subito stile.
++fa6db3af	Carica un brano per vederne qui la mappa.
++6ebf552f	Pulsanti colorati sotto ogni onda: ogni PARTE del brano (tocca per andarci; quella attuale si accende), i suoi CUE e scorciatoie LOOP da 4 a 32 battute.
++6ba0ebc4	Barre verticali più chiare e alte = battuta forte; la linea centrale è la posizione attuale. Tocca l'onda per saltare; tieni premuto per cambiare stile.
++c8d44ebc	TRA LE DUE: relazione di tonalità sulla ruota di Camelot (verde va bene, giallo richiede attenzione, rosso solo con taglio, eco o filtro) e differenza di tempo.
++b6bc1801	CANCELLA AVVISO
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1941,3 +1941,8 @@
+ e66b7385	Reflection wave: full on top with a shorter reflection below, like water
+ 60ef2c75	Needle wave: thin lines with gaps between them, a light look
+ 157f7eea	3 more styles: NEON (bright halo), REFLECTION (looks like water) and NEEDLES (thin lines). Tip: touch and hold any wave on the mixer to change the style instantly.
++fa6db3af	Load a song to see its map here.
++6ebf552f	Colored buttons under each wave: each PART of the song (tap to jump to it; the current one lights up), its CUES and LOOP shortcuts from 4 to 32 beats.
++6ba0ebc4	Lighter, taller vertical bars = strong beat; the middle line is the current position. Tap the wave to jump; touch and hold to change the style.
++c8d44ebc	BETWEEN THE TWO: key relation on the Camelot wheel (green fits, yellow needs care, red only with a cut, echo or filter) and the tempo difference.
++b6bc1801	CLEAR NOTICE
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1941,3 +1941,8 @@
+ e66b7385	リフレクション波形：上は通常、下は短い反射で水面のよう
+ 60ef2c75	ニードル波形：間隔のある細い線で軽やかな見た目
+ 157f7eea	さらに3種類：ネオン（明るい光彩）、リフレクション（水面のよう）、ニードル（細い線）。ヒント：ミキサー上の波形を長押しするとすぐにスタイルを変えられます。
++fa6db3af	曲を読み込むと、ここにその曲のマップが表示されます。
++6ebf552f	各ウェーブフォームの下の色付きボタン：曲の各パート（タップで移動、現在のパートが点灯）、キュー、4〜32拍のループショートカット。
++6ba0ebc4	明るく高い縦棒＝強いビート。中央の線が現在位置です。波形をタップで移動、長押しでスタイル変更。
++c8d44ebc	2曲の間：カメロットホイール上のキーの関係（緑は合う、黄色は注意、赤はカット・エコー・フィルターのみ）とテンポの差。
++b6bc1801	通知を消す
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1941,3 +1941,8 @@
+ e66b7385	Onde avec reflet : pleine en haut et un reflet plus court en bas, comme dans l'eau
+ 60ef2c75	Onde en aiguilles : lignes fines espacées, look léger
+ 157f7eea	3 styles de plus : NÉON (halo lumineux), REFLET (comme l'eau) et AIGUILLES (lignes fines). Astuce : maintenez le doigt sur une onde de la table pour changer de style aussitôt.
++fa6db3af	Chargez un morceau pour voir sa carte ici.
++6ebf552f	Boutons colorés sous chaque onde : chaque PARTIE du morceau (touchez pour y aller ; la partie actuelle s'allume), ses CUES et des raccourcis de LOOP de 4 à 32 temps.
++6ba0ebc4	Barres verticales plus claires et plus hautes = temps fort ; la ligne du milieu est la position actuelle. Touchez l'onde pour sauter ; maintenez pour changer de style.
++c8d44ebc	ENTRE LES DEUX : relation de tonalité sur la roue de Camelot (vert va bien, jaune demande de l'attention, rouge seulement avec coupure, écho ou filtre) et écart de tempo.
++b6bc1801	EFFACER L'AVIS
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1941,3 +1941,8 @@
+ e66b7385	Onda con reflejo: completa arriba y un reflejo más corto abajo, como en el agua
+ 60ef2c75	Onda en agujas: líneas finas con espacio entre ellas, aspecto ligero
+ 157f7eea	3 estilos más: NEÓN (halo brillante), REFLEJO (parece agua) y AGUJAS (líneas finas). Consejo: mantén pulsada cualquier onda de la mesa para cambiar el estilo al instante.
++fa6db3af	Carga una canción para ver su mapa aquí.
++6ebf552f	Botones de colores bajo cada onda: cada PARTE de la canción (toca para ir; la actual se enciende), sus CUES y atajos de LOOP de 4 a 32 tiempos.
++6ba0ebc4	Barras verticales más claras y altas = pulso fuerte; la línea del centro es la posición actual. Toca la onda para saltar; mantén pulsado para cambiar el estilo.
++c8d44ebc	ENTRE LAS DOS: relación de tono en la Rueda de Camelot (verde combina, amarillo pide cuidado, rojo solo con corte, eco o filtro) y la diferencia de tempo.
++b6bc1801	BORRAR AVISO

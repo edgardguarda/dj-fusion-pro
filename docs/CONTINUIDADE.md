@@ -100,6 +100,12 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.178 (pedido de 18/12 10:40: loop, avisos, aba ONDAS)
+- Loop do deck (`EmergencyLoopChip`, DjLiveScreen.kt): um toque liga LOOP 4; cada toque seguinte dobra (8, 16, 32, 64, 128) e depois desliga; segurar desliga na hora; se o tamanho não couber (fim da música), desliga.
+- VERIFICAR: botão APAGAR AVISO em cada aviso e LIMPAR TUDO (`dismissProblem`/`dismissAllProblems`). Aviso apagado só volta se o problema sumir e reaparecer; apagar "Som reiniciado" zera o contador e "O app fechou" limpa o registro de fechamentos.
+- Aba ONDAS (`StackedWavesScreen`): cabeçalho com música/artista, FALTA, ENERGIA, BPM e tom; toque na onda pula, toque e segure muda o estilo; sob cada onda o MAPA (`DeckMapRow`): partes da música (a atual acesa, toque vai até ela via `vm.seekToFrame`), cues, LOOP 4/8/16/32 e SAÍDA; faixa ENTRE AS DUAS (tom/Camelot e andamento); legenda recolhível. As partes são ESTIMATIVAS pela forma de onda.
+- Strings novas em 6 idiomas. Compilação só no CI; nada testado em aparelho.
+
 ## 3.7.177 (pedido de 18/12 09:32: menu, mapeamento e ondas)
 - Barra de abas (AppRoot.kt `FitTabs` + `LocalTabScale`): mede os rótulos já traduzidos e encolhe letra/folga até 70% para caberem todas sem rolar (celular deitado e tablet em pé); só rola se mesmo assim não couber.
 - Mapeamento MIDI (MidiHub): o assistente agora pede o mesmo controle do outro deck logo em seguida (`pairOrder`: volume A → volume B); no ENSINAR de um controle só, a tela mostra "Próximo provável: <mesmo controle do outro deck>" com ENSINAR AGORA / AGORA NÃO (`suggest`, `acceptSuggest`, `dismissSuggest`). Nada é automático: o app só sugere.
