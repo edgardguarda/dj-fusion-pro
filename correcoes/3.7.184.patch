@@ -1,0 +1,222 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -250,7 +250,7 @@
+             }
+             Text("DURAÇÃO (batidas)", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+             Row(Modifier.fillMaxWidth().height(36.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+-                for ((label, v) in listOf("AUTO" to 0, "4" to 4, "8" to 8, "16" to 16, "32" to 32, "64" to 64)) {
++                for ((label, v) in listOf("AUTO" to 0, "4" to 4, "8" to 8, "16" to 16, "32" to 32, "64" to 64, "128" to 128)) {
+                     MetalButton("Duração da transição do AUTO DJ: $label", { a.toggleBeats(v) }, led = Metal.Success, ledOn = v in beatsSet, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                         Text(label, color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+                     }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -64,7 +64,7 @@
+         _styleSet.value = toggled(_styleSet.value, v); saveSet("styleSet", _styleSet.value)
+         _styleChoice.value = _styleSet.value.sorted().first(); prefs.edit().putInt("style", _styleChoice.value).apply()
+     }
+-    private val _beatsSet = MutableStateFlow(loadSet("beatsSet", 0, 64).let { if (it.all { b -> b == 0 || b in listOf(4, 8, 16, 32, 64) }) it else setOf(0) })
++    private val _beatsSet = MutableStateFlow(loadSet("beatsSet", 0, 128).let { if (it.all { b -> b == 0 || b in listOf(4, 8, 16, 32, 64, 128) }) it else setOf(0) })
+     /** Durações marcadas, em batidas (0 = automática). */
+     val beatsSet: StateFlow<Set<Int>> = _beatsSet.asStateFlow()
+     fun toggleBeats(v: Int) {
+@@ -622,7 +622,8 @@
+             val dn = vm.decks.value[other]
+             if (!dn.hasBpm) { vm.say("AUTO DJ: ${dn.title} sem andamento detectado; pulando para outra."); continue }
+             // batida incerta (confiança baixa) numa das duas: não força o andamento (isso desencontrava as batidas); entra na velocidade original
+-            val shakyTempo = dc.bpmConfidence < AppViewModel.GRID_TRUST || dn.bpmConfidence < AppViewModel.GRID_TRUST
++            // (3.7.184) confiança entre 30% e 45% ainda acerta o andamento (mixagem de verdade, com troca de graves); só não faz mistura longa
++            val shakyTempo = dc.bpmConfidence < AppViewModel.MIN_BPM_CONFIDENCE || dn.bpmConfidence < AppViewModel.MIN_BPM_CONFIDENCE
+             val k = if (shakyTempo) null else bestMultiple(dc.playedBpm, dn.bpm)
+             if (shakyTempo) vm.say("AUTO DJ: batida incerta em ${dn.title} (${(dn.bpmConfidence * 100).toInt()}%): entra sem acertar o andamento, com eco.")
+             // andamento longe demais: entra na velocidade original, com uma transição curta sem sincronizar
+@@ -666,9 +667,10 @@
+             // stems prontos nas duas: troca as vozes e os baixos no meio (nunca duas vozes juntas)
+             val bothStems = dc.stemsReady && dn.stemsReady
+             // grade de batidas pouco confiável numa das duas: transição curta com eco (não arrisca batidas atropeladas)
+-            val shaky = dc.bpmConfidence < AppViewModel.GRID_TRUST || dn.bpmConfidence < AppViewModel.GRID_TRUST
++            val shaky = false   // (3.7.184) grade de 30–45% não força mais ECHO/fade: mistura com batida e graves trocados, só mais curta
++            val softGrid = dc.bpmConfidence < AppViewModel.GRID_TRUST || dn.bpmConfidence < AppViewModel.GRID_TRUST
+             val pairOv = overrideOf(dc.trackId, next.id)
+-            if (shaky && styleNow == 0) beatsWanted = minOf(beatsWanted, 16)
++            if (softGrid && beatsNow == 0) beatsWanted = minOf(beatsWanted, 32)
+             // música de andamento variável: a grade troca de trecho; transição mais curta para não atravessar a troca
+             if ((dc.tempoVariable || dn.tempoVariable) && beatsNow == 0) beatsWanted = minOf(beatsWanted, 32)
+             if (pairOv.first > 0) beatsWanted = pairOv.first
+@@ -691,7 +693,8 @@
+                 15 -> Style.SPIN
+                 16 -> Style.RISER
+                 else -> when {
+-                    k == null || dist >= 3 || shaky -> Style.ECHO      // sem compatibilidade: transição segura
++                    k == null || shaky -> Style.ECHO      // sem andamento compatível: transição segura
++                    dist >= 3 -> Style.FILTER      // tons que chocam, mas no mesmo andamento: batida casada e filtro (não eco/fade)
+                     prof.styles.isNotEmpty() -> {
+                         // estilos do modo: o CRIATIVO alterna; os outros usam o primeiro que serve para o par
+                         val opts = prof.styles.map { styleOf(it) }.filter { it != Style.STEMS || bothStems }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -1613,7 +1613,7 @@
+         // duas músicas ao mesmo tempo: a leitura do arquivo e a análise usam núcleos diferentes
+         // com o aparelho parado (nenhum deck tocando) e 8 núcleos ou mais, analisa 3 músicas ao mesmo tempo; tocando, 2 para não disputar com o som
+         val gate = kotlinx.coroutines.sync.Semaphore(
+-            if (Runtime.getRuntime().availableProcessors() >= 8 && _decks.value.none { it.playing }) 3 else 2,
++            if (Runtime.getRuntime().availableProcessors() >= 8 && _decks.value.none { it.playing }) 3 else if (_decks.value.any { it.playing }) 1 else 2,   // 3.7.184: tocando, só 1 análise (antes 2) para não disputar CPU com o som
+         )
+         coroutineScope {
+             for (row in todo) {
+@@ -3407,10 +3407,12 @@
+     /** Preferências do visor (tom em letras, tempo restante, cor das ondas) guardadas entre as aberturas do app. */
+     @Suppress("unused")
+     private val displayPrefsLoaded: Boolean = run {
++        // 3.7.184: visual preferido do dono (ondas PICO+RMS em cinza claro) vira o padrão, uma única vez; depois a escolha dele vale
++        if (!outPrefs.getBoolean("look_184", false)) outPrefs.edit().putInt("wave_type", 4).putInt("wave_style", 1).putBoolean("look_184", true).apply()
+         DisplayPrefs.keyLetters = outPrefs.getBoolean("key_letters", false)
+         DisplayPrefs.keyOpen = outPrefs.getBoolean("key_open", false)
+         DisplayPrefs.timeMode = outPrefs.getInt("time_mode", if (outPrefs.getBoolean("remaining", false)) 1 else 0).coerceIn(0, 5)
+-        DisplayPrefs.waveStyle = outPrefs.getInt("wave_style", 5).coerceIn(0, 20)
++        DisplayPrefs.waveStyle = outPrefs.getInt("wave_style", 1).coerceIn(0, 20)
+         DisplayPrefs.waveGainPct = outPrefs.getInt("wave_gain", 100).coerceIn(70, 160)
+         DisplayPrefs.waveHueLo = outPrefs.getInt("wave_hue_lo", 220).coerceIn(0, 360)
+         DisplayPrefs.waveHueHi = outPrefs.getInt("wave_hue_hi", 40).coerceIn(0, 360)
+@@ -3418,7 +3420,7 @@
+             androidx.compose.runtime.snapshotFlow { Triple(DisplayPrefs.waveGainPct, DisplayPrefs.waveHueLo, DisplayPrefs.waveHueHi) }
+                 .collect { (g, lo, hi) -> outPrefs.edit().putInt("wave_gain", g).putInt("wave_hue_lo", lo).putInt("wave_hue_hi", hi).apply() }
+         }
+-        DisplayPrefs.waveType = outPrefs.getInt("wave_type", 0).coerceIn(0, 8)
++        DisplayPrefs.waveType = outPrefs.getInt("wave_type", 4).coerceIn(0, 8)
+         viewModelScope.launch {
+             androidx.compose.runtime.snapshotFlow { listOf(if (DisplayPrefs.keyLetters) 1 else 0, DisplayPrefs.timeMode, DisplayPrefs.waveStyle, DisplayPrefs.waveType, if (DisplayPrefs.keyOpen) 1 else 0) }
+                 .collect { (k, r, w, t, o) -> outPrefs.edit().putBoolean("key_open", o == 1).putBoolean("key_letters", k == 1).putInt("time_mode", r).putInt("wave_style", w).putInt("wave_type", t).apply() }
+diff --git a/app/src/main/java/app/djfusion/ui/theme/Theme.kt b/app/src/main/java/app/djfusion/ui/theme/Theme.kt
+--- a/app/src/main/java/app/djfusion/ui/theme/Theme.kt
++++ b/app/src/main/java/app/djfusion/ui/theme/Theme.kt
+@@ -23,8 +23,8 @@
+ 
+ object Metal {
+     // cores de fundo e de texto: mudam com a SKIN (as claras trocam tudo; botões e barras escuras continuam escuros, com texto claro)
+-    var Bg by mutableStateOf(Color(0xFF09090A))
+-    var Surface by mutableStateOf(Color(0xFF151618))
++    var Bg by mutableStateOf(Color(0xFF000000))
++    var Surface by mutableStateOf(Color(0xFF0C0D0E))
+     var SurfaceRaised by mutableStateOf(Color(0xFF222326))
+     var Border by mutableStateOf(Color(0xFF3A3C40))
+     var BorderInput by mutableStateOf(Color(0xFF7C8791))
+@@ -49,7 +49,7 @@
+     /** SKINS: pares de cores dos decks A e B. */
+     private class Skin(
+         val name: String, val a: Long, val b: Long, val light: Boolean = false,
+-        val bg: Long = 0xFF09090A, val surface: Long = 0xFF151618, val raised: Long = 0xFF222326, val border: Long = 0xFF3A3C40,
++        val bg: Long = 0xFF000000, val surface: Long = 0xFF0C0D0E, val raised: Long = 0xFF222326, val border: Long = 0xFF3A3C40,
+         val input: Long = 0xFF7C8791, val text: Long = 0xFFE6E9EC, val muted: Long = 0xFF9AA4AE, val row: Long = 0xFF22262B,
+     )
+     private val SKINS = listOf(
+diff --git a/app/src/main/cpp/audio_host.h b/app/src/main/cpp/audio_host.h
+--- a/app/src/main/cpp/audio_host.h
++++ b/app/src/main/cpp/audio_host.h
+@@ -142,7 +142,7 @@
+     int n;
+     double minMs;
+     if (latencyMode_ == 0) { n = ms >= 15.0 ? 1 : 2; minMs = 12.0; }
+-    else if (latencyMode_ == 1) { n = ms >= 8.0 ? 2 : 3; minMs = 24.0; }
++    else if (latencyMode_ == 1) { n = ms >= 8.0 ? 2 : 3; minMs = 40.0; }   // 3.7.184: 40 ms (era 24): folga contra travadinhas com stems, key-lock e efeitos juntos
+     else { n = ms >= 15.0 ? 4 : 6; minMs = 60.0; }
+     if (ms > 0.0) while (n * ms < minMs && n < 16) ++n;
+     return n;
+@@ -255,7 +255,7 @@
+       if (x.error() == oboe::Result::OK && x.value() > lastXrun_) {
+         lastXrun_ = x.value();
+         int32_t burst = st->getFramesPerBurst();
+-        int32_t want = std::min(st->getBufferSizeInFrames() + burst, st->getBufferCapacityInFrames());
++        int32_t want = std::min(st->getBufferSizeInFrames() + 2 * burst, st->getBufferCapacityInFrames());   // 3.7.184: sobe 2 rajadas por falha (era 1)
+         st->setBufferSizeInFrames(want);
+         info_[2].store(st->getBufferSizeInFrames(), std::memory_order_relaxed);
+       }
+diff --git a/app/src/main/cpp/core/builtin_samples.h b/app/src/main/cpp/core/builtin_samples.h
+--- a/app/src/main/cpp/core/builtin_samples.h
++++ b/app/src/main/cpp/core/builtin_samples.h
+@@ -133,24 +133,40 @@
+         v = std::tanh(v * 1.2);
+         break;
+       }
+-      case 8: {  // bumbo seco: queda de altura rápida e cauda curta
+-        const double f = 52 + 120 * std::exp(-tt * 38);
++      case 8: {  // bumbo seco: estalo de ataque + corpo com queda de altura rápida e cauda curta
++        const double f = 50 + 135 * std::exp(-tt * 42);
+         ph[0] += f / sr;
+-        v = std::tanh(1.3 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 9)) * 0.95;
++        lp += 0.2 * (noise() - lp);
++        v = std::tanh(1.35 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 9)) * 0.95 + 0.35 * lp * std::exp(-tt * 600);
+         break;
+       }
+-      case 9: {  // caixa: corpo tonal + ruído
+-        ph[0] += 190.0 / sr;
++      case 9: {  // caixa: dois tons com queda de altura + ruído largo, saturação leve
++        ph[0] += (185.0 + 60.0 * std::exp(-tt * 60)) / sr;
++        ph[1] += 330.0 / sr;
+         const double x = noise();
+-        bp += 0.55 * (x - bp);
+-        v = 0.55 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 28) + 0.6 * (x - bp) * std::exp(-tt * 17);
++        bp += 0.7 * (x - bp);
++        v = 0.5 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 26) + 0.25 * std::sin(2 * pi * ph[1]) * std::exp(-tt * 32) + 0.7 * (x - bp) * std::exp(-tt * 16);
++        v = std::tanh(1.3 * v);
+         break;
+       }
+       case 10:
+-      case 11: {  // hi-hat: ruído filtrado nos agudos
++      case 11: {  // hi-hat estilo 808: seis quadradas inarmônicas passadas por filtro de agudos + ruído fino
++        static const double fr[6] = {205.3, 304.4, 369.6, 522.7, 540.0, 800.0};
++        double m = 0;
++        for (int k = 0; k < 6; ++k) {
++          const double dk = fr[k] / sr;
++          ph[k] += dk;
++          ph[k] -= std::floor(ph[k]);
++          m += sqBL(ph[k], dk);
++        }
++        m /= 6.0;
++        lp += 0.45 * (m - lp);
++        const double h1 = m - lp;
++        lp2 += 0.45 * (h1 - lp2);
++        const double h2 = h1 - lp2;
+         const double x = noise();
+-        lp += 0.6 * (x - lp);
+-        v = 0.5 * (x - lp) * std::exp(-tt * (which == 10 ? 55.0 : 7.0));
++        bp += 0.6 * (x - bp);
++        v = (0.9 * h2 + 0.35 * (x - bp)) * std::exp(-tt * (which == 10 ? 55.0 : 7.0));
+         break;
+       }
+       case 12: {  // tom
+@@ -159,10 +175,12 @@
+         v = 0.85 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 8);
+         break;
+       }
+-      case 13: {  // rim: estalo curtíssimo
++      case 13: {  // rim: estalo curtíssimo com corpo de madeira e um clique de ruído
+         ph[0] += 1700.0 / sr;
+         ph[1] += 2350.0 / sr;
+-        v = 0.4 * (std::sin(2 * pi * ph[0]) + std::sin(2 * pi * ph[1])) * std::exp(-tt * 140);
++        ph[2] += 480.0 / sr;
++        const double x = noise();
++        v = 0.4 * (std::sin(2 * pi * ph[0]) + std::sin(2 * pi * ph[1])) * std::exp(-tt * 140) + 0.3 * std::sin(2 * pi * ph[2]) * std::exp(-tt * 90) + 0.3 * x * std::exp(-tt * 500);
+         break;
+       }
+       case 14: {  // chocalho: ruído com ataque suave
+@@ -171,12 +189,12 @@
+         v = 0.45 * (x - lp) * std::min(1.0, tt * 150) * std::exp(-tt * 28);
+         break;
+       }
+-      case 15: {  // prato: vários tons inarmônicos + ruído, cauda longa
+-        const double f[4] = {3170.0, 4410.0, 5530.0, 6890.0};
+-        for (int k = 0; k < 4; ++k) { ph[k] += f[k] / sr; v += 0.12 * sqBL(ph[k] - std::floor(ph[k]), f[k] / sr); }
++      case 15: {  // prato: seis parciais inarmônicas + ruído agudo, ataque forte e cauda longa
++        const double f[6] = {3170.0, 4410.0, 5530.0, 6890.0, 8120.0, 9340.0};
++        for (int k = 0; k < 6; ++k) { ph[k] += f[k] / sr; ph[k] -= std::floor(ph[k]); v += 0.09 * sqBL(ph[k], f[k] / sr); }
+         const double x = noise();
+         lp += 0.5 * (x - lp);
+-        v = (v + 0.3 * (x - lp)) * std::exp(-tt * 3.5);
++        v = (v + 0.32 * (x - lp)) * (std::exp(-tt * 3.5) + 0.5 * std::exp(-tt * 30));
+         break;
+       }
+     }
