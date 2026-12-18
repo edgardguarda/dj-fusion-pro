@@ -44,6 +44,7 @@ jobs:
         working-directory: fonte
         env:
           DJ_LICENSE: "1"
+          DJ_ARM64_ONLY: "1"   # só arm64 na loja (APK menor); os testes automáticos continuam com x86_64
           DJ_CERT_SHA256: ${{ secrets.DJ_CERT_SHA256 }}
           DJ_UPLOAD_PASS: ${{ secrets.DJ_UPLOAD_PASS }}
           DJ_UPLOAD_ALIAS: ${{ secrets.DJ_UPLOAD_ALIAS }}

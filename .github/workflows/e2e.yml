@@ -42,6 +42,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: Testes nativos do motor de áudio (rápidos; não bloqueiam o APK)
+        continue-on-error: true
+        run: |
+          if [ -f fonte/tests/native/run_ci.sh ]; then
+            bash fonte/tests/native/run_ci.sh 2>&1 | tail -25 | tee testes-nativos.txt
+            echo "RESUMO nativo: ${PIPESTATUS[0]} (0 = ok)"
+          else echo "RESUMO nativo: sem run_ci.sh"; fi
       - name: Compilar app e teste
         working-directory: fonte
         run: |
