@@ -1,0 +1,12 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1998,7 +1998,7 @@
+         val genreMode = vm.autoDj.modes.indexOfFirst { it.name == "POR GÊNERO" }
+         step("AUTO DJ: 12 modos (com POR GÊNERO) e perfis de energia") {
+             check(vm.autoDj.modes.size == 14 && genreMode >= 0, "modos: ${vm.autoDj.modes.map { it.name }}")
+-            check(app.djfusion.ui.AutoDj.ENERGY_PROFILES.size == 11, "perfis de energia")
++            check(app.djfusion.ui.AutoDj.ENERGY_PROFILES.size == 12 && app.djfusion.ui.AutoDj.ENERGY_PROFILES.last() == "NOITE PROFISSIONAL", "perfis de energia: ${app.djfusion.ui.AutoDj.ENERGY_PROFILES}")
+             rule.runOnUiThread { vm.autoDj.setMode(genreMode); vm.autoDj.setEnergyMode(9) }
+             check(vm.autoDj.energyMode.value == 9, "PICO DE PISTA")
+         }
