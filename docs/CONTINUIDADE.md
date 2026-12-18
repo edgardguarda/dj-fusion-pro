@@ -100,6 +100,14 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.180 (aba ONDAS, etapa 2 de 3: grade, zoom, frases, energia)
+- Chips por deck: EDITAR GRADE (abre o editor já existente), BPM ×2 / BPM ÷2 (`gridScale`, 30..300 BPM, respeita grade travada), 1º TEMPO AQUI (`gridFirstBeatHere`), pulos ◀16 ◀4 4▶ 16▶ (`jumpBeats`, com VOLTAR). Todos bloqueados pela TRAVA.
+- Zoom por pinça na onda (`stepWaveZoom`, mesmo índice/prefs do botão ZOOM).
+- Cabeçalho mostra FRASE n · batida/16 (a partir do primeiro tempo da grade).
+- `EnergyStrip`: faixa fina de energia (160 colunas, soma das 3 bandas do `wave`), traços a cada 16 batidas (mais fortes a cada 64) e posição atual.
+- "Salvar a vista": zoom e estilo da onda já eram guardados em prefs; nada novo.
+- Falta a etapa 3. Nada testado em aparelho.
+
 ## 3.7.179 (aba ONDAS, etapa 1 de 3: pré-escuta e controles)
 - Sob cada onda: FONE (liga o PFL do deck), VOLTAR (desfaz o último pulo feito pela aba: `jumpTo/jumpBySeconds/undoJump`), SLIP, ROLL ½ e ROLL 1, QUANTIZE (liga/desliga e mostra o estado).
 - Segurar uma CUE liga um loop de 4 batidas a partir dela (`cueLoop`); de novo desliga.

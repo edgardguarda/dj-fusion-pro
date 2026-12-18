@@ -1,0 +1,239 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1653,6 +1653,15 @@
+                     if (ui.loaded && ui.lengthFrames > 0) Text("  FALTA %d:%02d".format(java.util.Locale.ROOT, remain / 60, remain % 60), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                     if (ui.loaded && ui.energy >= 0f) Text("  ENERGIA ${Math.round(ui.energy * 100)}%", color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                     if (ui.hasBpm) Text(String.format(java.util.Locale.ROOT, "  %.1f BPM", ui.playedBpm), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++                    if (ui.hasBpm && ui.loaded) {
++                        val phrase by remember(ui.bpm, ui.firstBeatFrame) {
++                            androidx.compose.runtime.derivedStateOf {
++                                val b = (live.value.decks[deck].positionFrames - ui.firstBeatFrame) / (48000.0 * 60.0 / ui.bpm)
++                                if (b < 0.0) "  ANTES DA GRADE" else "  FRASE ${(b / 16).toInt() + 1} · ${(b % 16).toInt() + 1}/16"
++                            }
++                        }
++                        Text(phrase, color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++                    }
+                     ui.shownKey?.let { k -> Spacer(Modifier.width(6.dp)); KeyChip(k, other.shownKey, small = true) }
+                     Text(
+                         "   ZOOM ${zoomSec.toInt()} s", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+@@ -1673,6 +1682,16 @@
+                     loop = loops[deck], vocal = ui.vocal,
+                     modifier = Modifier.fillMaxWidth().weight(1f)
+                         .semantics { contentDescription = "Onda do deck ${AppViewModel.deckName(deck)}, alinhada no tempo com a do outro deck. Toque para ir àquele ponto; toque e segure para mudar o estilo da onda" }
++                        .pointerInput(Unit) {
++                            var acc = 1f
++                            androidx.compose.foundation.gestures.detectTransformGestures { _, _, z, _ ->
++                                if (z != 1f) {
++                                    acc *= z
++                                    if (acc > 1.35f) { vm.stepWaveZoom(-1); acc = 1f }       // pinça abrindo: mais perto
++                                    else if (acc < 0.74f) { vm.stepWaveZoom(1); acc = 1f }   // pinça fechando: mais longe
++                                }
++                            }
++                        }
+                         .pointerInput(deck, zoomSec) {
+                             detectTapGestures(
+                                 onTap = { off -> if (locked) lockedMsg() else vm.jumpBySeconds(deck, (off.x - size.width / 2f) / size.width * zoomSec.toDouble()) },
+@@ -1692,6 +1711,7 @@
+                     bpm = if (ui.hasBpm) ui.bpm else 0.0, firstBeatFrame = ui.firstBeatFrame, vocal = ui.vocal,
+                     loop = loops[deck],
+                 )
++                if (ui.loaded && ui.lengthFrames > 0L) EnergyStrip(ui, live, deck, color)
+                 DeckMapRow(vm, deck, ui, live, locked, undo.getOrElse(deck) { false }, quant, lockedMsg)
+             }
+         }
+@@ -1723,6 +1743,7 @@
+                 Text("Botões coloridos sob cada onda: cada PARTE da música (toque para ir até ela; a atual fica acesa), seus CUES e atalhos de LOOP de 4 a 32 batidas.", color = Metal.TextMuted, fontSize = 11.sp)
+                 Text("Barras verticais mais claras e altas = batida forte; a linha do meio é a posição atual. Toque na onda para pular; toque e segure para mudar o estilo.", color = Metal.TextMuted, fontSize = 11.sp)
+                 Text("FONE liga a pré-escuta do deck. ENSAIAR SAÍDA toca no fone o fim da música (só com o fader do deck embaixo). VOLTAR desfaz o último pulo. Segure uma CUE para ligar um loop de 4 batidas a partir dela. TRAVA impede pulos sem querer.", color = Metal.TextMuted, fontSize = 11.sp, lineHeight = 13.sp)
++                Text("Faixa fina de energia sob a visão geral: azul calmo, vermelho forte; traços claros = cada frase de 16 batidas (mais fortes a cada 64). GRADE: EDITAR GRADE abre o editor; BPM ×2 e ÷2 corrigem a metade ou o dobro; 1º TEMPO AQUI marca o 1 do compasso. ◀ 16, ◀ 4, 4 ▶, 16 ▶ pulam batidas. Pinça na onda muda o zoom.", color = Metal.TextMuted, fontSize = 11.sp, lineHeight = 13.sp)
+                 Text("ENTRE AS DUAS: relação de tom na Roda de Camelot (verde combina, amarelo pede cuidado, vermelho só com corte, eco ou filtro) e a diferença de andamento.", color = Metal.TextMuted, fontSize = 11.sp)
+             }
+         }
+@@ -1734,6 +1755,58 @@
+     return "%d:%02d".format(java.util.Locale.ROOT, s / 60, s % 60)
+ }
+ 
++/** Faixa de energia: a intensidade da música ao longo do tempo (azul calmo, vermelho forte) com marcas a cada frase de 16 batidas e a posição atual. */
++@Composable
++private fun EnergyStrip(ui: DeckUi, live: State<LiveUi>, deck: Int, accent: Color) {
++    val peaks = ui.wave
++    val cols = 160
++    val levels = remember(peaks) {
++        val out = FloatArray(cols)
++        if (peaks != null && peaks.size >= 3) {
++            val bins = peaks.size / 3
++            var mx = 1f
++            for (c in 0 until cols) {
++                val from = (c.toLong() * bins / cols).toInt()
++                val to = ((c + 1L) * bins / cols).toInt().coerceAtLeast(from + 1).coerceAtMost(bins)
++                var sum = 0f
++                for (b in from until to) sum += (peaks[b * 3].toInt() and 0xFF) + (peaks[b * 3 + 1].toInt() and 0xFF) + (peaks[b * 3 + 2].toInt() and 0xFF)
++                out[c] = sum / (to - from)
++                if (out[c] > mx) mx = out[c]
++            }
++            for (c in 0 until cols) out[c] = (out[c] / mx).coerceIn(0f, 1f)
++        }
++        out
++    }
++    val beatLen = if (ui.hasBpm) 48000.0 * 60.0 / ui.bpm else 0.0
++    androidx.compose.foundation.Canvas(
++        Modifier.fillMaxWidth().height(12.dp).padding(top = 2.dp)
++            .semantics { contentDescription = I18n.tr("Faixa de energia do deck ${AppViewModel.deckName(deck)}: azul é calmo, vermelho é forte. Traços claros marcam cada frase de 16 batidas.") },
++    ) {
++        val w = size.width
++        val h = size.height
++        val cw = w / cols
++        for (c in 0 until cols) {
++            val v = levels[c]
++            val col = Color(0.15f + 0.85f * v, 0.35f * (1f - kotlin.math.abs(v - 0.5f) * 2f) + 0.15f, 0.9f - 0.75f * v, 1f)
++            drawRect(col, androidx.compose.ui.geometry.Offset(c * cw, h * (1f - (0.25f + 0.75f * v))), androidx.compose.ui.geometry.Size(cw + 0.5f, h * (0.25f + 0.75f * v)))
++        }
++        if (beatLen > 0.0 && ui.lengthFrames > 0L) {
++            var b = 0
++            while (true) {
++                val f = ui.firstBeatFrame + b * 16 * beatLen
++                if (f >= ui.lengthFrames) break
++                if (f >= 0.0) {
++                    val x = (f / ui.lengthFrames).toFloat() * w
++                    drawLine(Color.White.copy(alpha = if (b % 4 == 0) 0.55f else 0.22f), androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Offset(x, h), 1f)
++                }
++                b++
++            }
++        }
++        val px = (live.value.decks[deck].positionFrames.toFloat() / ui.lengthFrames.toFloat()).coerceIn(0f, 1f) * w
++        drawLine(accent, androidx.compose.ui.geometry.Offset(px, 0f), androidx.compose.ui.geometry.Offset(px, h), 3f)
++    }
++}
++
+ /** Botão pequeno do mapa da música: apagado = disponível, aceso = é onde a música está agora. */
+ @Composable
+ private fun MapChip(text: String, color: Color, active: Boolean, description: String, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+@@ -1775,6 +1848,16 @@
+             MapChip("ROLL 1", Metal.Danger, ui.rollBeats == 1f, "Roll de uma batida no deck $name. Toque de novo para soltar") { act { vm.roll(deck, 1f) } }
+         }
+         MapChip(if (quant) "QUANTIZE LIGADO" else "QUANTIZE", Color(0xFFA5D6A7), quant, "Quantize. Ligado, cues e loops caem exatamente na batida") { vm.toggleQuantize() }
++        // ---- grade e pulos
++        MapChip("EDITAR GRADE", Color(0xFFCE93D8), false, "Abre o editor da grade de batidas do deck $name") { act { vm.openGridEditor(deck) } }
++        if (ui.hasBpm) {
++            MapChip("BPM ×2", Color(0xFFCE93D8), false, "Dobra o andamento da grade do deck $name. Use quando a detecção pegou a metade") { act { vm.gridScale(deck, 2.0) } }
++            MapChip("BPM ÷2", Color(0xFFCE93D8), false, "Divide o andamento da grade do deck $name por dois. Use quando a detecção pegou o dobro") { act { vm.gridScale(deck, 0.5) } }
++            MapChip("1º TEMPO AQUI", Color(0xFFCE93D8), false, "Marca o ponto atual como primeiro tempo da grade do deck $name") { act { vm.gridFirstBeatHere(deck) } }
++            for (n in intArrayOf(-16, -4, 4, 16)) {
++                MapChip(if (n < 0) "◀ ${-n}" else "$n ▶", Color(0xFF90CAF9), false, "Pula ${kotlin.math.abs(n)} batidas ${if (n < 0) "para trás" else "para frente"} no deck $name") { act { vm.jumpBeats(deck, n) } }
++            }
++        }
+         // ---- mapa da música
+         val secs = remember(ui.wave, ui.firstBeatFrame, ui.bpm, ui.vocal) {
+             if (beat > 0.0) app.djfusion.harmony.TrackShape.sections(ui.wave, ui.firstBeatFrame, beat, ui.vocal) else emptyList()
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2968,6 +2968,41 @@
+         seekToFrame(deck, f)
+     }
+ 
++    /** Pulo de batidas pela aba ONDAS (com VOLTAR). */
++    fun jumpBeats(deck: Int, beats: Int) {
++        val d = _decks.value[deck]
++        if (d.loaded && !d.loading && d.hasBpm) { jumpFrom[deck] = posOf(deck); markJump(deck, true) }
++        beatJump(deck, beats)
++    }
++
++    /** Dobra (2.0) ou divide (0.5) o andamento da grade: corrige faixas em que a detecção pegou o dobro ou a metade. */
++    fun gridScale(deck: Int, factor: Double) {
++        if (gridBlocked(deck)) return
++        val d = _decks.value[deck]
++        if (!d.hasBpm || d.trackId < 0) { say("A grade precisa do andamento detectado."); return }
++        val nb = d.bpm * factor
++        if (nb !in 30.0..300.0) { say("O andamento sairia da faixa de 30 a 300 BPM."); return }
++        setBeatGrid(deck, nb, d.firstBeatFrame)
++        say("Grade do deck ${deckName(deck)}: ${"%.1f".format(java.util.Locale.ROOT, nb)} BPM. Salva para esta música.")
++    }
++
++    /** Marca o ponto atual como primeiro tempo da grade (o "1" do compasso). */
++    fun gridFirstBeatHere(deck: Int) {
++        if (gridBlocked(deck)) return
++        val d = _decks.value[deck]
++        if (!d.hasBpm || d.trackId < 0) { say("A grade precisa do andamento detectado."); return }
++        setBeatGrid(deck, d.bpm, posOf(deck))
++        say("Primeiro tempo da grade do deck ${deckName(deck)} marcado aqui. Salvo para esta música.")
++    }
++
++    /** Zoom das ondas um passo para dentro (dir = -1) ou para fora (dir = +1); usado pelo gesto de pinça. */
++    fun stepWaveZoom(dir: Int) {
++        val n = (_waveZoom.value + dir).coerceIn(0, WAVE_ZOOMS.size - 1)
++        if (n == _waveZoom.value) return
++        _waveZoom.value = n
++        outPrefs.edit().putInt("zoom", n).apply()
++    }
++
+     /** CUE + LOOP (como no Serato): vai até a cue e já liga um loop de [beats] batidas a partir dela. Chamar de novo com o mesmo loop ligado desliga. */
+     fun cueLoop(deck: Int, slot: Int, beats: Int = 4) {
+         val d = _decks.value[deck]
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1953,3 +1953,7 @@
+ f6d7351c	锁定
+ f1ece02f	锁定已开
+ bb96a1ce	耳机按钮开启该碟的预听。预演结尾会在耳机里播放歌曲的结尾（仅当该碟推子在最低时）。返回可撤销上一次跳转。长按 CUE 可从该点开启 4 拍循环。锁定可防止误触跳转。
++2719e55b	BPM ×2
++b29dc1f9	BPM ÷2
++8efe0116	此处为第1拍
++3a1845fb	概览下方的细能量条：蓝色平静，红色强烈；浅色刻线 = 每 16 拍一个乐句（每 64 拍更明显）。网格：“编辑节拍网格”打开编辑器；BPM ×2 和 ÷2 修正检测成一半或两倍；“此处为第1拍”标记小节第一拍。◀ 16、◀ 4、4 ▶、16 ▶ 按拍跳转。双指捏合波形可缩放。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1953,3 +1953,7 @@
+ f6d7351c	BLOCCO
+ f1ece02f	BLOCCO ATTIVO
+ bb96a1ce	CUFFIA attiva l'ascolto in cuffia del deck. PROVA L'USCITA riproduce la fine del brano in cuffia (solo con il fader del deck abbassato). INDIETRO annulla l'ultimo salto. Tieni premuto un CUE per avviare un loop di 4 battute da lì. BLOCCO evita salti accidentali.
++2719e55b	BPM ×2
++b29dc1f9	BPM ÷2
++8efe0116	BATTUTA 1 QUI
++3a1845fb	Sottile striscia di energia sotto la panoramica: blu calmo, rosso forte; tacche chiare = ogni frase di 16 battute (più marcate ogni 64). GRIGLIA: MODIFICA GRIGLIA apre l'editor; BPM ×2 e ÷2 correggono metà o doppio; BATTUTA 1 QUI segna l'1 della misura. ◀ 16, ◀ 4, 4 ▶, 16 ▶ saltano battute. Pizzica l'onda per lo zoom.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1953,3 +1953,7 @@
+ f6d7351c	LOCK
+ f1ece02f	LOCK ON
+ bb96a1ce	HEADPHONES turns on the deck's pre-listen. REHEARSE EXIT plays the end of the song in the headphones (only with the deck fader down). BACK undoes the last jump. Hold a CUE to start a 4-beat loop from it. LOCK stops accidental jumps.
++2719e55b	BPM ×2
++b29dc1f9	BPM ÷2
++8efe0116	BEAT 1 HERE
++3a1845fb	Thin energy strip under the overview: blue calm, red strong; light ticks = each 16-beat phrase (stronger every 64). GRID: EDIT BEAT GRID opens the editor; BPM ×2 and ÷2 fix half or double detection; BEAT 1 HERE marks the downbeat. ◀ 16, ◀ 4, 4 ▶, 16 ▶ jump beats. Pinch the wave to zoom.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1953,3 +1953,7 @@
+ f6d7351c	ロック
+ f1ece02f	ロックON
+ bb96a1ce	ヘッドホンはそのデッキのプレリスンをONにします。終わりのリハーサルは曲の終わりをヘッドホンで再生します（そのデッキのフェーダーが下の時のみ）。戻るは直前のジャンプを取り消します。キューを長押しするとそこから4拍のループを開始します。ロックは誤ってジャンプするのを防ぎます。
++2719e55b	BPM ×2
++b29dc1f9	BPM ÷2
++8efe0116	ここを1拍目に
++3a1845fb	概要の下の細いエネルギー帯：青は穏やか、赤は強い。明るい目盛り＝16拍ごとのフレーズ（64拍ごとに強調）。グリッド：「ビートグリッド編集」でエディタを開く。BPM ×2 と ÷2 は半分・倍の誤検出を修正。「ここを1拍目に」で小節の頭を設定。◀ 16、◀ 4、4 ▶、16 ▶ で拍ジャンプ。波形をピンチでズーム。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1953,3 +1953,7 @@
+ f6d7351c	VERROU
+ f1ece02f	VERROU ACTIVÉ
+ bb96a1ce	CASQUE active la pré-écoute du deck. RÉPÉTER LA SORTIE joue la fin du morceau au casque (seulement si le fader du deck est en bas). RETOUR annule le dernier saut. Maintenez un CUE pour lancer une boucle de 4 temps depuis ce point. VERROU évite les sauts accidentels.
++2719e55b	BPM ×2
++b29dc1f9	BPM ÷2
++8efe0116	TEMPS 1 ICI
++3a1845fb	Fine bande d'énergie sous la vue d'ensemble : bleu calme, rouge fort ; traits clairs = chaque phrase de 16 temps (plus marqués tous les 64). GRILLE : ÉDITER LA GRILLE ouvre l'éditeur ; BPM ×2 et ÷2 corrigent moitié ou double ; TEMPS 1 ICI marque le 1 de la mesure. ◀ 16, ◀ 4, 4 ▶, 16 ▶ sautent des temps. Pincez l'onde pour zoomer.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1953,3 +1953,7 @@
+ f6d7351c	BLOQUEO
+ f1ece02f	BLOQUEO ACTIVO
+ bb96a1ce	AURICULARES activa la preescucha del deck. ENSAYAR SALIDA reproduce el final de la canción en los auriculares (solo con el fader del deck abajo). VOLVER deshace el último salto. Mantén una CUE para activar un loop de 4 tiempos desde ella. BLOQUEO evita saltos accidentales.
++2719e55b	BPM ×2
++b29dc1f9	BPM ÷2
++8efe0116	TIEMPO 1 AQUÍ
++3a1845fb	Franja fina de energía bajo la vista general: azul calmo, rojo fuerte; marcas claras = cada frase de 16 tiempos (más fuertes cada 64). REJILLA: EDITAR REJILLA abre el editor; BPM ×2 y ÷2 corrigen mitad o doble; TIEMPO 1 AQUÍ marca el 1 del compás. ◀ 16, ◀ 4, 4 ▶, 16 ▶ saltan tiempos. Pellizca la onda para el zoom.
