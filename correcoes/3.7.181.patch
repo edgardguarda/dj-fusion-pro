@@ -1,0 +1,20 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -4,6 +4,7 @@
+ import androidx.compose.foundation.gestures.awaitEachGesture
+ import androidx.compose.foundation.gestures.awaitFirstDown
+ import androidx.compose.foundation.gestures.detectTapGestures
++import androidx.compose.foundation.gestures.detectTransformGestures
+ import androidx.compose.foundation.gestures.waitForUpOrCancellation
+ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+ import androidx.compose.foundation.layout.Arrangement
+@@ -1684,7 +1685,7 @@
+                         .semantics { contentDescription = "Onda do deck ${AppViewModel.deckName(deck)}, alinhada no tempo com a do outro deck. Toque para ir àquele ponto; toque e segure para mudar o estilo da onda" }
+                         .pointerInput(Unit) {
+                             var acc = 1f
+-                            androidx.compose.foundation.gestures.detectTransformGestures { _, _, z, _ ->
++                            detectTransformGestures { _, _, z, _ ->
+                                 if (z != 1f) {
+                                     acc *= z
+                                     if (acc > 1.35f) { vm.stepWaveZoom(-1); acc = 1f }       // pinça abrindo: mais perto
