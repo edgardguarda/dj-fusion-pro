@@ -6,7 +6,7 @@ Eu (Claude) NÃO publico na Play Store. Tudo abaixo que depende de conta, docume
 - Pacote .aab assinado pelo workflow "Gerar pacote para a Play Store" (`publicar-play.yml`), só arm64, com cobrança por assinatura e bloqueio por licença.
 - Alvo Android 16 (API 36), páginas de 16 KB, código embaralhado, assinatura mensal `premium_mensal` (Play Billing 8).
 - Backup só de configurações, tutorial da primeira abertura, textos em 7 idiomas.
-- Política de privacidade, textos da ficha, ícone 512 e imagem de destaque nesta pasta.
+- Política de privacidade, termos de uso (rascunho), textos da ficha, ícone 512 e imagem de destaque nesta pasta.
 
 ## Você precisa fazer (ordem)
 1. Conta de desenvolvedor Play Console (US$ 25, verificação de identidade) e perfil de pagamentos (dados fiscais/bancários).
