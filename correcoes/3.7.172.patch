@@ -1,0 +1,548 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -137,6 +137,10 @@
+                     MetalButton("Trocar a próxima música pela melhor alternativa", { vm.autoDj.skipNext() }, enabled = auto.active && plan.alternatives.isNotEmpty(), modifier = Modifier.weight(1f).fillMaxHeight()) {
+                         Text("TROCAR PRÓXIMA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+                     }
++                    val nlock by vm.autoDj.nextLocked.collectAsStateWithLifecycle()
++                    MetalButton("Travar a próxima música: o AUTO DJ não troca mais até ela entrar", { vm.autoDj.toggleNextLock() }, enabled = auto.active, led = Metal.Success, ledOn = nlock, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                        Text(if (nlock) "PRÓXIMA TRAVADA" else "TRAVAR PRÓXIMA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                    }
+                     val inc = plan.incoming
+                     MetalButton("Ouvir a próxima no fone antes de entrar", { if (inc in 0..1) vm.toggleHeadphoneCue(inc) }, enabled = inc in 0..1, led = Metal.Warning, ledOn = inc in 0..1 && decks[inc].cueOn, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                         Text("OUVIR NO FONE", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+diff --git a/app/src/main/java/app/djfusion/ui/GridEditor.kt b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+--- a/app/src/main/java/app/djfusion/ui/GridEditor.kt
++++ b/app/src/main/java/app/djfusion/ui/GridEditor.kt
+@@ -132,6 +132,11 @@
+             EdBtn("×2", "Dobrar o andamento", Modifier.weight(0.8f)) { vm.scaleBpm(deck, 2.0) }
+             EdBtn("1 AQUI", "Marcar o 1 do compasso no ponto atual da música", Modifier.weight(1.4f), strong = true) { vm.downbeatHere(deck) }
+         }
++        EdGroup("GRADE") {
++            val locked by vm.gridLocked.collectAsStateWithLifecycle()
++            val isLocked = ui.trackId >= 0 && ui.trackId in locked
++            EdBtn(if (isLocked) "GRADE TRAVADA ✓" else "TRAVAR GRADE", "Trava a grade desta música: nenhum botão, toque ou arrasto muda a grade até destravar", Modifier.weight(2f), isLocked) { vm.toggleGridLock(deck) }
++        }
+         EdGroup("AUTO DJ") {
+             val inSet = ui.hotcues.getOrElse(6) { -1L } > 0
+             val outSet = ui.hotcues.getOrElse(7) { -1L } > 0
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -295,19 +295,26 @@
+             color = Metal.TextMuted, fontSize = 12.sp,
+         )
+         val exportMap = androidx.activity.compose.rememberLauncherForActivityResult(
+-            androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
++            androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json"),
+         ) { uri -> if (uri != null) vm.exportMidiMap(uri) }
+         val importMap = androidx.activity.compose.rememberLauncherForActivityResult(
+             androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+         ) { uri -> if (uri != null) vm.importMidiMap(uri) }
+         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(44.dp)) {
+-            MetalButton("Salvar o mapa MIDI de agora num arquivo", { vm.beginPicker(); exportMap.launch("mapa-midi-edgard-guarda.txt") }, modifier = Modifier.weight(1f)) {
++            MetalButton("Salvar o mapa MIDI de agora num arquivo", { vm.beginPicker(); exportMap.launch("mapa-midi-edgard-guarda.json") }, modifier = Modifier.weight(1f)) {
+                 Text("EXPORTAR MAPA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+             }
+-            MetalButton("Carregar um mapa MIDI de um arquivo", { vm.beginPicker(); importMap.launch(arrayOf("text/plain", "*/*")) }, modifier = Modifier.weight(1f)) {
++            MetalButton("Carregar um mapa MIDI de um arquivo", { vm.beginPicker(); importMap.launch(arrayOf("application/json", "text/plain", "*/*")) }, modifier = Modifier.weight(1f)) {
+                 Text("IMPORTAR MAPA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+             }
+         }
++        val fb by vm.midiFallback.collectAsStateWithLifecycle()
++        MetalButton(
++            description = "Se a controladora desconectar com música tocando, o AUTO DJ assume sozinho para o som não parar",
++            onPress = { vm.toggleMidiFallback() },
++            led = Metal.Success, ledOn = fb,
++            modifier = Modifier.fillMaxWidth().height(44.dp),
++        ) { Text("AUTO DJ ASSUME SE DESCONECTAR: ${if (fb) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+         val take by vm.takeoverOn.collectAsStateWithLifecycle()
+         MetalButton(
+             description = "Faders da controladora assumem só ao alcançar a posição do app (soft takeover)",
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1170,6 +1170,16 @@
+         ) {
+             KnobInline("FONE", hpLevel, "Volume do fone", centered = false, onChange = vm::setHeadphoneLevel)
+             KnobInline("MIX FONE", hpMix, "Mistura do fone. Esquerda só o deck em pré-escuta, direita só o som geral.", centered = false, onChange = vm::setHeadphoneMix)
++            val split by vm.splitCue.collectAsStateWithLifecycle()
++            Box(
++                Modifier.clip(RoundedCornerShape(5.dp))
++                    .background(if (split) Color(0xFF203A2C) else Color(0xFF2A2F35))
++                    .semantics { contentDescription = "Split cue: com uma saída só, o lado esquerdo toca a pré-escuta e o direito o som geral"; role = Role.Button; onClick { vm.toggleSplitCue(); true } }
++                    .pointerInput(Unit) { detectTapGestures(onTap = { vm.toggleSplitCue() }) }
++                    .padding(horizontal = 6.dp, vertical = 4.dp),
++            ) {
++                Text("SPLIT\nCUE", color = if (split) Metal.Success else Metal.OnDarkMuted, fontSize = 11.sp, lineHeight = 12.sp, fontWeight = FontWeight.ExtraBold)
++            }
+         }
+         Row(Modifier.weight(1f).fillMaxWidth().padding(top = 4.dp)) {
+             ChannelStrip(vm, ly[0], decks[ly[0]], volumes[ly[0]], live, Modifier.weight(1f).fillMaxHeight())
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -218,8 +218,18 @@
+ 
+     /** Trocar a próxima música por outra (o AUTO DJ aprende que não gostou da escolha anterior). */
+     @Volatile private var replaceWith: Long? = null
++    private val _nextLocked = MutableStateFlow(false)
++    /** TRAVAR PRÓXIMA: a música escolhida para entrar não é mais trocada (nem pela fila nem por alternativa) até ela entrar. */
++    val nextLocked: StateFlow<Boolean> = _nextLocked.asStateFlow()
++    fun toggleNextLock() {
++        if (job?.isActive != true) { vm.say("Ligue o AUTO DJ primeiro."); return }
++        if (_plan.value.next == null) { vm.say("Ainda não há próxima música escolhida."); return }
++        _nextLocked.value = !_nextLocked.value
++        vm.say(if (_nextLocked.value) "Próxima música travada: o AUTO DJ não troca mais até ela entrar." else "Próxima música destravada.")
++    }
+     fun useAlternative(id: Long) {
+         if (job?.isActive != true) { vm.say("Ligue o AUTO DJ primeiro."); return }
++        if (_nextLocked.value) { vm.say("A próxima música está travada. Destrave em TRAVAR PRÓXIMA para trocar."); return }
+         val cur = _plan.value.next?.row?.id
+         val playing = vm.decks.value.firstOrNull { it.playing }?.trackId
+         if (cur != null && playing != null) rememberRejection(playing, cur)
+@@ -513,6 +523,7 @@
+             // volta o andamento da música atual ao original, devagar, para as próximas misturas não derivarem
+             if (!_keepTempo.value) easeRateToNormal(cur)
+ 
++            vm.analyzeSoon(_queue.value.take(3))   // a fila do DJ é analisada antes do resto da biblioteca
+             library = libraryNow()
+             libSize = library.size
+             _plan.value = Plan()   // não mostra a previsão da troca anterior enquanto escolhe a próxima
+@@ -524,6 +535,7 @@
+             val forced = replaceWith ?: queued
+             if (forced != null) _queue.update { it - forced }
+             replaceWith = null
++            _nextLocked.value = false   // a que estava travada já virou a atual
+             var next = library.firstOrNull { it.id == forced } ?: library.firstOrNull { it.id == setId && it.bpm > 0 } ?: chooseNext(cur, library)
+             if (next == null && history.size > 1) {
+                 // biblioteca pequena: libera as já tocadas (menos a atual) e tenta de novo
+@@ -1492,8 +1504,9 @@
+             vm.say("${row.title} saiu da fila do AUTO DJ.")
+         } else {
+             _queue.update { it + row.id }
++            vm.analyzeSoon(listOf(row.id))
+             // primeira da fila com o AUTO DJ esperando: troca a próxima já preparada por ela
+-            if (_queue.value.size == 1 && job?.isActive == true && !_state.value.mixing && replaceWith == null) replaceWith = row.id
++            if (_queue.value.size == 1 && job?.isActive == true && !_state.value.mixing && replaceWith == null && !_nextLocked.value) replaceWith = row.id
+             vm.say("${row.title} na fila do AUTO DJ (posição ${_queue.value.size})." + if (job?.isActive == true) "" else " Ligue o AUTO DJ para ele tocar a fila.")
+         }
+     }
+@@ -1571,7 +1584,8 @@
+         }
+         _queue.update { it.toMutableList().also { l -> l.add(pos.coerceIn(0, l.size), row.id) } }
+         vm.preSeparate(row)
+-        if (pos == 0 && job?.isActive == true && !_state.value.mixing) replaceWith = row.id
++        vm.analyzeSoon(listOf(row.id))
++        if (pos == 0 && job?.isActive == true && !_state.value.mixing && !_nextLocked.value) replaceWith = row.id
+         val where = when (place) { QueuePlace.NEXT -> "toca em seguida"; QueuePlace.LAST -> "depois da última da fila"; QueuePlace.BEST -> "na melhor posição para mixar" }
+         vm.say("${row.title}: $where (posição ${pos + 1} de ${_queue.value.size}).")
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -390,6 +390,7 @@
+         say("Mapa de fábrica da Numark DJ2GO2 Touch aplicado: prato, play, cue, sync, pads e faders.")
+     }) { id, v -> if (!_locked.value) onMidi(id, v) }.also { h ->
+         h.onConnected = { h.resetLeds() }
++        h.onControllerLost = { n -> controllerLost(n) }
+         h.onUnknownDevice = { n ->
+             // controladora sem mapa pronto: abre o passo a passo sozinho, uma vez por aparelho
+             if (h.autoGuide(n)) { say("Controladora nova: $n. Vou te guiar: mexa cada controle quando o app pedir."); openMidiScreen() }
+@@ -1567,9 +1568,30 @@
+         }
+     }
+ 
++    /** Analisa já, na frente da fila de análise, estas músicas (a fila do AUTO DJ): assim a próxima não espera a biblioteca inteira. */
++    fun analyzeSoon(ids: List<Long>) {
++        if (ids.isEmpty()) return
++        viewModelScope.launch {
++            val missing = withContext(Dispatchers.IO) { db.unanalyzed() }.filter { it.id in ids }
++            for (row in missing) {
++                if (!analyzing.add(row.id)) continue   // já está sendo analisada
++                try {
++                    analyzeOne(row)
++                    libraryVersion.update { it + 1 }
++                } catch (e: kotlinx.coroutines.CancellationException) {
++                    analyzing.remove(row.id); throw e
++                } catch (_: Throwable) { /* fica marcada como tentada */ }
++            }
++        }
++    }
++
+     /** Analisa (andamento e tom) as faixas que faltam. Devolve quantas analisou. Usado também pelo AUTO DJ. */
+     suspend fun analyzeMissing(progress: (Int, Int) -> Unit): Int {
+-        val todo = withContext(Dispatchers.IO) { db.unanalyzed() }.filter { analyzing.add(it.id) }
++        // as músicas da fila do AUTO DJ vão na frente das outras
++        val pri = autoDj.queue.value
++        val todo = withContext(Dispatchers.IO) { db.unanalyzed() }
++            .sortedBy { r -> pri.indexOf(r.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
++            .filter { analyzing.add(it.id) }
+         val done = java.util.concurrent.atomic.AtomicInteger(0)
+         // duas músicas ao mesmo tempo: a leitura do arquivo e a análise usam núcleos diferentes
+         // com o aparelho parado (nenhum deck tocando) e 8 núcleos ou mais, analisa 3 músicas ao mesmo tempo; tocando, 2 para não disputar com o som
+@@ -1799,6 +1821,7 @@
+             if (ok) {
+                 NativeEngine.nativeSetHeadphoneLevel(_hpLevel.value)
+                 NativeEngine.nativeSetHeadphoneMix(_hpMix.value)
++                NativeEngine.nativeSetSplitCue(_splitCue.value)
+                 NativeEngine.nativeSetMaster(_master.value)
+                 NativeEngine.nativeSetCrossfader(_crossfader.value)
+                 NativeEngine.nativeSetCrossfaderCurve(_xfCurve.value)
+@@ -2001,6 +2024,18 @@
+         NativeEngine.nativeSetHeadphoneMix(v)
+     }
+ 
++    private val _splitCue = MutableStateFlow(outPrefs.getBoolean("split_cue", false))
++    /** SPLIT CUE: com uma saída estéreo só (fone no celular), esquerdo = pré-escuta e direito = som geral. */
++    val splitCue: StateFlow<Boolean> = _splitCue.asStateFlow()
++
++    fun toggleSplitCue() {
++        val v = !_splitCue.value
++        _splitCue.value = v
++        outPrefs.edit().putBoolean("split_cue", v).apply()
++        NativeEngine.nativeSetSplitCue(v)
++        say(if (v) "SPLIT CUE ligado: esquerdo = pré-escuta (deck com PFL), direito = som geral. Os dois em mono." else "SPLIT CUE desligado.")
++    }
++
+     /** Prato tocado: [velocity] em múltiplos da velocidade normal. */
+     /** O prato da controladora pegou o disco (SLIP começa a contar). */
+     fun jogScratchBegin(deck: Int) = slipBegin(deck)
+@@ -2513,7 +2548,33 @@
+     }
+ 
+     /** Move a grade de batidas [dir] passos de 5 ms (acerta onde cai a batida). Salva na biblioteca. */
++    private val gridLockPrefs = app.getSharedPreferences("grade_travada", android.content.Context.MODE_PRIVATE)
++    private val _gridLocked = MutableStateFlow(gridLockPrefs.getStringSet("ids", emptySet())!!.mapNotNull { it.toLongOrNull() }.toSet())
++    /** Músicas com a grade travada (ids): nenhum botão, toque ou arrasto muda a grade delas até destravar. */
++    val gridLocked: StateFlow<Set<Long>> = _gridLocked.asStateFlow()
++
++    fun isGridLocked(deck: Int): Boolean {
++        val id = _decks.value[deck].trackId
++        return id >= 0 && id in _gridLocked.value
++    }
++
++    private fun gridBlocked(deck: Int, quiet: Boolean = false): Boolean {
++        if (!isGridLocked(deck)) return false
++        if (!quiet) say("Grade travada nesta música. Em EDITAR GRADE, toque em GRADE TRAVADA para destravar.")
++        return true
++    }
++
++    fun toggleGridLock(deck: Int) {
++        val id = _decks.value[deck].trackId
++        if (id < 0) { say("Carregue uma música para travar a grade."); return }
++        val next = if (id in _gridLocked.value) _gridLocked.value - id else _gridLocked.value + id
++        _gridLocked.value = next
++        gridLockPrefs.edit().putStringSet("ids", next.map { it.toString() }.toSet()).apply()
++        say(if (id in next) "Grade travada: esta música não muda mais de grade por engano." else "Grade destravada.")
++    }
++
+     fun nudgeGrid(deck: Int, dir: Int) {
++        if (gridBlocked(deck)) return
+         val d = _decks.value[deck]
+         if (!d.hasBpm || d.trackId < 0) { say("A grade precisa do andamento detectado."); return }
+         val step = NativeEngine.SAMPLE_RATE / 200
+@@ -2536,6 +2597,7 @@
+ 
+     /** Marca o "1" (início do compasso e da frase de 16) exatamente onde a música está agora. */
+     fun downbeatHere(deck: Int) {
++        if (gridBlocked(deck)) return
+         val d = _decks.value[deck]
+         if (!d.hasBpm || d.trackId < 0) { say("A grade precisa do andamento detectado."); return }
+         val pos = posOf(deck)
+@@ -2548,6 +2610,7 @@
+ 
+     /** Ajuste fino do andamento da grade (BPM), mantendo a batida que está tocando no lugar. */
+     fun adjustBpm(deck: Int, delta: Double) {
++        if (gridBlocked(deck)) return
+         val d = _decks.value[deck]
+         if (!d.hasBpm || d.trackId < 0) { say("A grade precisa do andamento detectado."); return }
+         val nb = (d.bpm + delta).coerceIn(40.0, 250.0)
+@@ -2574,6 +2637,7 @@
+ 
+     /** Dobra ou corta pela metade o andamento detectado (erro comum de detecção). */
+     fun scaleBpm(deck: Int, factor: Double) {
++        if (gridBlocked(deck)) return
+         val d = _decks.value[deck]
+         if (d.bpm <= 0 || d.trackId < 0) return
+         val nb = d.bpm * factor
+@@ -3052,6 +3116,7 @@
+ 
+     /** Arrastar a grade: desloca todas as batidas [frames] quadros (positivo = para frente). Salva na biblioteca. */
+     fun shiftGrid(deck: Int, frames: Double) {
++        if (gridBlocked(deck, quiet = true)) return
+         val d = _decks.value[deck]
+         if (!d.hasBpm || d.trackId < 0) return
+         val beat = 60.0 * NativeEngine.SAMPLE_RATE / d.bpm
+@@ -3359,6 +3424,7 @@
+ 
+     /** Editor: começa um novo trecho de andamento na batida mais perto do ponto atual (a música muda de andamento ali). */
+     fun addTempoSection(deck: Int) {
++        if (gridBlocked(deck)) return
+         val d = _decks.value[deck]
+         if (!d.hasBpm || d.trackId < 0) return
+         val list = if (d.tempoSections.size > 1) d.tempoSections else listOf(TempoSec(0L, d.bpm, d.firstBeatFrame))
+@@ -3378,6 +3444,7 @@
+ 
+     /** Editor: apaga o trecho de andamento em que a música está. */
+     fun removeTempoSection(deck: Int) {
++        if (gridBlocked(deck)) return
+         val d = _decks.value[deck]
+         if (d.tempoSections.size < 2) { say("A música tem um trecho só."); return }
+         val idx = d.tempoIdx.takeIf { it in d.tempoSections.indices } ?: 0
+@@ -3563,6 +3630,7 @@
+      * batida 1 fica no último toque (corrige faixas em que a detecção errou). Pausa de 2 s recomeça a contagem.
+      */
+     fun tapBpm(deck: Int) {
++        if (gridBlocked(deck)) return
+         val d = _decks.value[deck]
+         if (!d.loaded || d.trackId < 0) return
+         val now = android.os.SystemClock.elapsedRealtime()
+@@ -4559,7 +4627,7 @@
+ 
+     // ------------------------------------------------------------------ backup
+ 
+-    private val backupPrefs = listOf("output", "set", "autodj", "jog", "tom_por_musica", "playlists", "midi", "pastas", "andamento", "macros", "perfis", "fx_presets")
++    private val backupPrefs = listOf("output", "set", "autodj", "jog", "tom_por_musica", "playlists", "midi", "pastas", "andamento", "macros", "perfis", "fx_presets", "grade_travada")
+ 
+     /** Salva biblioteca (análises, grades, hot cues), playlists e ajustes num arquivo .zip em Documentos. */
+     /** Biblioteca (análises, grades, cues, playlists) e ajustes num .zip. */
+@@ -4659,7 +4727,7 @@
+ 
+     /** Salva o mapa MIDI de agora num arquivo de texto (para backup ou para passar a outro aparelho). */
+     fun exportMidiMap(uri: Uri) {
+-        val text = midi.exportMapText()
++        val text = midi.exportMapJson()
+         viewModelScope.launch {
+             val ok = withContext(Dispatchers.IO) {
+                 runCatching { getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
+@@ -4668,6 +4736,30 @@
+         }
+     }
+ 
++    private val _midiFallback = MutableStateFlow(outPrefs.getBoolean("midi_fallback", true))
++    /** Se a controladora desconectar com música tocando, o AUTO DJ assume para o som não parar. */
++    val midiFallback: StateFlow<Boolean> = _midiFallback.asStateFlow()
++
++    fun toggleMidiFallback() {
++        val v = !_midiFallback.value
++        _midiFallback.value = v
++        outPrefs.edit().putBoolean("midi_fallback", v).apply()
++        say(if (v) "Se a controladora desconectar tocando, o AUTO DJ assume." else "Se a controladora desconectar, nada muda sozinho.")
++    }
++
++    private fun controllerLost(name: String) {
++        val playing = _decks.value.any { it.playing }
++        when {
++            !playing -> say("$name desconectada.")
++            !_midiFallback.value -> say("$name desconectada com música tocando. Os decks seguem; use a tela.")
++            autoDj.state.value.active -> say("$name desconectada. O AUTO DJ continua conduzindo.")
++            else -> {
++                autoDj.start()
++                say("$name desconectada com música tocando: o AUTO DJ assumiu para o som não parar. Desligue-o quando quiser.")
++            }
++        }
++    }
++
+     /** Carrega um mapa MIDI salvo antes (substitui o mapa de agora). */
+     fun importMidiMap(uri: Uri) {
+         viewModelScope.launch {
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -63,10 +63,13 @@
+     private val callback = object : MidiManager.DeviceCallback() {
+         override fun onDeviceAdded(device: MidiDeviceInfo) { openDevice(device) }
+         override fun onDeviceRemoved(device: MidiDeviceInfo) {
++            val wasOpen = open.containsKey(device.id)
++            val devName = device.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "Controladora"
+             opening.remove(device.id)
+             outPorts.remove(device.id)?.let { runCatching { it.close() } }
+             open.remove(device.id)?.let { runCatching { it.close() } }
+             refreshDevices()
++            if (wasOpen) onControllerLost(devName)
+         }
+     }
+ 
+@@ -229,6 +232,8 @@
+ 
+     /** Chamado quando a controladora conecta (o app reacende os LEDs). */
+     var onConnected: () -> Unit = {}
++    /** Chamado (na thread principal) quando uma controladora que estava aberta é desconectada; recebe o nome dela. */
++    var onControllerLost: (String) -> Unit = {}
+ 
+     /** Acende ou apaga o LED do botão ligado ao controle [target] (se a controladora tiver LED nele). */
+     fun led(target: String, on: Boolean) {
+@@ -887,8 +892,38 @@
+     /** Texto do mapa atual (para exportar e compartilhar). */
+     fun exportMapText(): String = map.serialize()
+ 
++    /** Mapa em JSON (perfil da controladora): legível, fácil de guardar e de passar para outro aparelho. */
++    fun exportMapJson(): String {
++        val arr = org.json.JSONArray()
++        for (line in map.serialize().lineSequence()) {
++            val p = line.split('=')
++            if (p.size != 2) continue
++            val q = p[1].split(',')
++            val key = q[0].trim().toIntOrNull() ?: continue
++            val o = org.json.JSONObject().put("alvo", p[0]).put("tecla", key)
++            q.getOrNull(1)?.trim()?.toIntOrNull()?.let { o.put("relativo", it) }
++            arr.put(o)
++        }
++        return org.json.JSONObject().put("formato", "edgard-guarda-midi").put("versao", 1)
++            .put("controladora", activeDev).put("mapa", arr).toString(2)
++    }
++
++    private fun jsonToText(text: String): String? = runCatching {
++        val arr = org.json.JSONObject(text).getJSONArray("mapa")
++        val sb = StringBuilder()
++        for (i in 0 until arr.length()) {
++            val e = arr.getJSONObject(i)
++            sb.append(e.getString("alvo")).append('=').append(e.getInt("tecla"))
++            if (e.has("relativo")) sb.append(',').append(e.getInt("relativo"))
++            sb.append('\n')
++        }
++        sb.toString()
++    }.getOrNull()
++
+     /** Troca o mapa pelo do texto importado e guarda. Devolve quantos controles entraram (0 = texto sem mapa válido, nada muda). */
+-    fun importMapText(text: String): Int {
++    fun importMapText(raw: String): Int {
++        // aceita o JSON novo e também o texto antigo (alvo=tecla por linha)
++        val text = if (raw.trimStart().startsWith("{")) (jsonToText(raw) ?: return 0) else raw
+         val probe = MidiMap()
+         probe.load(text)
+         if (probe.count() == 0) return 0
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -137,6 +137,7 @@
+     @JvmStatic external fun nativeStopSample(slot: Int)
+     @JvmStatic external fun nativeSetSamplerVolume(value: Float)
+     @JvmStatic external fun nativeSetTestBus(bus: Int)
++    @JvmStatic external fun nativeSetSplitCue(on: Boolean)
+     /** Abre a captura do microfone (precisa da permissão do Android). Falso se não abriu. deviceId 0 = o padrão. */
+     @JvmStatic external fun nativeMicStart(deviceId: Int): Boolean
+     @JvmStatic external fun nativeMicStop()
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1908,3 +1908,7 @@
+ d0387c71	批量编辑
+ 1cd75924	应用流派
+ 5ad7b446	重新分析调与速度
++2ab733d9	锁定节拍网格
++eae2daba	网格已锁定 ✓
++5b90c373	锁定下一首
++20e7afec	下一首已锁定
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1908,3 +1908,7 @@
+ d0387c71	Modifica in blocco
+ 1cd75924	APPLICA GENERE
+ 5ad7b446	RIANALIZZA TONO E TEMPO
++2ab733d9	BLOCCA GRIGLIA
++eae2daba	GRIGLIA BLOCCATA ✓
++5b90c373	BLOCCA PROSSIMA
++20e7afec	PROSSIMA BLOCCATA
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1908,3 +1908,7 @@
+ d0387c71	Batch edit
+ 1cd75924	APPLY GENRE
+ 5ad7b446	RE-ANALYZE KEY AND TEMPO
++2ab733d9	LOCK GRID
++eae2daba	GRID LOCKED ✓
++5b90c373	LOCK NEXT
++20e7afec	NEXT LOCKED
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1908,3 +1908,7 @@
+ d0387c71	一括編集
+ 1cd75924	ジャンルを適用
+ 5ad7b446	キーとテンポを再解析
++2ab733d9	グリッドをロック
++eae2daba	グリッドロック中 ✓
++5b90c373	次をロック
++20e7afec	次をロック中
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1908,3 +1908,7 @@
+ d0387c71	Édition par lot
+ 1cd75924	APPLIQUER LE GENRE
+ 5ad7b446	RÉANALYSER TONALITÉ ET TEMPO
++2ab733d9	VERROUILLER LA GRILLE
++eae2daba	GRILLE VERROUILLÉE ✓
++5b90c373	VERROUILLER LA SUIVANTE
++20e7afec	SUIVANTE VERROUILLÉE
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1908,3 +1908,7 @@
+ d0387c71	Editar en lote
+ 1cd75924	APLICAR GÉNERO
+ 5ad7b446	REANALIZAR TONO Y TEMPO
++2ab733d9	BLOQUEAR CUADRÍCULA
++eae2daba	CUADRÍCULA BLOQUEADA ✓
++5b90c373	BLOQUEAR SIGUIENTE
++20e7afec	SIGUIENTE BLOQUEADA
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -399,6 +399,7 @@
+ JNI(void, nativeTriggerSample)(JNIEnv*, jclass, jint slot, jboolean loop) { engine().triggerSample(slot, loop == JNI_TRUE); }
+ JNI(void, nativeStopSample)(JNIEnv*, jclass, jint slot) { engine().stopSample(slot); }
+ JNI(void, nativeSetTestBus)(JNIEnv*, jclass, jint bus) { engine().setTestBus(bus); }
++JNI(void, nativeSetSplitCue)(JNIEnv*, jclass, jboolean on) { engine().setSplitCue(on == JNI_TRUE); }
+ JNI(void, nativeSetSamplerVolume)(JNIEnv*, jclass, jfloat v) { engine().setSamplerVolume(v); }
+ JNI(jboolean, nativeMicStart)(JNIEnv*, jclass, jint deviceId) { return hostPtr()->micStart(deviceId) ? JNI_TRUE : JNI_FALSE; }
+ JNI(void, nativeMicStop)(JNIEnv*, jclass) { hostPtr()->micStop(); engine().setMicOn(false); }
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -124,6 +124,8 @@
+   void stopSample(int slot);
+   void setSamplerVolume(float v);         // 0 a 1
+   void setTestBus(int bus) { testBus_.store(bus, std::memory_order_relaxed); }
++  /** Split Cue: para quem só tem uma saída estéreo (fone no celular). Esquerdo = pré-escuta (cue) em mono, direito = som geral em mono. */
++  void setSplitCue(bool on) { splitCue_.store(on, std::memory_order_relaxed); }
+   uint32_t samplerPlayingMask() const { return sampMask_.load(std::memory_order_relaxed); }
+ 
+   // Faixa carregada no deck (referência compartilhada, segura para usar fora do tempo real). Nula se vazio.
+@@ -343,6 +345,7 @@
+   float sampVol_ = 0.8f, sampVolSm_ = 0.8f;
+   // TESTE DE SAÍDA: tom de 440 Hz só na saída principal (1) ou só no fone (2); 0 = desligado
+   std::atomic<int> testBus_{0};
++  std::atomic<bool> splitCue_{false};
+   int64_t testSweepPos_ = 0;   // teste de qualidade (bus 3): posição em quadros
+   float testPhase_ = 0.f;
+   std::atomic<float> masterPeak_{0.f};
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -1197,6 +1197,7 @@
+     // teste de saída: tom separado para a principal ou para o fone (não vaza para o outro lado)
+     float toneM = 0.f, toneH = 0.f, toneSL = 0.f, toneSR = 0.f;
+     const int tb = testBus_.load(std::memory_order_relaxed);
++    const bool splitOn = splitCue_.load(std::memory_order_relaxed);
+     if (tb == 3) {
+       // teste de qualidade: 100 Hz, 1 kHz, 10 kHz nos dois lados, depois 1 kHz só no esquerdo e só no direito (1,2 s cada, -12 dBFS)
+       const int64_t len = static_cast<int64_t>(sr_) * 6 / 5;
+@@ -1225,6 +1226,12 @@
+     out[2 * i + 1] = mixR + toneM + toneSR;
+     if (mbOn_.load(std::memory_order_relaxed)) mb_.process(out[2 * i], out[2 * i + 1]);
+     if (tpLimOn_.load(std::memory_order_relaxed)) tpl_.process(out[2 * i], out[2 * i + 1]);
++    if (splitOn) {
++      // Split Cue: L = cue (mono, no volume do fone), R = som geral (mono). Depois dos limitadores, só reorganiza os dois lados.
++      const float mm = 0.5f * (out[2 * i] + out[2 * i + 1]);
++      out[2 * i] = softLimit(0.5f * (cueL + cueR) * hpSm_) + toneH;
++      out[2 * i + 1] = mm;
++    }
+     if (hp) {
+       hp[2 * i] = softLimit((cueL * (1.f - hpMixSm_) + mixL * hpMixSm_) * hpSm_) + toneH;
+       hp[2 * i + 1] = softLimit((cueR * (1.f - hpMixSm_) + mixR * hpMixSm_) * hpSm_) + toneH;

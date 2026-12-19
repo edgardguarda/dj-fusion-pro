@@ -1,0 +1,450 @@
+diff --git a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+@@ -1,5 +1,7 @@
+ package app.djfusion.ui
+ 
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.foundation.gestures.detectTapGestures
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Arrangement
+@@ -79,7 +81,8 @@
+                 peaks = ui.wave, position = { live.value.decks[deck].positionFrames },
+                 bpm = if (ui.hasBpm) ui.bpm else 0.0, firstBeatFrame = ui.firstBeatFrame, hotcues = ui.hotcues, cueNames = ui.hotcueNames,
+                 cue = { live.value.decks[deck].cueFrames }, deckColor = color,
+-                viewSeconds = AppViewModel.WAVE_ZOOMS[zoom], modifier = Modifier.fillMaxSize(),
++                viewSeconds = AppViewModel.WAVE_ZOOMS[zoom],
++                modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onLongPress = { DisplayPrefs.wavePicker = true }) },
+                 ghost = { ghostBeats(vm, deck, live) }, vocal = ui.vocal,
+             )
+             Text(
+diff --git a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt b/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
+--- a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
++++ b/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
+@@ -67,6 +67,8 @@
+     var waveHueHi by androidx.compose.runtime.mutableStateOf(40)
+     /** Desenho das ondas: 0 RGB (cor pelo espectro), 1 3 BANDAS (graves/médios/agudos em camadas), 2 CONTORNO. */
+     var waveType by androidx.compose.runtime.mutableStateOf(0)
++    /** Janela de troca rápida do estilo da onda (abre ao tocar e segurar numa onda). */
++    var wavePicker by androidx.compose.runtime.mutableStateOf(false)
+     /** Tamanho do texto: 0 normal, 1 grande (+15%), 2 muito grande (+30%). */
+     var textSize by androidx.compose.runtime.mutableStateOf(0)
+     /** Vibração curta ao tocar nos botões. */
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -380,6 +380,26 @@
+                     )
+                 }
+                 if (caught.isNotEmpty()) Text(caught, color = Metal.Success, fontSize = 13.sp, fontWeight = FontWeight.Bold)
++                val sug by hub.suggest.collectAsStateWithLifecycle()
++                val sugT = sug?.let { MidiTargets.get(it) }
++                if (sugT != null && learning == null && !wizard) {
++                    Column(Modifier.fillMaxWidth().background(Metal.Success.copy(alpha = 0.16f), RoundedCornerShape(8.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
++                        Text("Próximo provável: ${sugT.label}", color = Metal.Text, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
++                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(44.dp)) {
++                            MetalButton(
++                                description = "Ensinar agora: ${sugT.label}",
++                                onPress = { hub.acceptSuggest() },
++                                led = Metal.Success, ledOn = true,
++                                modifier = Modifier.weight(1.4f).fillMaxHeight(),
++                            ) { Text("ENSINAR AGORA", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++                            MetalButton(
++                                description = "Não ensinar este agora",
++                                onPress = { hub.dismissSuggest() },
++                                modifier = Modifier.weight(1f).fillMaxHeight(),
++                            ) { Text("AGORA NÃO", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++                        }
++                    }
++                }
+                 if (!wizard && learning == null && wizTotal > 0 && wizDone >= wizTotal) {
+                     Text(
+                         "Pronto! Toque em COPIAR MAPA para guardar (ou me enviar). Se algum botão não responder, toque em ENSINAR só nele, na lista ao lado.",
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -69,6 +69,7 @@
+             AppRootInner(vm)
+             LockOverlay(vm)
+             TutorialDialog(vm)
++            WaveStyleDialog()
+         }
+     }
+     // saída de emergência: com o texto aumentado fica sempre à vista um botão (de tamanho fixo) que volta ao texto normal
+@@ -122,10 +123,9 @@
+                         PortraitScreen(vm, onMenu = { menuOpen = true })
+                     } else {
+                         Column(Modifier.fillMaxSize()) {
+-                            Row(
+-                                Modifier.fillMaxWidth().height(44.dp).background(Color(0xFF16191D))
+-                                    .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+-                                verticalAlignment = Alignment.CenterVertically,
++                            FitTabs(
++                                listOf("MESA", "BIBLIOTECA", "AUTO DJ", "ONDAS", "EFEITOS", "SAMPLERS", "CONTROLADORA", "AJUSTES"),
++                                Modifier.fillMaxWidth().height(44.dp).background(Color(0xFF16191D)),
+                             ) {
+                                 Tab("MESA", selected = false, enabled = true) { screen = Screen.LIVE }
+                                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+@@ -188,7 +188,10 @@
+                 verticalAlignment = Alignment.CenterVertically,
+             ) {
+                 BrandTitle()
+-                Row(Modifier.weight(1f).fillMaxHeight().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
++                FitTabs(
++                    listOf("DJ LIVE", "BIBLIOTECA", "AUTO DJ", "ONDAS", "EFEITOS", "SAMPLERS", "CONTROLADORA", "AJUSTES"),
++                    Modifier.weight(1f).fillMaxHeight(),
++                ) {
+                 Tab("DJ LIVE", selected = screen == Screen.LIVE, enabled = true) { screen = Screen.LIVE }
+                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
+@@ -298,10 +301,38 @@
+                     drawRect(Metal.DeckA, Offset((size.width - w) / 2f, size.height - 3.dp.toPx()), Size(w, 3.dp.toPx()))
+                 }
+             }
+-            .padding(horizontal = 4.dp),
++            .padding(horizontal = (4f * LocalTabScale.current).dp),
+         contentAlignment = Alignment.Center,
+     ) {
+-        Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
++        Text(label, color = color, fontSize = (11f * LocalTabScale.current).sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
++    }
++}
++
++/** Escala (0,7 a 1) das abas da barra de cima: encolhe só o necessário para caberem todas sem rolar. */
++private val LocalTabScale = androidx.compose.runtime.compositionLocalOf { 1f }
++
++/**
++ * Barra de abas que cabe inteira na largura disponível: mede os rótulos (já traduzidos) e, se não couberem, diminui letra e folga
++ * até no mínimo 70%. Só rola se mesmo assim não couber (telas muito estreitas ou textos muito longos).
++ */
++@Composable
++private fun FitTabs(labels: List<String>, modifier: Modifier, content: @Composable () -> Unit) {
++    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
++    val dens = androidx.compose.ui.platform.LocalDensity.current
++    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
++        val shown = labels.map { I18n.tr(it) }
++        val needDp = remember(shown, dens) {
++            val style = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold)
++            shown.sumOf { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width.toDouble() } / dens.density + shown.size * 8.0
++        }
++        val scale = ((maxWidth.value - 4f) / (needDp.toFloat() * 1.03f)).coerceIn(0.7f, 1f)
++        androidx.compose.runtime.CompositionLocalProvider(LocalTabScale provides scale) {
++            Row(
++                Modifier.fillMaxSize().horizontalScroll(androidx.compose.foundation.rememberScrollState()),
++                horizontalArrangement = Arrangement.Center,
++                verticalAlignment = Alignment.CenterVertically,
++            ) { content() }
++        }
+     }
+ }
+ 
+@@ -425,4 +456,20 @@
+             }
+         },
+     )
++}
++
++/** Troca rápida do estilo das ondas: abre ao tocar e segurar numa onda. Mexe nas mesmas opções dos AJUSTES. */
++@Composable
++private fun WaveStyleDialog() {
++    if (!DisplayPrefs.wavePicker) return
++    androidx.compose.material3.AlertDialog(
++        onDismissRequest = { DisplayPrefs.wavePicker = false },
++        confirmButton = { androidx.compose.material3.TextButton(onClick = { DisplayPrefs.wavePicker = false }) { Text("PRONTO") } },
++        title = { Text("Estilo das ondas") },
++        text = {
++            androidx.compose.foundation.layout.Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
++                WavePanel()
++            }
++        },
++    )
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -379,7 +379,7 @@
+ }
+ 
+ @Composable
+-private fun WavePanel() {
++internal fun WavePanel() {
+     Panel("ONDAS: DESENHO") {
+         ChoiceRow(
+             listOf(
+@@ -390,14 +390,23 @@
+                 "PICO+RMS" to "Onda pico e média: fora o pico, dentro a força média do som",
+                 "UM LADO" to "Onda de um lado só: cresce da base para cima",
+             ),
+-            DisplayPrefs.waveType,
++            if (DisplayPrefs.waveType <= 5) DisplayPrefs.waveType else -1,
+         ) { DisplayPrefs.waveType = it }
++        ChoiceRow(
++            listOf(
++                "NEON" to "Onda neon: a onda RGB com um halo brilhante em volta",
++                "REFLEXO" to "Onda com reflexo: cheia em cima e um reflexo mais curto embaixo, como na água",
++                "AGULHAS" to "Onda em agulhas: linhas finas com espaço entre elas, visual leve",
++            ),
++            if (DisplayPrefs.waveType >= 6) DisplayPrefs.waveType - 6 else -1,
++        ) { DisplayPrefs.waveType = 6 + it }
+         Text(
+             "6 desenhos. RGB: o caráter de cada trecho. 3 BANDAS: bumbo, voz e pratos separados (bom para achar o break e o drop). " +
+                 "CONTORNO: visual limpo. BARRAS: blocos, fácil de ler de longe. PICO+RMS: mostra onde a música tem força de verdade. " +
+                 "UM LADO: picos maiores, ótimo em tela pequena.",
+             color = Metal.TextMuted, fontSize = 12.sp,
+         )
++        Text("Mais 3 desenhos: NEON (halo brilhante), REFLEXO (parece água) e AGULHAS (linhas finas). Dica: toque e segure em qualquer onda da mesa para trocar o estilo na hora.", color = Metal.TextMuted, fontSize = 12.sp)
+     }
+     Panel("ONDAS: CORES") {
+         ChoiceRow(
+@@ -672,7 +681,7 @@
+                         if (v != null && v.size >= 9) {
+                             vm.setSkin(v[0]); DisplayPrefs.textSize = v[1].coerceIn(0, 2); DisplayPrefs.haptics = v[2] == 1
+                             DisplayPrefs.keyLetters = v[3] == 1; DisplayPrefs.keyOpen = v[4] == 1; DisplayPrefs.timeMode = v[5].coerceIn(0, 5)
+-                            DisplayPrefs.waveStyle = v[6].coerceIn(0, 20); DisplayPrefs.waveType = v[7].coerceIn(0, 5); vm.setLatency(v[8].coerceIn(0, 2))
++                            DisplayPrefs.waveStyle = v[6].coerceIn(0, 20); DisplayPrefs.waveType = v[7].coerceIn(0, 8); vm.setLatency(v[8].coerceIn(0, 2))
+                             vm.say("Perfil $slot carregado.")
+                         }
+                     },
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -749,6 +749,22 @@
+                         arr[o] = x; arr[o + 1] = base - a * 1.8f; arr[o + 2] = x; arr[o + 3] = base
+                         counts[k] = o + 4
+                     }
++                    7 -> {
++                        // REFLEXO: onda cheia em cima da linha do meio e um reflexo mais curto embaixo (como água)
++                        val k = specIndex(a0, a1, a2, gains)
++                        val arr = buf[0][k]; val o = counts[k]
++                        arr[o] = x; arr[o + 1] = mid - a; arr[o + 2] = x; arr[o + 3] = mid + a * 0.4f
++                        counts[k] = o + 4
++                    }
++                    8 -> {
++                        // AGULHAS: linhas finas com espaço entre elas, desenho leve e elegante
++                        if (i % 2 == 0) {
++                            val k = specIndex(a0, a1, a2, gains)
++                            val arr = buf[0][k]; val o = counts[k]
++                            arr[o] = x; arr[o + 1] = mid - a; arr[o + 2] = x; arr[o + 3] = mid + a
++                            counts[k] = o + 4
++                        }
++                    }
+                     else -> {
+                         val k = specIndex(a0, a1, a2, gains)
+                         val arr = buf[0][k]
+@@ -762,13 +778,24 @@
+                 if (ca > 1f) { core[coreN] = x; core[coreN + 1] = mid - ca; core[coreN + 2] = x; core[coreN + 3] = mid + ca; coreN += 4 }
+             }
+             val nc = drawContext.canvas.nativeCanvas
++            if (waveType == 6) {
++                // NEON: primeiro um halo largo e fraco de cada cor, depois a onda por cima
++                for (q in 0 until SPEC_N) {
++                    if (counts[q] == 0) continue
++                    val oa = paints[q].alpha
++                    paints[q].alpha = oa / 4
++                    paints[q].strokeWidth = step * 3.4f
++                    nc.drawLines(buf[0][q], 0, counts[q], paints[q])
++                    paints[q].alpha = oa
++                }
++            }
+             for (q in 0 until SPEC_N) {
+                 if (counts[q] == 0) continue
+                 paints[q].strokeWidth = step
+                 nc.drawLines(buf[0][q], 0, counts[q], paints[q])
+             }
+             corePaint.strokeWidth = step
+-            if (coreN > 0 && waveType == 0) nc.drawLines(core, 0, coreN, corePaint)
++            if (coreN > 0 && (waveType == 0 || waveType == 6)) nc.drawLines(core, 0, coreN, corePaint)
+             if (outN > 0) { outlinePaint.color = paints[SPEC_N - 1].color; outlinePaint.strokeWidth = 1.5f * density; nc.drawLines(outline[0], 0, outN, outlinePaint) }
+         }
+         // parte já tocada, escurecida
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -138,14 +138,17 @@
+                 ghost = { ghostBeats(vm, deck, live) },
+                 loop = loopRegion, vocal = ui.vocal,
+                 modifier = Modifier.fillMaxSize()
+-                    .semantics { contentDescription = "Onda do deck $name: toque para pular para aquele ponto; arraste para procurar (parado) ou empurrar a batida (tocando); toque duplo muda o zoom" }
++                    .semantics { contentDescription = "Onda do deck $name: toque para pular para aquele ponto; arraste para procurar (parado) ou empurrar a batida (tocando); toque duplo muda o zoom; toque e segure para mudar o estilo da onda" }
+                     .pointerInput(deck, zoomSec) {
+                         // toque na onda: pula na hora para aquele ponto (o centro é a posição atual); dois toques seguidos mudam o zoom
+                         var lastTapAt = 0L
+                         awaitEachGesture {
+                             val down = awaitFirstDown(requireUnconsumed = false)
+                             val up = waitForUpOrCancellation()
+-                            if (up != null) {
++                            if (up != null && up.uptimeMillis - down.uptimeMillis >= 550L) {
++                                // tocar e segurar: abre a troca rápida do estilo da onda (não pula a música)
++                                DisplayPrefs.wavePicker = true
++                            } else if (up != null) {
+                                 if (up.uptimeMillis - lastTapAt < 300L) { lastTapAt = 0L; vm.cycleWaveZoom() }
+                                 else {
+                                     lastTapAt = up.uptimeMillis
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -3242,7 +3242,7 @@
+             androidx.compose.runtime.snapshotFlow { Triple(DisplayPrefs.waveGainPct, DisplayPrefs.waveHueLo, DisplayPrefs.waveHueHi) }
+                 .collect { (g, lo, hi) -> outPrefs.edit().putInt("wave_gain", g).putInt("wave_hue_lo", lo).putInt("wave_hue_hi", hi).apply() }
+         }
+-        DisplayPrefs.waveType = outPrefs.getInt("wave_type", 0).coerceIn(0, 5)
++        DisplayPrefs.waveType = outPrefs.getInt("wave_type", 0).coerceIn(0, 8)
+         viewModelScope.launch {
+             androidx.compose.runtime.snapshotFlow { listOf(if (DisplayPrefs.keyLetters) 1 else 0, DisplayPrefs.timeMode, DisplayPrefs.waveStyle, DisplayPrefs.waveType, if (DisplayPrefs.keyOpen) 1 else 0) }
+                 .collect { (k, r, w, t, o) -> outPrefs.edit().putBoolean("key_open", o == 1).putBoolean("key_letters", k == 1).putInt("time_mode", r).putInt("wave_style", w).putInt("wave_type", t).apply() }
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -489,6 +489,8 @@
+                     save()
+                     _learning.value = if (_wizard.value) nextEmpty() else null
+                     if (_learning.value == null) _wizard.value = false
++                    // ensino de um controle só: sugere o mesmo controle do outro deck (a tela mostra o botão)
++                    _suggest.value = if (!_wizard.value) siblingId(learn)?.takeIf { MidiTargets.get(it) != null && map.keyOf(it) == null } else null
+                     refreshProgress()
+                 }
+             }
+@@ -701,7 +703,32 @@
+     @Volatile private var wizardEssential = false
+     /** Lista própria do assistente (ex.: só os pads e o PAD MODE); null = lista normal. */
+     @Volatile private var wizardCustom: List<String>? = null
+-    private fun wizardList(): List<String> = wizardCustom ?: if (wizardEssential) MidiTargets.essentialOrder else MidiTargets.all.map { it.id }
++    private fun wizardList(): List<String> = wizardCustom ?: pairOrder(if (wizardEssential) MidiTargets.essentialOrder else MidiTargets.all.map { it.id })
++
++    /** Coloca o mesmo controle do outro deck logo depois (volume A, depois volume B), porque é o que o DJ mexe em seguida. */
++    private fun pairOrder(l: List<String>): List<String> {
++        val out = ArrayList<String>(l.size)
++        val used = HashSet<String>()
++        for (id in l) {
++            if (!used.add(id)) continue
++            out.add(id)
++            siblingId(id, 1)?.let { sib -> if (sib in l && used.add(sib)) out.add(sib) }
++        }
++        return out
++    }
++    /** Mesmo controle no outro deck (d0.vol ↔ d1.vol); [onlyFrom] = 1 só aceita partir do deck A (d0). */
++    private fun siblingId(id: String, onlyFrom: Int = -1): String? {
++        if (id.length < 4 || id[0] != 'd' || id[2] != '.' || (id[1] != '0' && id[1] != '1')) return null
++        val d = id[1] - '0'
++        if (onlyFrom == 1 && d != 0) return null
++        return "d${1 - d}.${id.substring(3)}"
++    }
++
++    private val _suggest = MutableStateFlow<String?>(null)
++    /** Controle sugerido para ensinar em seguida (o mesmo do outro deck); a tela mostra um botão para aceitar. */
++    val suggest: StateFlow<String?> = _suggest.asStateFlow()
++    fun acceptSuggest() { val t = _suggest.value ?: return; _suggest.value = null; learn(t) }
++    fun dismissSuggest() { _suggest.value = null }
+     /** Pulados nesta rodada do assistente (não voltam a ser pedidos). */
+     private val skipped = HashSet<String>()
+     private fun nextEmpty(): String? = wizardList().firstOrNull { map.keyOf(it) == null && it !in skipped }
+@@ -723,9 +750,10 @@
+         refreshProgress()
+     }
+ 
+-    fun learn(target: String) { _wizard.value = false; _learning.value = target }
+-    fun cancelLearn() { _learning.value = null; _wizard.value = false }
++    fun learn(target: String) { _suggest.value = null; _wizard.value = false; _learning.value = target }
++    fun cancelLearn() { _suggest.value = null; _learning.value = null; _wizard.value = false }
+     fun startWizard(essentialOnly: Boolean = false, preSkip: Collection<String> = emptyList()) {
++        _suggest.value = null
+         wizardEssential = essentialOnly
+         wizardCustom = null
+         skipped.clear()
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1932,3 +1932,12 @@
+ 4ff12479	4. 在 AUTO DJ 标签中点“编排整晚”，再点“开启”：它会自动选歌并混音。你随时可以暂停。
+ f77b1776	5. 控制器：插上 USB 线并打开“控制器”标签。如果应用认识该型号，会自动应用映射。
+ 2a8c341b	6. 如果有问题，打开“控制器”标签并点“诊断报告”。本教程保留在“设置”中。
++2436e585	现在映射
++77dc24aa	暂不
++897cba1e	波形样式
++92923225	倒影
++29f59e2b	细线
++900e0de2	霓虹波形：RGB 波形外加明亮光晕
++e66b7385	倒影波形：上方完整，下方是较短的倒影，像水面
++60ef2c75	细线波形：细线之间留有空隙，外观轻盈
++157f7eea	另有 3 种样式：霓虹（明亮光晕）、倒影（像水面）和细线。提示：在混音台上长按任意波形即可立即切换样式。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1932,3 +1932,12 @@
+ 4ff12479	4. Nella scheda AUTO DJ, tocca COSTRUISCI LA SERATA e poi ACCENDI: sceglie e mixa i brani da solo. Puoi mettere in pausa quando vuoi.
+ f77b1776	5. Controller: collega il cavo USB e apri la scheda CONTROLLER. Se l'app conosce il modello, applica la mappa da sola.
+ 2a8c341b	6. Se qualcosa non funziona, apri la scheda CONTROLLER e tocca RAPPORTO DI DIAGNOSI. Questo tutorial resta in IMPOSTAZIONI.
++2436e585	INSEGNA ORA
++77dc24aa	ORA NO
++897cba1e	Stile delle onde
++92923225	RIFLESSO
++29f59e2b	AGHI
++900e0de2	Onda neon: l'onda RGB con un alone luminoso intorno
++e66b7385	Onda con riflesso: piena sopra e un riflesso più corto sotto, come nell'acqua
++60ef2c75	Onda ad aghi: linee sottili distanziate, aspetto leggero
++157f7eea	3 stili in più: NEON (alone luminoso), RIFLESSO (come l'acqua) e AGHI (linee sottili). Suggerimento: tieni premuta un'onda sul mixer per cambiare subito stile.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1932,3 +1932,12 @@
+ 4ff12479	4. In the AUTO DJ tab, tap BUILD THE NIGHT and then ON: it picks and mixes the songs by itself. You can pause any time.
+ f77b1776	5. Controller: plug in the USB cable and open the CONTROLLER tab. If the app knows the model, it applies the map by itself.
+ 2a8c341b	6. If something doesn't work, open the CONTROLLER tab and tap DIAGNOSTIC REPORT. This tutorial stays in SETTINGS.
++2436e585	TEACH NOW
++77dc24aa	NOT NOW
++897cba1e	Waveform style
++92923225	REFLECTION
++29f59e2b	NEEDLES
++900e0de2	Neon wave: the RGB wave with a bright halo around it
++e66b7385	Reflection wave: full on top with a shorter reflection below, like water
++60ef2c75	Needle wave: thin lines with gaps between them, a light look
++157f7eea	3 more styles: NEON (bright halo), REFLECTION (looks like water) and NEEDLES (thin lines). Tip: touch and hold any wave on the mixer to change the style instantly.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1932,3 +1932,12 @@
+ 4ff12479	4. AUTO DJタブで「ナイトを組む」、次に「オン」をタップすると、自動で選曲してミックスします。いつでも一時停止できます。
+ f77b1776	5. コントローラー：USBケーブルを接続して「コントローラー」タブを開きます。アプリが機種を知っていれば、自動でマップを適用します。
+ 2a8c341b	6. うまく動かないときは「コントローラー」タブを開き「診断レポート」をタップします。このチュートリアルは「設定」にあります。
++2436e585	今すぐ設定
++77dc24aa	今はしない
++897cba1e	ウェーブフォームのスタイル
++92923225	リフレクション
++29f59e2b	ニードル
++900e0de2	ネオン波形：RGB波形の周りに明るい光彩
++e66b7385	リフレクション波形：上は通常、下は短い反射で水面のよう
++60ef2c75	ニードル波形：間隔のある細い線で軽やかな見た目
++157f7eea	さらに3種類：ネオン（明るい光彩）、リフレクション（水面のよう）、ニードル（細い線）。ヒント：ミキサー上の波形を長押しするとすぐにスタイルを変えられます。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1932,3 +1932,12 @@
+ 4ff12479	4. Dans l'onglet AUTO DJ, touchez MONTER LA SOIRÉE puis ACTIVER : il choisit et mixe les morceaux seul. Vous pouvez mettre en pause à tout moment.
+ f77b1776	5. Contrôleur : branchez le câble USB et ouvrez l'onglet CONTRÔLEUR. Si l'appli connaît le modèle, elle applique la carte seule.
+ 2a8c341b	6. Si quelque chose ne marche pas, ouvrez l'onglet CONTRÔLEUR et touchez RAPPORT DE DIAGNOSTIC. Ce tutoriel reste dans RÉGLAGES.
++2436e585	ENSEIGNER MAINTENANT
++77dc24aa	PAS MAINTENANT
++897cba1e	Style des ondes
++92923225	REFLET
++29f59e2b	AIGUILLES
++900e0de2	Onde néon : l'onde RVB avec un halo lumineux autour
++e66b7385	Onde avec reflet : pleine en haut et un reflet plus court en bas, comme dans l'eau
++60ef2c75	Onde en aiguilles : lignes fines espacées, look léger
++157f7eea	3 styles de plus : NÉON (halo lumineux), REFLET (comme l'eau) et AIGUILLES (lignes fines). Astuce : maintenez le doigt sur une onde de la table pour changer de style aussitôt.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1932,3 +1932,12 @@
+ 4ff12479	4. En la pestaña AUTO DJ, toca MONTAR LA NOCHE y luego LIGAR: elige y mezcla las canciones solo. Puedes pausar cuando quieras.
+ f77b1776	5. Controlador: conecta el cable USB y abre la pestaña CONTROLADORA. Si la app conoce el modelo, aplica el mapa sola.
+ 2a8c341b	6. Si algo no funciona, abre la pestaña CONTROLADORA y toca INFORME DE DIAGNÓSTICO. Este tutorial queda en AJUSTES.
++2436e585	ENSEÑAR AHORA
++77dc24aa	AHORA NO
++897cba1e	Estilo de las ondas
++92923225	REFLEJO
++29f59e2b	AGUJAS
++900e0de2	Onda neón: la onda RGB con un halo brillante alrededor
++e66b7385	Onda con reflejo: completa arriba y un reflejo más corto abajo, como en el agua
++60ef2c75	Onda en agujas: líneas finas con espacio entre ellas, aspecto ligero
++157f7eea	3 estilos más: NEÓN (halo brillante), REFLEJO (parece agua) y AGUJAS (líneas finas). Consejo: mantén pulsada cualquier onda de la mesa para cambiar el estilo al instante.

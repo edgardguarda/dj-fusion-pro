@@ -1,0 +1,453 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1633,6 +1633,20 @@
+     val quant by vm.quantize.collectAsStateWithLifecycle()
+     val hpLevel by vm.hpLevel.collectAsStateWithLifecycle()
+     val hpMix by vm.hpMix.collectAsStateWithLifecycle()
++    val previewMode by vm.previewMode.collectAsStateWithLifecycle()
++    val pDeck by vm.previewDeck.collectAsStateWithLifecycle()
++    var pPos by remember { mutableStateOf(-1L) }
++    androidx.compose.runtime.LaunchedEffect(pDeck) {
++        if (pDeck >= 0) {
++            var misses = 0
++            while (true) {
++                kotlinx.coroutines.delay(150)
++                val p = app.djfusion.audio.NativeEngine.nativePreviewPos()
++                if (p >= 0L) { pPos = p; misses = 0 } else if (++misses >= 3) { vm.previewEnded(); pPos = -1L; break }
++            }
++        } else pPos = -1L
++    }
++    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.stopPreview() } }
+     val lockedMsg = { vm.say("TRAVA ligada: desligue a TRAVA (embaixo) para pular ou ligar loop por aqui.") }
+     Column(Modifier.fillMaxSize().background(Metal.Bg).padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+         for (deck in listOf(ly[0], ly[1])) {
+@@ -1654,6 +1668,7 @@
+                     if (ui.loaded && ui.lengthFrames > 0) Text("  FALTA %d:%02d".format(java.util.Locale.ROOT, remain / 60, remain % 60), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                     if (ui.loaded && ui.energy >= 0f) Text("  ENERGIA ${Math.round(ui.energy * 100)}%", color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                     if (ui.hasBpm) Text(String.format(java.util.Locale.ROOT, "  %.1f BPM", ui.playedBpm), color = Metal.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++                    if (pDeck == deck && pPos >= 0L) Text("  PRÉVIA ${mmss(pPos)}", color = Color(0xFF4FC3F7), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                     if (ui.hasBpm && ui.loaded) {
+                         val phrase by remember(ui.bpm, ui.firstBeatFrame) {
+                             androidx.compose.runtime.derivedStateOf {
+@@ -1695,7 +1710,10 @@
+                         }
+                         .pointerInput(deck, zoomSec) {
+                             detectTapGestures(
+-                                onTap = { off -> if (locked) lockedMsg() else vm.jumpBySeconds(deck, (off.x - size.width / 2f) / size.width * zoomSec.toDouble()) },
++                                onTap = { off ->
++                                    val sec = (off.x - size.width / 2f) / size.width * zoomSec.toDouble()
++                                    if (previewMode) vm.previewAtSeconds(deck, sec) else if (locked) lockedMsg() else vm.jumpBySeconds(deck, sec)
++                                },
+                                 onLongPress = { DisplayPrefs.wavePicker = true },
+                             )
+                         },
+@@ -1706,14 +1724,17 @@
+                     lengthFrames = ui.lengthFrames,
+                     deckColor = color,
+                     description = "Visão geral do deck ${AppViewModel.deckName(deck)}. Toque para ir a outro ponto da música.",
+-                    onSeek = { if (locked) lockedMsg() else vm.jumpTo(deck, (it.coerceIn(0f, 1f) * ui.lengthFrames).toLong()) },
++                    onSeek = {
++                        val fr = (it.coerceIn(0f, 1f) * ui.lengthFrames).toLong()
++                        if (previewMode) vm.previewAt(deck, fr) else if (locked) lockedMsg() else vm.jumpTo(deck, fr)
++                    },
+                     modifier = Modifier.fillMaxWidth().height(30.dp).padding(top = 3.dp),
+                     hotcues = ui.hotcues,
+                     bpm = if (ui.hasBpm) ui.bpm else 0.0, firstBeatFrame = ui.firstBeatFrame, vocal = ui.vocal,
+                     loop = loops[deck],
+                 )
+                 if (ui.loaded && ui.lengthFrames > 0L) EnergyStrip(ui, live, deck, color)
+-                DeckMapRow(vm, deck, ui, live, locked, undo.getOrElse(deck) { false }, quant, lockedMsg)
++                DeckMapRow(vm, deck, ui, live, locked, undo.getOrElse(deck) { false }, quant, lockedMsg, previewMode)
+             }
+         }
+         // o que combina entre as duas músicas
+@@ -1732,6 +1753,8 @@
+         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+             KnobInline("FONE", hpLevel, "Volume do fone", centered = false, onChange = vm::setHeadphoneLevel)
+             KnobInline("MIX FONE", hpMix, "Mistura do fone. Esquerda só o deck em pré-escuta, direita só o som geral.", centered = false, onChange = vm::setHeadphoneMix)
++            MapChip(if (previewMode) "PRÉ-OUVIR LIGADO" else "PRÉ-OUVIR", Color(0xFF4FC3F7), previewMode, "Pré-ouvir. Ligado, tocar na onda, no mapa ou na visão geral toca aquele ponto só no fone, sem mexer no deck") { vm.togglePreviewMode() }
++            if (pDeck >= 0) MapChip("PARAR PRÉVIA", Metal.Danger, true, "Para a pré-escuta no fone") { vm.stopPreview() }
+             MapChip(if (locked) "TRAVA LIGADA" else "TRAVA", Metal.Danger, locked, "Trava da aba ondas. Ligada, tocar nas ondas e nos botões não pula nem liga loop") { vm.toggleWavesLock() }
+             Text(
+                 if (help) "O QUE É CADA COISA?  ▴" else "O QUE É CADA COISA?  ▾", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+@@ -1743,6 +1766,7 @@
+                 Text("Faixa colorida no alto da visão geral = partes da música (estimadas pela forma de onda). Marca laranja = ponto de saída sugerido. Linhas finas na onda = batidas do outro deck.", color = Metal.TextMuted, fontSize = 11.sp)
+                 Text("Botões coloridos sob cada onda: cada PARTE da música (toque para ir até ela; a atual fica acesa), seus CUES e atalhos de LOOP de 4 a 32 batidas.", color = Metal.TextMuted, fontSize = 11.sp)
+                 Text("Barras verticais mais claras e altas = batida forte; a linha do meio é a posição atual. Toque na onda para pular; toque e segure para mudar o estilo.", color = Metal.TextMuted, fontSize = 11.sp)
++                Text("PRÉ-OUVIR: ligado, tocar na onda, no mapa ou na visão geral toca aquele ponto SÓ NO FONE (até 30 s), sem mexer no deck nem no som do público. Precisa de fone ou SPLIT CUE ligado. PARAR PRÉVIA corta.", color = Metal.TextMuted, fontSize = 11.sp, lineHeight = 13.sp)
+                 Text("FONE liga a pré-escuta do deck. ENSAIAR SAÍDA toca no fone o fim da música (só com o fader do deck embaixo). VOLTAR desfaz o último pulo. Segure uma CUE para ligar um loop de 4 batidas a partir dela. TRAVA impede pulos sem querer.", color = Metal.TextMuted, fontSize = 11.sp, lineHeight = 13.sp)
+                 Text("Faixa fina de energia sob a visão geral: azul calmo, vermelho forte; traços claros = cada frase de 16 batidas (mais fortes a cada 64). GRADE: EDITAR GRADE abre o editor; BPM ×2 e ÷2 corrigem a metade ou o dobro; 1º TEMPO AQUI marca o 1 do compasso. ◀ 16, ◀ 4, 4 ▶, 16 ▶ pulam batidas. Pinça na onda muda o zoom.", color = Metal.TextMuted, fontSize = 11.sp, lineHeight = 13.sp)
+                 Text("ENTRE AS DUAS: relação de tom na Roda de Camelot (verde combina, amarelo pede cuidado, vermelho só com corte, eco ou filtro) e a diferença de andamento.", color = Metal.TextMuted, fontSize = 11.sp)
+@@ -1828,7 +1852,7 @@
+ @Composable
+ private fun DeckMapRow(
+     vm: AppViewModel, deck: Int, ui: DeckUi, live: State<LiveUi>,
+-    locked: Boolean, canUndo: Boolean, quant: Boolean, lockedMsg: () -> Unit,
++    locked: Boolean, canUndo: Boolean, quant: Boolean, lockedMsg: () -> Unit, previewMode: Boolean = false,
+ ) {
+     val name = AppViewModel.deckName(deck)
+     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+@@ -1838,7 +1862,7 @@
+         }
+         val beat = if (ui.hasBpm) 48000.0 * 60.0 / ui.bpm else 0.0
+         // pula só se a TRAVA estiver desligada
+-        val go = { f: Long -> if (locked) lockedMsg() else vm.jumpTo(deck, f) }
++        val go = { f: Long -> if (previewMode) vm.previewAt(deck, f) else if (locked) lockedMsg() else vm.jumpTo(deck, f) }
+         fun act(block: () -> Unit) { if (locked) lockedMsg() else block() }
+         // ---- controles do deck
+         MapChip("FONE", Color(0xFF4FC3F7), ui.cueOn, "Pré-escuta no fone do deck $name. Ligado, você ouve este deck no fone") { vm.toggleHeadphoneCue(deck) }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2968,6 +2968,45 @@
+         seekToFrame(deck, f)
+     }
+ 
++    // ---------------- PRÉ-ESCUTA INDEPENDENTE (aba ONDAS): ouvir só no fone qualquer ponto da música, sem mexer no deck
++
++    private val _previewMode = MutableStateFlow(false)
++    /** Modo PRÉ-OUVIR: tocar na onda, no mapa ou na visão geral toca aquele ponto só no fone, em vez de pular o deck. */
++    val previewMode: StateFlow<Boolean> = _previewMode.asStateFlow()
++    private val _previewDeck = MutableStateFlow(-1)
++    /** Deck cuja música está sendo pré-ouvida agora (-1 = nenhum). */
++    val previewDeck: StateFlow<Int> = _previewDeck.asStateFlow()
++
++    fun togglePreviewMode() {
++        val on = !_previewMode.value
++        _previewMode.value = on
++        if (!on) stopPreview()
++        say(if (on) "PRÉ-OUVIR ligado: tocar na onda toca aquele ponto só no fone (precisa de fone ou SPLIT CUE ligado). O deck não sai do lugar."
++            else "PRÉ-OUVIR desligado: tocar na onda volta a pular o deck.")
++    }
++
++    fun previewAt(deck: Int, frame: Long) {
++        val d = _decks.value[deck]
++        if (!d.loaded || d.loading || d.lengthFrames <= 0L) { say("Carregue uma música no deck ${deckName(deck)} primeiro."); return }
++        val f = frame.coerceIn(0L, d.lengthFrames - 1)
++        if (NativeEngine.nativePreviewStart(deck, f, 30.0)) _previewDeck.value = deck
++        else say("Não consegui pré-ouvir o deck ${deckName(deck)} agora.")
++    }
++
++    /** Pré-ouve a [sec] segundos (negativo = antes) da posição atual do deck. */
++    fun previewAtSeconds(deck: Int, sec: Double) {
++        val d = _decks.value[deck]
++        previewAt(deck, (posOf(deck) + sec * NativeEngine.SAMPLE_RATE * d.rate.coerceAtLeast(0.1f)).toLong())
++    }
++
++    fun stopPreview() {
++        if (_previewDeck.value >= 0) NativeEngine.nativePreviewStop()
++        _previewDeck.value = -1
++    }
++
++    /** A tela percebeu que a pré-escuta terminou sozinha (tempo máximo ou fim da música). */
++    fun previewEnded() { _previewDeck.value = -1 }
++
+     /** Pulo de batidas pela aba ONDAS (com VOLTAR). */
+     fun jumpBeats(deck: Int, beats: Int) {
+         val d = _decks.value[deck]
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -152,6 +152,10 @@
+     @JvmStatic external fun nativeMicPeak(): Float
+     /** Bits dos pads que estão soando. */
+     @JvmStatic external fun nativeSamplerMask(): Int
++    /** Pré-escuta independente: toca um trecho do deck só no fone. */
++    @JvmStatic external fun nativePreviewStart(deck: Int, startFrame: Long, maxSeconds: Double): Boolean
++    @JvmStatic external fun nativePreviewStop()
++    @JvmStatic external fun nativePreviewPos(): Long
+     /** Toca com a batida alinhada à do deck de referência (alinha na thread de áudio). */
+     @JvmStatic external fun nativePlaySynced(
+         deck: Int, refDeck: Int, refFirstBeat: Double, refBeatFrames: Double,
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1957,3 +1957,7 @@
+ b29dc1f9	BPM ÷2
+ 8efe0116	此处为第1拍
+ 3a1845fb	概览下方的细能量条：蓝色平静，红色强烈；浅色刻线 = 每 16 拍一个乐句（每 64 拍更明显）。网格：“编辑节拍网格”打开编辑器；BPM ×2 和 ÷2 修正检测成一半或两倍；“此处为第1拍”标记小节第一拍。◀ 16、◀ 4、4 ▶、16 ▶ 按拍跳转。双指捏合波形可缩放。
++be30d84d	预听
++fd784c6a	预听已开
++4d667508	停止预听
++295c1795	预听：开启后，点按波形、地图或概览，会只在耳机里播放该位置（最长 30 秒），不会移动碟，也不影响观众听到的声音。需要耳机或开启 SPLIT CUE。“停止预听”可随时中断。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1957,3 +1957,7 @@
+ b29dc1f9	BPM ÷2
+ 8efe0116	BATTUTA 1 QUI
+ 3a1845fb	Sottile striscia di energia sotto la panoramica: blu calmo, rosso forte; tacche chiare = ogni frase di 16 battute (più marcate ogni 64). GRIGLIA: MODIFICA GRIGLIA apre l'editor; BPM ×2 e ÷2 correggono metà o doppio; BATTUTA 1 QUI segna l'1 della misura. ◀ 16, ◀ 4, 4 ▶, 16 ▶ saltano battute. Pizzica l'onda per lo zoom.
++be30d84d	PRE-ASCOLTO
++fd784c6a	PRE-ASCOLTO ATTIVO
++4d667508	FERMA ANTEPRIMA
++295c1795	PRE-ASCOLTO: se attivo, toccare l'onda, la mappa o la panoramica riproduce quel punto SOLO IN CUFFIA (fino a 30 s), senza muovere il deck né toccare il suono del pubblico. Servono cuffie o SPLIT CUE attivo. FERMA ANTEPRIMA interrompe.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1957,3 +1957,7 @@
+ b29dc1f9	BPM ÷2
+ 8efe0116	BEAT 1 HERE
+ 3a1845fb	Thin energy strip under the overview: blue calm, red strong; light ticks = each 16-beat phrase (stronger every 64). GRID: EDIT BEAT GRID opens the editor; BPM ×2 and ÷2 fix half or double detection; BEAT 1 HERE marks the downbeat. ◀ 16, ◀ 4, 4 ▶, 16 ▶ jump beats. Pinch the wave to zoom.
++be30d84d	PRE-LISTEN
++fd784c6a	PRE-LISTEN ON
++4d667508	STOP PREVIEW
++295c1795	PRE-LISTEN: when on, tapping the wave, the map or the overview plays that point ONLY IN THE HEADPHONES (up to 30 s), without moving the deck or touching the audience sound. Needs headphones or SPLIT CUE on. STOP PREVIEW cuts it.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1957,3 +1957,7 @@
+ b29dc1f9	BPM ÷2
+ 8efe0116	ここを1拍目に
+ 3a1845fb	概要の下の細いエネルギー帯：青は穏やか、赤は強い。明るい目盛り＝16拍ごとのフレーズ（64拍ごとに強調）。グリッド：「ビートグリッド編集」でエディタを開く。BPM ×2 と ÷2 は半分・倍の誤検出を修正。「ここを1拍目に」で小節の頭を設定。◀ 16、◀ 4、4 ▶、16 ▶ で拍ジャンプ。波形をピンチでズーム。
++be30d84d	プレリスン
++fd784c6a	プレリスンON
++4d667508	プレビュー停止
++295c1795	プレリスン：ONにすると、波形・マップ・概要をタップした位置がヘッドホンだけで再生されます（最長30秒）。デッキは動かず、観客の音にも影響しません。ヘッドホンまたはSPLIT CUEが必要です。「プレビュー停止」で止まります。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1957,3 +1957,7 @@
+ b29dc1f9	BPM ÷2
+ 8efe0116	TEMPS 1 ICI
+ 3a1845fb	Fine bande d'énergie sous la vue d'ensemble : bleu calme, rouge fort ; traits clairs = chaque phrase de 16 temps (plus marqués tous les 64). GRILLE : ÉDITER LA GRILLE ouvre l'éditeur ; BPM ×2 et ÷2 corrigent moitié ou double ; TEMPS 1 ICI marque le 1 de la mesure. ◀ 16, ◀ 4, 4 ▶, 16 ▶ sautent des temps. Pincez l'onde pour zoomer.
++be30d84d	PRÉ-ÉCOUTE
++fd784c6a	PRÉ-ÉCOUTE ACTIVE
++4d667508	ARRÊTER L'APERÇU
++295c1795	PRÉ-ÉCOUTE : activée, toucher l'onde, la carte ou la vue d'ensemble joue ce point UNIQUEMENT AU CASQUE (jusqu'à 30 s), sans bouger le deck ni toucher au son du public. Il faut un casque ou SPLIT CUE activé. ARRÊTER L'APERÇU coupe.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1957,3 +1957,7 @@
+ b29dc1f9	BPM ÷2
+ 8efe0116	TIEMPO 1 AQUÍ
+ 3a1845fb	Franja fina de energía bajo la vista general: azul calmo, rojo fuerte; marcas claras = cada frase de 16 tiempos (más fuertes cada 64). REJILLA: EDITAR REJILLA abre el editor; BPM ×2 y ÷2 corrigen mitad o doble; TIEMPO 1 AQUÍ marca el 1 del compás. ◀ 16, ◀ 4, 4 ▶, 16 ▶ saltan tiempos. Pellizca la onda para el zoom.
++be30d84d	PRE-ESCUCHAR
++fd784c6a	PRE-ESCUCHA ACTIVA
++4d667508	PARAR VISTA PREVIA
++295c1795	PRE-ESCUCHAR: activo, tocar la onda, el mapa o la vista general reproduce ese punto SOLO EN LOS AURICULARES (hasta 30 s), sin mover el deck ni el sonido del público. Necesita auriculares o SPLIT CUE activo. PARAR VISTA PREVIA lo corta.
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -409,6 +409,11 @@
+ JNI(void, nativeSetMicGain)(JNIEnv*, jclass, jfloat g) { engine().setMicGain(g); }
+ JNI(void, nativeSetTalkover)(JNIEnv*, jclass, jfloat a) { engine().setTalkover(a); }
+ JNI(jfloat, nativeMicPeak)(JNIEnv*, jclass) { return engine().micPeak(); }
++JNI(jboolean, nativePreviewStart)(JNIEnv*, jclass, jint deck, jlong startFrame, jdouble maxSeconds) {
++  return engine().previewStart(deck, static_cast<int64_t>(startFrame), maxSeconds) ? JNI_TRUE : JNI_FALSE;
++}
++JNI(void, nativePreviewStop)(JNIEnv*, jclass) { engine().previewStop(); }
++JNI(jlong, nativePreviewPos)(JNIEnv*, jclass) { return static_cast<jlong>(engine().previewPos()); }
+ JNI(jint, nativeSamplerMask)(JNIEnv*, jclass) { return static_cast<jint>(engine().samplerPlayingMask()); }
+ JNI(void, nativePlaySynced)(JNIEnv*, jclass, jint deck, jint refDeck, jdouble refFirstBeat, jdouble refBeatFrames,
+                             jdouble firstBeat, jdouble beatFrames, jdouble startBeat) {
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -107,6 +107,12 @@
+   void setHeadphoneLevel(float v);        // 0 a 1
+   void setHeadphoneMix(float v);          // 0 = só cue, 1 = só master
+ 
++  // PRÉ-ESCUTA INDEPENDENTE: toca um trecho da música de um deck SÓ no fone, em outra posição, sem mexer no deck nem no som geral.
++  // Usa uma voz própria (não ocupa pads do sampler). Para sozinha depois de `maxSeconds` ou no fim da faixa.
++  bool previewStart(int deck, int64_t startFrame, double maxSeconds);
++  void previewStop();
++  int64_t previewPos() const { return prevPos_.load(std::memory_order_relaxed); }   // quadro tocando agora, -1 se parada
++
+   // Toca o deck com a batida alinhada à de outro deck que já está tocando (alinhamento feito na thread de áudio,
+   // sem a imprecisão do tempo de resposta da interface). `startBeat` = batida (inteira) da faixa onde começar.
+   // Se o outro deck não está tocando, começa direto na batida `startBeat`.
+@@ -161,7 +167,7 @@
+   float micPeak() const { return micPeak_.load(std::memory_order_relaxed); }
+ 
+  private:
+-  enum class CmdType : uint8_t { Play, Pause, Cue, Seek, Volume, Crossfader, Master, Load, Rate, Eq, Filter, LoopOn, LoopOff, Fx, KeyLock, Scratch, HpCue, HpLevel, HpMix, PlaySynced, SampLoad, SampPlay, SampStop, SampVol, SampRate, StemGain, KeyShift, Trim, XfCurve, ScratchMove, Nudge, MicOn, MicGain, Talkover, Censor, CueStemGain, CueStemMode };
++  enum class CmdType : uint8_t { Play, Pause, Cue, Seek, Volume, Crossfader, Master, Load, Rate, Eq, Filter, LoopOn, LoopOff, Fx, KeyLock, Scratch, HpCue, HpLevel, HpMix, PlaySynced, SampLoad, SampPlay, SampStop, SampVol, SampRate, StemGain, KeyShift, Trim, XfCurve, ScratchMove, Nudge, MicOn, MicGain, Talkover, Censor, CueStemGain, CueStemMode, PrevLoad, PrevPlay, PrevStop };
+   struct Cmd {
+     CmdType type = CmdType::Play;
+     uint8_t deck = 0;
+@@ -259,6 +265,14 @@
+     int deck;        // deck, ou slot do sampler quando sample = true
+     uint32_t seq;
+     bool sample = false;
++    bool preview = false;   // a voz da pré-escuta independente
++  };
++  struct PrevVoice {
++    const Track* track = nullptr;
++    bool want = false;
++    double pos = 0;
++    float gain = 0.f;
++    int64_t left = 0;       // quadros que ainda pode tocar
+   };
+   struct SampSlot {
+     const Track* track = nullptr;
+@@ -356,6 +370,11 @@
+   std::shared_ptr<const Track> current_[kDecks];
+   uint32_t issued_[kDecks] = {};
+   uint32_t issuedS_[kSamples] = {};
++  uint32_t issuedP_ = 0;
++  std::shared_ptr<const Track> currentP_;
++  PrevVoice prev_;                                  // lado do áudio
++  std::atomic<uint32_t> prevSeq_{0};
++  std::atomic<int64_t> prevPos_{-1};
+   std::shared_ptr<const Track> currentS_[kSamples];
+   std::vector<Retired> retired_;
+ };
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -248,6 +248,35 @@
+   send(c);
+ }
+ 
++bool Engine::previewStart(int deck, int64_t startFrame, double maxSeconds) {
++  if (deck < 0 || deck >= kDecks) return false;
++  std::lock_guard<std::mutex> lock(producerMutex_);
++  const std::shared_ptr<const Track> t = current_[deck];
++  if (!t || t->frames < 16 || t->sampleRate != sr_) return false;
++  if (currentP_.get() != t.get()) {
++    Cmd c;
++    c.type = CmdType::PrevLoad;
++    c.track = t.get();
++    c.seq = issuedP_ + 1;
++    if (!queue_.push(c)) return false;
++    issuedP_ = c.seq;
++    if (currentP_) retired_.push_back({currentP_, 0, c.seq, false, true});
++    currentP_ = t;
++  }
++  Cmd p;
++  p.type = CmdType::PrevPlay;
++  p.i = std::max<int64_t>(0, std::min<int64_t>(startFrame, t->frames - 1));
++  p.j = static_cast<int64_t>(std::max(0.5, std::min(maxSeconds, 120.0)) * sr_);
++  return queue_.push(p);
++}
++
++void Engine::previewStop() {
++  std::lock_guard<std::mutex> lock(producerMutex_);
++  Cmd c;
++  c.type = CmdType::PrevStop;
++  queue_.push(c);
++}
++
+ bool Engine::loadSample(int slot, std::shared_ptr<const Track> sample) {
+   if (slot < 0 || slot >= kSamples || !sample || sample->sampleRate != sr_ || sample->frames < 16) return false;
+   std::lock_guard<std::mutex> lock(producerMutex_);
+@@ -394,6 +423,7 @@
+   retired_.erase(
+       std::remove_if(retired_.begin(), retired_.end(),
+                      [this](const Retired& r) {
++                       if (r.preview) return prevSeq_.load(std::memory_order_acquire) >= r.seq;
+                        if (r.sample) return sampSeq_[r.deck].load(std::memory_order_acquire) >= r.seq;
+                        return pub_[r.deck].appliedSeq.load(std::memory_order_acquire) >= r.seq;
+                      }),
+@@ -414,6 +444,9 @@
+     if (c.type == CmdType::HpLevel) { hpTarget_ = c.f; continue; }
+     if (c.type == CmdType::HpMix) { hpMixTarget_ = c.f; continue; }
+     if (c.type == CmdType::SampVol) { sampVol_ = c.f; continue; }
++    if (c.type == CmdType::PrevLoad) { prev_.track = c.track; prev_.want = false; prev_.gain = 0.f; prev_.pos = 0; prevSeq_.store(c.seq, std::memory_order_release); continue; }
++    if (c.type == CmdType::PrevPlay) { if (prev_.track) { prev_.pos = static_cast<double>(c.i); prev_.left = c.j; prev_.want = true; } continue; }
++    if (c.type == CmdType::PrevStop) { prev_.want = false; continue; }
+     if (c.type == CmdType::SampRate) { if (c.deck < kSamples) s_[c.deck].speed = c.f; continue; }
+     if (c.type == CmdType::SampLoad || c.type == CmdType::SampPlay || c.type == CmdType::SampStop) {
+       if (c.deck >= kSamples) continue;
+@@ -1166,6 +1199,24 @@
+         else { S.want = false; S.gain = 0.f; }
+       }
+     }
++    // pré-escuta independente: só vai ao fone (nunca ao som geral)
++    float pvL = 0.f, pvR = 0.f;
++    if (prev_.track) {
++      const float tg = prev_.want ? 1.f : 0.f;
++      if (prev_.gain < tg) prev_.gain = std::min(tg, prev_.gain + rampStep_);
++      else if (prev_.gain > tg) prev_.gain = std::max(tg, prev_.gain - rampStep_);
++      if (prev_.gain > 0.f) {
++        const int64_t pi = static_cast<int64_t>(prev_.pos);
++        if (pi >= 0 && pi < prev_.track->frames) {
++          pvL = prev_.track->pcm[static_cast<size_t>(2 * pi)] * k16 * prev_.gain;
++          pvR = prev_.track->pcm[static_cast<size_t>(2 * pi + 1)] * k16 * prev_.gain;
++        }
++        if (prev_.want) {
++          prev_.pos += 1.0;
++          if (--prev_.left <= 0 || prev_.pos >= static_cast<double>(prev_.track->frames)) prev_.want = false;
++        }
++      }
++    }
+     const float duck = 1.f - 0.3f * std::min(1.f, sMax * std::min(1.f, sampVolSm_ * 2.f));
+     // microfone: entra por cima; o talkover abaixa a música enquanto há voz no microfone
+     float mic = 0.f;
+@@ -1229,16 +1280,17 @@
+     if (splitOn) {
+       // Split Cue: L = cue (mono, no volume do fone), R = som geral (mono). Depois dos limitadores, só reorganiza os dois lados.
+       const float mm = 0.5f * (out[2 * i] + out[2 * i + 1]);
+-      out[2 * i] = softLimit(0.5f * (cueL + cueR) * hpSm_) + toneH;
++      out[2 * i] = softLimit((0.5f * (cueL + cueR) + 0.5f * (pvL + pvR)) * hpSm_) + toneH;
+       out[2 * i + 1] = mm;
+     }
+     if (hp) {
+-      hp[2 * i] = softLimit((cueL * (1.f - hpMixSm_) + mixL * hpMixSm_) * hpSm_) + toneH;
+-      hp[2 * i + 1] = softLimit((cueR * (1.f - hpMixSm_) + mixR * hpMixSm_) * hpSm_) + toneH;
++      hp[2 * i] = softLimit((cueL * (1.f - hpMixSm_) + mixL * hpMixSm_ + pvL) * hpSm_) + toneH;
++      hp[2 * i + 1] = softLimit((cueR * (1.f - hpMixSm_) + mixR * hpMixSm_ + pvR) * hpSm_) + toneH;
+     }
+     masterBlockPeak = std::max(masterBlockPeak, std::max(std::fabs(mixL), std::fabs(mixR)));
+   }
+ 
++  prevPos_.store((prev_.track && prev_.gain > 0.f) ? static_cast<int64_t>(prev_.pos) : -1, std::memory_order_relaxed);
+   {
+     uint32_t mask = 0;
+     for (int k = 0; k < kSamples; ++k) if (s_[k].track && s_[k].gain > 0.f) mask |= 1u << k;
+diff --git a/tests/native/test_engine.cpp b/tests/native/test_engine.cpp
+--- a/tests/native/test_engine.cpp
++++ b/tests/native/test_engine.cpp
+@@ -438,6 +438,43 @@
+   }
+ }
+ 
++// ------------------------------------------------------- pré-escuta independente (só no fone)
++static void testPreview() {
++  std::printf("pré-escuta independente: toca só no fone, em outra posição, sem mexer no deck\n");
++  const int64_t N = kSr * 4;
++  auto t = std::make_shared<Track>();
++  t->sampleRate = kSr; t->frames = N;
++  t->pcm.resize(static_cast<size_t>(N) * 2);
++  for (int64_t i = 0; i < N; ++i) {
++    const int16_t v = static_cast<int16_t>(0.3 * std::sin(2 * kPi * 1000.0 * i / kSr) * 32767.0);
++    t->pcm[2 * i] = v; t->pcm[2 * i + 1] = v;
++  }
++  Engine e(kSr, 512);
++  e.loadTrack(0, t);
++  e.setCrossfader(0.f); e.setMaster(1.f);
++  e.setHeadphoneLevel(1.f); e.setHeadphoneMix(0.f);
++  settle(e);
++  CHECK(!e.previewStart(1, 0, 5.0));              // deck vazio não toca
++  CHECK(e.previewStart(0, kSr, 5.0));             // começa no segundo 1
++  const int frames = 12000;
++  std::vector<float> m(static_cast<size_t>(frames) * 2, 0.f), h(static_cast<size_t>(frames) * 2, 0.f);
++  for (int done = 0; done < frames; done += 512) {
++    const int n = std::min(512, frames - done);
++    e.render(&m[static_cast<size_t>(done) * 2], n, &h[static_cast<size_t>(done) * 2]);
++  }
++  CHECK(goertzelAmp(h, 4000, 6000, 1000.0, kSr, 0) > 0.15);     // ouve no fone
++  CHECK_NEAR(goertzelAmp(m, 4000, 6000, 1000.0, kSr, 0), 0.0, 0.001);   // nada no som geral
++  CHECK(e.previewPos() >= kSr);                   // anda a partir do ponto pedido
++  CHECK_NEAR(static_cast<double>(e.deckInfo(0).positionFrames), 0.0, 1.0);   // o deck não saiu do lugar
++  e.previewStop();
++  renderN(e, 6000);
++  CHECK(e.previewPos() < 0);                      // parou
++  // para sozinha no tempo máximo
++  CHECK(e.previewStart(0, 0, 0.5));
++  renderN(e, kSr);
++  CHECK(e.previewPos() < 0);
++}
++
+ // ------------------------------------------------------- curvas do crossfader
+ static void testXfaderCurves() {
+   std::printf("curvas do crossfader: ganho de cada lado no meio e nas pontas\n");
+@@ -505,6 +542,7 @@
+   testLoadAndGarbage();
+   testMeterDecay();
+   testCueStems();
++  testPreview();
+   testSplitCue();
+   testXfaderCurves();
+   std::printf("\n%d verificações, %d falhas\n", g_checks, g_fail);

@@ -1,0 +1,27 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -1082,16 +1082,22 @@
+             val manualIn = dn.hotcues.getOrElse(6) { -1L }
+             val drop = if (style == Style.DROP || style == Style.RISER) dropOf(dn, k) else -1
+             // alinhar à frase de 8 batidas só quando a que entra tem folga até o fim (faixa curta: segue o compasso de 4, como antes)
++            // 3.7.187 "drop swap" (EURASIP 2018, double drop): no estilo EQ, se a que entra tem um drop claro, ele cai exatamente na troca dos graves
++            val swapB = (Math.round(beats / 8.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4))
++            val dropEq = if (style == Style.EQ && manualIn < 0 && beats >= 16) dropOf(dn, k) else -1
++            val useDropEq = dropEq > swapB && (dropEq - swapB) >= introBeats
+             val roomBeats = (dn.lengthFrames - dn.firstBeatFrame) / nBeat
+             val use8 = roomBeats > beats + 40
+             val base = if (manualIn >= 0) {
+                 kotlin.math.max(0.0, Math.round((manualIn - dn.firstBeatFrame) / nBeat).toDouble())
+             } else if (drop > entryBeats) {
+                 (drop - entryBeats).toDouble()                    // o drop da que entra cai exatamente no fim da mixagem
++            } else if (useDropEq) {
++                (dropEq - swapB).toDouble()                       // o drop da que entra cai na troca dos graves
+             } else if (use8) kotlin.math.max(kotlin.math.ceil(introBeats / 8.0) * 8.0, floor((groove - entryBeats) / 8.0) * 8.0)   // frase de 8 batidas
+             else kotlin.math.max(introBeats, floor((groove - entryBeats) / 4.0) * 4.0)
+             // a entrada cai na mesma posição da FRASE (8 batidas) em que a que sai está, não só no mesmo compasso
+-            val phrase = if (manualIn < 0 && drop <= entryBeats && use8) 8 else 4
++            val phrase = if (manualIn < 0 && drop <= entryBeats && !useDropEq && use8) 8 else 4
+             val startBeat = base + (if (manualIn >= 0) 0.0 else (((refIdx % phrase) + phrase) % phrase).toDouble())
+             NativeEngine.nativePlaySynced(
+                 other, cur, dc.firstBeatFrame.toDouble(), refBeat, dn.firstBeatFrame.toDouble(), nBeat, startBeat,

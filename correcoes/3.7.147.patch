@@ -1,0 +1,165 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -159,6 +159,7 @@
+     val coPilot by a.coPilot.collectAsStateWithLifecycle()
+     val tempoBlend by a.tempoBlend.collectAsStateWithLifecycle()
+     val plannerOn by a.planner.collectAsStateWithLifecycle()
++    val tpOn by a.tpLimiter.collectAsStateWithLifecycle()
+     val energySet by a.energySet.collectAsStateWithLifecycle()
+     val em = energySet.sorted().first()
+     val learned by a.learned.collectAsStateWithLifecycle()
+@@ -271,6 +272,9 @@
+             MetalButton("Planejador (experimental): simula as trocas possíveis com o áudio real antes de cada mixagem e escolhe a de maior nota (só no modo automático)", { a.togglePlanner() }, led = Metal.Success, ledOn = plannerOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("PLANEJADOR: ${if (plannerOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
++            MetalButton("Limitador de pico verdadeiro (experimental): segura os picos do master em -1 dBTP com 1,5 ms de atraso", { a.toggleTpLimiter() }, led = Metal.Success, ledOn = tpOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("LIMITADOR PICO: ${if (tpOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
+             MetalButton("DJ parceiro: se você mexer no crossfader durante a mixagem, o AUTO DJ larga o controle e acompanha", { a.toggleCoPilot() }, led = Metal.Success, ledOn = coPilot, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("VOCÊ MEXE, ELE ACOMPANHA: ${if (coPilot) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -171,6 +171,10 @@
+     val planner: StateFlow<Boolean> = _planner.asStateFlow()
+     fun togglePlanner() { _planner.value = !_planner.value; prefs.edit().putBoolean("planner", _planner.value).apply() }
+     @Volatile private var lastPredicted = -1
++    /** Limitador de pico verdadeiro no master (-1 dBTP, 1,5 ms de atraso). Experimental, desligado por padrão. */
++    private val _tpLimiter = MutableStateFlow(prefs.getBoolean("tpLimiter", false).also { runCatching { NativeEngine.nativeSetTpLimiter(it) } })
++    val tpLimiter: StateFlow<Boolean> = _tpLimiter.asStateFlow()
++    fun toggleTpLimiter() { _tpLimiter.value = !_tpLimiter.value; prefs.edit().putBoolean("tpLimiter", _tpLimiter.value).apply(); runCatching { NativeEngine.nativeSetTpLimiter(_tpLimiter.value) } }
+     private val _tempoBlend = MutableStateFlow(prefs.getBoolean("tempoBlend", true))
+     val tempoBlend: StateFlow<Boolean> = _tempoBlend.asStateFlow()
+     fun toggleTempoBlend() { _tempoBlend.value = !_tempoBlend.value; prefs.edit().putBoolean("tempoBlend", _tempoBlend.value).apply() }
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -162,6 +162,7 @@
+      *  (técnica, batidas, nota total, nota objetiva), mínimo 12. Devolve quantas alternativas (0 = sem resultado). */
+     @JvmStatic external fun nativePlanTransition(a: Int, b: Int, bpmA: Double, bpmB: Double, exitSec: Double, entrySec: Double, keyDist: Int, out: DoubleArray): Int
+     /** PLANEJADOR DE SET: devolve em out a ordem (índices) de menor custo de transição; fixedFirst >= 0 trava a primeira. false = falhou (use a ordenação antiga). */
++    @JvmStatic external fun nativeSetTpLimiter(on: Boolean)
+     @JvmStatic external fun nativePlanSet(bpm: DoubleArray, pos: IntArray, minor: IntArray, energy: DoubleArray, fixedFirst: Int, beam: Int, out: IntArray): Boolean
+     @JvmStatic external fun nativeDeckPeak(deck: Int): Float
+     @JvmStatic external fun nativeMasterPeak(): Float
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1760,3 +1760,6 @@
+ d35bf7b8	规划器:开
+ 6e3a4892	规划器:关
+ 179620bb	规划器(实验性):每次混音前用真实音频模拟可行的过渡,并选择得分最高的(仅自动模式)
++9b13fe87	峰值限幅:开
++e8c8989c	峰值限幅:关
++0addd213	真峰值限幅器(实验性):将主输出峰值限制在-1 dBTP,延迟1.5毫秒
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1760,3 +1760,6 @@
+ d35bf7b8	PIANIFICATORE: ATTIVO
+ 6e3a4892	PIANIFICATORE: SPENTO
+ 179620bb	Pianificatore (sperimentale): simula le transizioni possibili con l'audio reale prima di ogni mix e sceglie quella con il voto più alto (solo modo automatico)
++9b13fe87	LIMITATORE PICCO: ATTIVO
++e8c8989c	LIMITATORE PICCO: SPENTO
++0addd213	Limitatore di picco reale (sperimentale): tiene i picchi del master a -1 dBTP con 1,5 ms di ritardo
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1760,3 +1760,6 @@
+ d35bf7b8	PLANNER: ON
+ 6e3a4892	PLANNER: OFF
+ 179620bb	Planner (experimental): simulates the possible transitions with the real audio before each mix and picks the highest-scoring one (automatic mode only)
++9b13fe87	PEAK LIMITER: ON
++e8c8989c	PEAK LIMITER: OFF
++0addd213	True-peak limiter (experimental): holds master peaks at -1 dBTP with 1.5 ms delay
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1760,3 +1760,6 @@
+ d35bf7b8	プランナー:オン
+ 6e3a4892	プランナー:オフ
+ 179620bb	プランナー(実験的):各ミックスの前に実際の音声で可能なトランジションをシミュレーションし、最高点のものを選びます(自動モードのみ)
++9b13fe87	ピークリミッター:オン
++e8c8989c	ピークリミッター:オフ
++0addd213	トゥルーピークリミッター(実験的):マスターのピークを-1 dBTPに抑えます(遅延1.5ms)
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1760,3 +1760,6 @@
+ d35bf7b8	PLANIFICATEUR : ACTIVÉ
+ 6e3a4892	PLANIFICATEUR : DÉSACTIVÉ
+ 179620bb	Planificateur (expérimental) : simule les transitions possibles avec l'audio réel avant chaque mix et choisit la mieux notée (mode automatique uniquement)
++9b13fe87	LIMITEUR CRÊTE : ACTIVÉ
++e8c8989c	LIMITEUR CRÊTE : DÉSACTIVÉ
++0addd213	Limiteur de crête vraie (expérimental) : maintient les crêtes du master à -1 dBTP avec 1,5 ms de latence
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1760,3 +1760,6 @@
+ d35bf7b8	PLANIFICADOR: ACTIVADO
+ 6e3a4892	PLANIFICADOR: DESACTIVADO
+ 179620bb	Planificador (experimental): simula las transiciones posibles con el audio real antes de cada mezcla y elige la de mayor nota (solo en modo automático)
++9b13fe87	LIMITADOR PICO: ACTIVADO
++e8c8989c	LIMITADOR PICO: DESACTIVADO
++0addd213	Limitador de pico verdadero (experimental): sujeta los picos del master a -1 dBTP con 1,5 ms de retardo
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -254,6 +254,7 @@
+ JNI(void, nativeSeek)(JNIEnv*, jclass, jint deck, jlong frame) { engine().seekFrames(deck, frame); }
+ JNI(void, nativeSetVolume)(JNIEnv*, jclass, jint deck, jfloat v) { engine().setVolume(deck, v); }
+ JNI(void, nativeSetCrossfader)(JNIEnv*, jclass, jfloat x) { engine().setCrossfader(x); }
++JNI(void, nativeSetTpLimiter)(JNIEnv*, jclass, jboolean on) { engine().setTpLimiter(on == JNI_TRUE); }
+ JNI(void, nativeSetMaster)(JNIEnv*, jclass, jfloat v) { engine().setMaster(v); }
+ JNI(void, nativeSetRate)(JNIEnv*, jclass, jint deck, jfloat rate) { engine().setRate(deck, rate); }
+ JNI(void, nativeSetEq)(JNIEnv*, jclass, jint deck, jint band, jfloat v) { engine().setEq(deck, band, v); }
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -13,6 +13,7 @@
+ #include <mutex>
+ #include <vector>
+ 
++#include "dynamics.h"
+ #include "fx.h"
+ #include "spsc_queue.h"
+ #include "track.h"
+@@ -47,6 +48,7 @@
+   void seekFrames(int deck, int64_t frame);
+   void setVolume(int deck, float v);      // 0 a 1
+   void setCrossfader(float x);            // 0 = só A, 1 = só B, potência constante
++  void setTpLimiter(bool on) { tpLimOn_.store(on, std::memory_order_relaxed); }   // limitador de pico verdadeiro (-1 dBTP), experimental
+   void setMaster(float v);                // 0 a 1
+   // Velocidade de reprodução (1 = normal). Muda o tom junto com o andamento, como um prato de vinil.
+   void setRate(int deck, float rate);     // limitado a 0 .. 2 (±100%)
+@@ -294,6 +296,8 @@
+   KBq kw1_, kw2_;
+   double kwMs_ = 0.0, kwCoef_ = 0.0;
+   std::atomic<float> masterLufs_{-70.f}, limRedDb_{0.f};
++  std::atomic<bool> tpLimOn_{false};
++  djf::lab::TruePeakLimiter tpl_;
+   float limAtk_ = 0.1f, limRel_ = 0.0001f;
+   float masterPeakLocal_ = 0.f;
+   float hpTarget_ = 0.7f, hpSm_ = 0.7f, hpMixTarget_ = 0.f, hpMixSm_ = 0.f;
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -18,7 +18,7 @@
+ }
+ }  // namespace
+ 
+-Engine::Engine(int sampleRate, int maxBlockFrames) : sr_(sampleRate), maxBlock_(maxBlockFrames) {
++Engine::Engine(int sampleRate, int maxBlockFrames) : sr_(sampleRate), maxBlock_(maxBlockFrames), tpl_(sampleRate, -1.0) {
+   kickA1_ = 1.0f - std::exp(-6.28318530717958648f * 150.0f / static_cast<float>(sr_));
+   kickA2_ = 1.0f - std::exp(-1.0f / (0.003f * static_cast<float>(sr_)));
+   kickStep_ = std::max(1, sr_ / 1000);
+@@ -1098,6 +1098,7 @@
+     }
+     out[2 * i] = mixL + toneM + toneSL;
+     out[2 * i + 1] = mixR + toneM + toneSR;
++    if (tpLimOn_.load(std::memory_order_relaxed)) tpl_.process(out[2 * i], out[2 * i + 1]);
+     if (hp) {
+       hp[2 * i] = softLimit((cueL * (1.f - hpMixSm_) + mixL * hpMixSm_) * hpSm_) + toneH;
+       hp[2 * i + 1] = softLimit((cueR * (1.f - hpMixSm_) + mixR * hpMixSm_) * hpSm_) + toneH;

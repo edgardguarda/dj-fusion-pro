@@ -1,0 +1,438 @@
+diff --git a/app/src/test/java/app/djfusion/MidiTest.kt b/app/src/test/java/app/djfusion/MidiTest.kt
+--- a/app/src/test/java/app/djfusion/MidiTest.kt
++++ b/app/src/test/java/app/djfusion/MidiTest.kt
+@@ -151,6 +151,15 @@
+         assertTrue(MidiTargets.get("d1.cue")!!.hold)
+     }
+ 
++    @Test fun padModeEPadsSeguemOModoExistemNoApp() {
++        for (d in 0..1) {
++            assertNotNull(MidiTargets.get("d$d.padmode"))
++            for (s in 1..4) assertNotNull(MidiTargets.get("d$d.pp$s"))
++        }
++        assertFalse(MidiTargets.get("d0.padmode")!!.continuous)
++        assertTrue(MidiTargets.get("d1.pp3")!!.label.contains("PAD MODE"))
++    }
++
+     // ---------- DJ2GO2 ----------
+ 
+     @Test fun dj2go2ReconheceONome() {
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -391,6 +391,11 @@
+                         modifier = Modifier.weight(1f).fillMaxHeight(),
+                     ) { Text("COMPLETO", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold) }
+                 }
++                MetalButton(
++                    description = "Ensinar o botão PAD MODE e os 4 pads de cada deck, passo a passo",
++                    onPress = { hub.startPadWizard() }, enabled = !wizard,
++                    modifier = Modifier.fillMaxWidth().height(46.dp),
++                ) { Text("ENSINAR PAD MODE E PADS", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(46.dp)) {
+                     MetalButton(
+                         description = "Pular este controle",
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -75,7 +75,7 @@
+             verticalArrangement = Arrangement.spacedBy(10.dp),
+         ) {
+             when (section) {
+-                0 -> { OutputPanel(vm); LatencyPanel(vm) }
++                0 -> { SoundTargetPanel(vm); OutputPanel(vm); LatencyPanel(vm) }
+                 1 -> { MixPanel(vm); PitchPanel(vm); QuantizePanel(vm) }
+                 2 -> { StemsAiPanel(vm); StemsPanel(vm) }
+                 3 -> { SkinPanel(vm); WavePanel() }
+@@ -831,3 +831,64 @@
+         }
+     }
+ }
++
++
++/** Atalho claro de "onde o som sai": controladora, aparelho ou os dois, com o que o Android informa da controladora. */
++@Composable
++internal fun SoundTargetPanel(vm: AppViewModel) {
++    val outs by vm.outputs.collectAsStateWithLifecycle()
++    val device by vm.outputDevice.collectAsStateWithLifecycle()
++    val mirror by vm.mirrorDevice.collectAsStateWithLifecycle()
++    val kindSpeaker = app.djfusion.audio.AudioOut.Kind.SPEAKER
++    val usb = outs.firstOrNull { it.isUsb }
++    val mainOut = outs.firstOrNull { it.id == device } ?: usb
++    val mirrorOut = outs.firstOrNull { it.id == mirror && it.id != mainOut?.id }
++    val current = when {
++        mainOut != null && mainOut.kind != kindSpeaker && mirrorOut?.kind == kindSpeaker -> 2
++        mainOut == null || mainOut.kind == kindSpeaker -> 1
++        else -> 0
++    }
++    Panel("ONDE O SOM SAI") {
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(52.dp)) {
++            for ((i, name) in listOf("CONTROLADORA", "APARELHO", "OS DOIS").withIndex()) {
++                val what = listOf(
++                    "Som geral só na controladora pelo cabo USB (falantes e saídas dela)",
++                    "Som geral só no alto-falante do celular ou tablet",
++                    "Som geral na controladora e também no alto-falante do aparelho",
++                )[i]
++                MetalButton(
++                    description = "Onde o som sai: $name. $what",
++                    onPress = { vm.setSoundTarget(i) },
++                    led = Metal.Success, ledOn = current == i,
++                    modifier = Modifier.weight(1f).fillMaxHeight(),
++                ) { Text(name, color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center)) }
++            }
++        }
++        Text(
++            when (current) {
++                0 -> "Agora: só na controladora. O volume dos falantes dela é o botão MAIN da própria controladora; o do app é o MASTER."
++                1 -> "Agora: só no alto-falante do aparelho."
++                else -> "Agora: na controladora e também no alto-falante do aparelho (um pouco atrasado um do outro: bom para ouvir junto, não para mixar pelo som do aparelho)."
++            },
++            color = Metal.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
++        )
++        if (usb == null) {
++            Text(
++                "A controladora não aparece como placa de som. Confira o cabo USB (alguns hubs só passam dados). Se ela tem cabo no conector de fone, " +
++                    "teste sem ele: em algumas controladoras isso silencia o falante interno.",
++                color = Metal.Warning, fontSize = 12.sp,
++            )
++        } else {
++            Text("Controladora detectada: ${usb.name} · ${usb.channels} canais de saída pelo USB.", color = Metal.TextMuted, fontSize = 12.sp)
++            Text(
++                if (usb.channels >= 4)
++                    "Ela entrega canais extras: o fone separado pode funcionar. Em FONE DE PRÉ-ESCUTA, escolha FONE DA CONTROLADORA e use o teste de tom."
++                else
++                    "O Android só vê 2 canais nela: o som do fone dela é igual ao geral e não dá para ter pré-escuta separada pelo USB. " +
++                        "Para pré-escutar: use DIVIDIDO (esquerdo = fone, direito = som geral) com cabo Y, ou toque o fone em outro aparelho (TOCAR TAMBÉM EM › FONE).",
++                color = Metal.TextMuted, fontSize = 12.sp,
++            )
++            Text("Sem som nos falantes dela? Confira a chave SPEAKERS ON/OFF, o botão MAIN e se não há cabo no conector de fone.", color = Metal.TextMuted, fontSize = 12.sp)
++        }
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -573,7 +573,7 @@
+             val dn = vm.decks.value[other]
+             if (!dn.hasBpm) { vm.say("AUTO DJ: ${dn.title} sem andamento detectado; pulando para outra."); continue }
+             // batida incerta (confiança baixa) numa das duas: não força o andamento (isso desencontrava as batidas); entra na velocidade original
+-            val shakyTempo = dc.bpmConfidence < 0.28f || dn.bpmConfidence < 0.28f
++            val shakyTempo = dc.bpmConfidence < AppViewModel.GRID_TRUST || dn.bpmConfidence < AppViewModel.GRID_TRUST
+             val k = if (shakyTempo) null else bestMultiple(dc.playedBpm, dn.bpm)
+             if (shakyTempo) vm.say("AUTO DJ: batida incerta em ${dn.title} (${(dn.bpmConfidence * 100).toInt()}%): entra sem acertar o andamento, com eco.")
+             // andamento longe demais: entra na velocidade original, com uma transição curta sem sincronizar
+@@ -616,7 +616,7 @@
+             // stems prontos nas duas: troca as vozes e os baixos no meio (nunca duas vozes juntas)
+             val bothStems = dc.stemsReady && dn.stemsReady
+             // grade de batidas pouco confiável numa das duas: transição curta com eco (não arrisca batidas atropeladas)
+-            val shaky = dc.bpmConfidence < 0.28f || dn.bpmConfidence < 0.28f
++            val shaky = dc.bpmConfidence < AppViewModel.GRID_TRUST || dn.bpmConfidence < AppViewModel.GRID_TRUST
+             val pairOv = overrideOf(dc.trackId, next.id)
+             if (shaky && styleNow == 0) beatsWanted = minOf(beatsWanted, 16)
+             // música de andamento variável: a grade troca de trecho; transição mais curta para não atravessar a troca
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -421,6 +421,8 @@
+         val deck = layerDeck(id[1].digitToInt())   // o prato 1 comanda o deck A ou C; o 2, o B ou D
+         val k = id.substring(3)
+         when {
++            k == "padmode" -> cyclePadMode(deck)
++            k.matches(Regex("pp[1-4]")) -> padFollow(deck, k.substring(2).toInt() - 1)
+             k == "play" -> togglePlay(deck)
+             k == "cue" -> if (v > 0.5f) cueDown(deck) else cueUp(deck)
+             k == "sync" -> syncButton(deck)
+@@ -632,7 +634,7 @@
+                     "PITCH A 0%",
+                 ) { resetPitch(d) })
+             }
+-            if (ui.loaded && !ui.analyzing && ui.bpm > 0 && ui.bpmConfidence < 0.45f) {
++            if (ui.loaded && !ui.analyzing && ui.bpm > 0 && ui.bpmConfidence < GRID_TRUST) {
+                 out.add(Problem("Batida incerta no deck $n", "${ui.title}: o app não tem certeza da grade (${Math.round(ui.bpmConfidence * 100)}%). O AUTO DJ usa transição segura com eco; para mixar à mão, confira a grade com TAP."))
+             }
+         }
+@@ -1889,6 +1891,29 @@
+         applyOutput()
+     }
+ 
++    /**
++     * Atalho de "onde o som sai": 0 = controladora (USB), 1 = alto-falante do aparelho, 2 = os dois juntos
++     * (controladora como principal e o aparelho tocando o mesmo som geral ao lado).
++     */
++    fun setSoundTarget(target: Int) {
++        val list = router.devices.value
++        val usb = list.firstOrNull { it.isUsb }
++        val spk = list.firstOrNull { it.kind == app.djfusion.audio.AudioOut.Kind.SPEAKER }
++        if (target != 1 && usb == null) { say("A controladora não aparece como placa de som. Confira o cabo USB (alguns hubs só passam dados) e tente de novo."); return }
++        when (target) {
++            0 -> { _outDevice.value = -1; _mirrorDevice.value = 0 }
++            1 -> { _outDevice.value = spk?.id ?: -1; _mirrorDevice.value = 0 }
++            else -> { _outDevice.value = usb?.id ?: -1; _mirrorDevice.value = spk?.id ?: 0; _mirrorWhat.value = 0 }
++        }
++        outPrefs.edit().putInt("device2", _outDevice.value).putInt("mirror", _mirrorDevice.value).putInt("mirrorWhat", _mirrorWhat.value).apply()
++        applyOutput()
++        say(when (target) {
++            0 -> "Som geral só na controladora (USB)."
++            1 -> "Som geral só no alto-falante do aparelho."
++            else -> "Som geral na controladora e também no alto-falante do aparelho."
++        })
++    }
++
+     /** Segunda saída tocando junto ([id] 0 = desligada); [what] 0 = som geral, 1 = fone (pré-escuta). */
+     fun setMirror(id: Int, what: Int = _mirrorWhat.value) {
+         _mirrorDevice.value = id
+@@ -1907,6 +1932,31 @@
+         setDeck(deck) { it.copy(padMode = mode.coerceIn(0, 7), padsOpen = true, stemsOpen = false) }
+     }
+ 
++    /**
++     * PAD MODE da controladora: HOT CUE → LOOP → SAMPLE → EFEITO (os modos 0 a 3 dos pads da tela). Quem estiver em outro
++     * modo da tela (ROLL, SALTO…) volta ao primeiro.
++     */
++    fun cyclePadMode(deck: Int) {
++        val cur = _decks.value[deck].padMode
++        val next = if (cur in 0..2) cur + 1 else 0
++        setPadMode(deck, next)
++        say("Pads do deck ${deckName(deck)}: ${listOf("HOT CUE", "LOOP", "SAMPLE", "EFEITO (manobras)")[next]}.")
++    }
++
++    /** Pad físico [n] (0 a 3) de um deck: faz o que o modo dos pads daquele deck estiver mostrando. */
++    fun padFollow(deck: Int, n: Int) {
++        when (_decks.value[deck].padMode) {
++            0 -> hotcue(deck, n)
++            1 -> toggleLoop(deck, intArrayOf(1, 2, 4, 8)[n])
++            2 -> padPress((deck % 2) * 4 + n)
++            3 -> when (n) { 0 -> toggleSlip(deck); 1 -> toggleReverse(deck); 2 -> censor(deck); else -> matchKey(deck) }
++            4 -> roll(deck, floatArrayOf(0.125f, 0.25f, 0.5f, 1f)[n])
++            5 -> { val js = _jumpSize.value; beatJump(deck, intArrayOf(-js, -1, 1, js)[n]) }
++            6 -> when (n) { 0 -> nudgeGrid(deck, -1); 1 -> nudgeGrid(deck, 1); 2 -> downbeatHere(deck); else -> tapBpm(deck) }
++            7 -> slicePress(deck, n)
++        }
++    }
++
+     fun togglePads(deck: Int) {
+         setDeck(deck) { it.copy(padsOpen = !it.padsOpen, stemsOpen = false) }
+     }
+@@ -2580,7 +2630,7 @@
+     }
+     /** 4 = alinha o compasso inteiro (as duas grades têm confiança), 1 = só a batida. */
+     private fun syncUnit(me: DeckUi, other: DeckUi): Int =
+-        if (_barSync.value && me.bpmConfidence >= 0.45f && other.bpmConfidence >= 0.45f) 4 else 1
++        if (_barSync.value && me.bpmConfidence >= GRID_TRUST && other.bpmConfidence >= GRID_TRUST) 4 else 1
+ 
+     private fun alignToRef(deck: Int): Boolean {
+         val me = _decks.value[deck]
+@@ -3666,7 +3716,7 @@
+         if (best == Double.MAX_VALUE) {
+             say("SYNC não aplicado: andamentos muito diferentes (%.1f e %.1f BPM, mais de 50%% de pitch)%s. Confira o BPM com TAP ou ÷2/×2.".format(
+                 java.util.Locale.ROOT, me.bpm, targetBpm,
+-                if (me.bpmConfidence < 0.45f || other.bpmConfidence < 0.45f) " e a batida está incerta" else ""))
++                if (me.bpmConfidence < GRID_TRUST || other.bpmConfidence < GRID_TRUST) " e a batida está incerta" else ""))
+             return false
+         }
+         val newRate = (targetBpm / (me.bpm * factor)).toFloat()
+@@ -3693,7 +3743,7 @@
+             NativeEngine.nativeSeek(deck, target)
+             aligned = true
+         }
+-        val shaky = me.bpmConfidence < 0.45f || other.bpmConfidence < 0.45f
++        val shaky = me.bpmConfidence < GRID_TRUST || other.bpmConfidence < GRID_TRUST
+         say("Deck $name em %.1f BPM%s.%s".format(
+             java.util.Locale.ROOT, targetBpm, if (aligned) ", batida alinhada" else "",
+             if (shaky) " Atenção: a batida de uma das músicas está incerta (${Math.round(minOf(me.bpmConfidence, other.bpmConfidence) * 100)}%) e o alinhamento pode errar: confira com TAP." else "",
+@@ -4956,6 +5006,12 @@
+         val JUMP_SIZES = listOf(1, 2, 4, 8, 16, 32)
+         /** Abaixo disto o andamento detectado é tratado como "não detectado". */
+         const val MIN_BPM_CONFIDENCE = 0.3f
++        /**
++         * Confiança mínima da grade de batidas para o app misturar "na batida". Abaixo disso o aviso VERIFICAR mostra "batida incerta" e o AUTO DJ
++         * entra com eco, sem acertar andamento (antes o aviso valia 45% e o AUTO DJ só 28%: uma música com 37% era sincronizada
++         * mesmo com a grade em dúvida).
++         */
++        const val GRID_TRUST = 0.45f
+ 
+         fun deckName(deck: Int) = when (deck) { 0 -> "A"; 1 -> "B"; 2 -> "C"; else -> "D" }
+         /** Quantidade de decks (A, B, C, D). C fica no lado do A no crossfader e D no lado do B. */
+diff --git a/app/src/main/java/app/djfusion/midi/MidiCore.kt b/app/src/main/java/app/djfusion/midi/MidiCore.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiCore.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiCore.kt
+@@ -81,6 +81,8 @@
+             add(MidiTarget("d$d.brake", "FREIO do deck $n", false))
+             add(MidiTarget("d$d.backspin", "BACKSPIN do deck $n (o disco gira para trás e freia)", false))
+             add(MidiTarget("d$d.jogmode", "MODO do prato do deck $n (PRATO, BUSCA, GRADE, LOOP, FX, LISTA)", false))
++            add(MidiTarget("d$d.padmode", "PAD MODE do deck $n: troca o modo dos pads (HOT CUE, LOOP, SAMPLE, EFEITO)", false))
++            for (s in 1..4) add(MidiTarget("d$d.pp$s", "Pad $s do deck $n (faz o que o PAD MODE estiver mostrando: hot cue, loop, sample ou efeito)", false))
+             add(MidiTarget("d$d.jogshift", "Prato com SHIFT do deck $n: gire para BUSCA rápida", true, relative = true))
+         }
+         add(MidiTarget("xfade", "Crossfader", true))
+@@ -289,6 +291,8 @@
+ 
+ /** Instrução curta, em português simples, de como mexer na controladora para ensinar este controle. */
+ fun midiHowTo(t: MidiTarget): String = when {
++    t.id.endsWith(".padmode") -> "Aperte e solte o botão PAD MODE da controladora (o que troca HOT CUE, LOOP, SAMPLE e EFFECT)."
++    Regex("d\\d\\.pp\\d").matches(t.id) -> "Aperte o pad ${t.id.last()} do mesmo lado (mesmo modo de antes). Ele passa a fazer o que o PAD MODE estiver mostrando."
+     t.id.endsWith(".jogtouch") -> "Encoste o dedo no topo do prato e solte. Não gire."
+     t.relative -> "Gire o prato (ou o botão sem fim) devagar para a DIREITA, por uns 2 segundos."
+     t.id.endsWith(".tempo") -> "Empurre o fader de pitch devagar até o FIM do lado + (mais rápido)."
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -489,10 +489,24 @@
+             }
+             t.hold -> onControl(id, if (msg.pressed) 1f else 0f)
+             t.continuous -> onControl(id, if (map.relMode(id) == 2) 1f - msg.fraction else msg.fraction)
+-            else -> if (msg.pressed && !padEcho(id, msg.key)) onControl(id, 1f)
++            else -> if (msg.pressed && !padEcho(id, msg.key) && !buttonEcho(id)) onControl(id, 1f)
+         }
+     }
+ 
++    private val lastButtonAt = HashMap<String, Long>()
++    /**
++     * Botão que alterna (FONE, KEY-LOCK, SLIP…) e que a controladora anuncia duas vezes seguidas (aperto e soltura contados
++     * como dois apertos, ou "quique" do botão) ligava e desligava no mesmo instante: o botão só piscava. Um segundo aperto
++     * do mesmo botão em menos de 40 ms é eco.
++     */
++    private fun buttonEcho(id: String): Boolean {
++        val now = android.os.SystemClock.uptimeMillis()
++        val last = lastButtonAt[id]
++        if (last != null && now - last < 40) return true
++        lastButtonAt[id] = now
++        return false
++    }
++
+     private var lastPadAt = HashMap<Int, Long>()   // grupo do pad (deck) -> hora do último disparo
+     private var lastPadKey = HashMap<Int, Int>()
+     /**
+@@ -501,7 +515,7 @@
+      * Dois dedos em pads diferentes costumam levar mais que 30 ms; apertos de decks diferentes não se afetam.
+      */
+     private fun padEcho(id: String, key: Int): Boolean {
+-        val isPad = id.startsWith("pad") || Regex("d[0-3]\\.(hot\\d|hotdel\\d|loop\\d+|loopin|loopout|reloop|loopstart)").matches(id)
++        val isPad = id.startsWith("pad") || Regex("d[0-3]\\.(hot\\d|hotdel\\d|loop\\d+|loopin|loopout|reloop|loopstart|pp\\d)").matches(id)
+         if (!isPad) return false
+         val group = if (id.startsWith("pad")) (id.substring(3).toIntOrNull()?.minus(1) ?: 0) / 4 else id[1].digitToInt() and 1
+         val now = android.os.SystemClock.uptimeMillis()
+@@ -597,7 +611,7 @@
+             for (d in decks) for (k in listOf("eqhi", "eqmid", "eqlo", "filter", "vol", "tempo", "fxamt")) if (free("d$d.$k")) out.add("d$d.$k")
+             for (k in listOf("xfade", "master", "hpvol", "hpmix")) if (free(k)) out.add(k)
+         } else {
+-            for (d in decks) for (k in listOf("hot1", "hot2", "hot3", "hot4", "loop4", "pfl", "load", "sync", "keylock", "loopin", "loopout", "reloop", "bendup", "benddown")) {
++            for (d in decks) for (k in listOf("padmode", "pp1", "pp2", "pp3", "pp4", "hot1", "hot2", "hot3", "hot4", "loop4", "pfl", "load", "sync", "keylock", "loopin", "loopout", "reloop", "bendup", "benddown")) {
+                 if (free("d$d.$k")) out.add("d$d.$k")
+             }
+             for (p in 1..8) if (free("pad$p")) { out.add("pad$p"); break }
+@@ -612,7 +626,7 @@
+         val d = t.substring(0, 3)
+         val k = t.substring(3)
+         val fams = listOf(
+-            (1..8).map { "hot$it" }, (1..4).map { "hotdel$it" }, listOf("loop1", "loop2", "loop4", "loop8"),
++            (1..8).map { "hot$it" }, (1..4).map { "pp$it" }, (1..4).map { "hotdel$it" }, listOf("loop1", "loop2", "loop4", "loop8"),
+             listOf("loopin", "loopout", "reloop", "loopstart"), listOf("stemv", "stemd", "stemb", "stemm"),
+             listOf("bendup", "benddown"), listOf("keyup", "keydown"), listOf("jumpb", "jumpf"),
+         )
+@@ -660,7 +674,9 @@
+ 
+     /** Assistente só com os controles essenciais (o que toda controladora tem). */
+     @Volatile private var wizardEssential = false
+-    private fun wizardList(): List<String> = if (wizardEssential) MidiTargets.essentialOrder else MidiTargets.all.map { it.id }
++    /** Lista própria do assistente (ex.: só os pads e o PAD MODE); null = lista normal. */
++    @Volatile private var wizardCustom: List<String>? = null
++    private fun wizardList(): List<String> = wizardCustom ?: if (wizardEssential) MidiTargets.essentialOrder else MidiTargets.all.map { it.id }
+     /** Pulados nesta rodada do assistente (não voltam a ser pedidos). */
+     private val skipped = HashSet<String>()
+     private fun nextEmpty(): String? = wizardList().firstOrNull { map.keyOf(it) == null && it !in skipped }
+@@ -686,6 +702,7 @@
+     fun cancelLearn() { _learning.value = null; _wizard.value = false }
+     fun startWizard(essentialOnly: Boolean = false, preSkip: Collection<String> = emptyList()) {
+         wizardEssential = essentialOnly
++        wizardCustom = null
+         skipped.clear()
+         skipped.addAll(preSkip)
+         // Numark DJ2Go (a primeira, sem equalizador, filtro, pads nem efeitos): o assistente só pergunta o que ela tem
+@@ -700,6 +717,20 @@
+         val n = nextEmpty()
+         _wizard.value = n != null
+         _learning.value = n
++        _caught.value = ""
++        refreshProgress()
++    }
++    /**
++     * Assistente dos pads: para cada deck pede o botão PAD MODE e os pads 1 a 4. Os pads ensinados assim fazem o que o modo
++     * escolhido mostra (hot cue, loop, sample ou efeito), então valem para qualquer controladora, sem depender dos números de fábrica.
++     */
++    fun startPadWizard() {
++        wizardEssential = false
++        wizardCustom = listOf("d0.padmode", "d0.pp1", "d0.pp2", "d0.pp3", "d0.pp4", "d1.padmode", "d1.pp1", "d1.pp2", "d1.pp3", "d1.pp4")
++        skipped.clear()
++        val n = nextEmpty()
++        _wizard.value = n != null
++        _learning.value = n
+         _caught.value = ""
+         refreshProgress()
+     }
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1844,3 +1844,7 @@
+ 433f73e7	确认:清除资料库中所有歌曲
+ d2b87d86	取消:不删除任何内容
+ 3eda55d8	当前模式:
++c67d5c65	声音输出到哪里
++2e9ef468	设备
++d89d7e26	两者
++cbd7390e	学习 PAD MODE 和打击垫
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1844,3 +1844,7 @@
+ 433f73e7	Conferma: rimuovi tutti i brani dalla libreria
+ d2b87d86	Annulla: non cancellare nulla
+ 3eda55d8	MODALITÀ ATTUALE: 
++c67d5c65	DOVE ESCE IL SUONO
++2e9ef468	DISPOSITIVO
++d89d7e26	ENTRAMBI
++cbd7390e	INSEGNA PAD MODE E PAD
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1844,3 +1844,7 @@
+ 433f73e7	Confirm: remove all songs from the library
+ d2b87d86	Cancel: delete nothing
+ 3eda55d8	CURRENT MODE: 
++c67d5c65	WHERE THE SOUND GOES
++2e9ef468	DEVICE
++d89d7e26	BOTH
++cbd7390e	TEACH PAD MODE AND PADS
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1844,3 +1844,7 @@
+ 433f73e7	確認:ライブラリの全曲を削除
+ d2b87d86	キャンセル:何も削除しない
+ 3eda55d8	現在のモード:
++c67d5c65	音の出力先
++2e9ef468	本体
++d89d7e26	両方
++cbd7390e	PADモードとパッドを教える
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1844,3 +1844,7 @@
+ 433f73e7	Confirmer : retirer tous les morceaux de la bibliothèque
+ d2b87d86	Annuler : ne rien supprimer
+ 3eda55d8	MODE ACTUEL : 
++c67d5c65	OÙ SORT LE SON
++2e9ef468	APPAREIL
++d89d7e26	LES DEUX
++cbd7390e	APPRENDRE PAD MODE ET PADS
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1844,3 +1844,7 @@
+ 433f73e7	Confirmar: quitar todas las canciones de la biblioteca
+ d2b87d86	Cancelar: no borrar nada
+ 3eda55d8	MODO ACTUAL: 
++c67d5c65	DÓNDE SALE EL SONIDO
++2e9ef468	DISPOSITIVO
++d89d7e26	LOS DOS
++cbd7390e	ENSEÑAR PAD MODE Y PADS

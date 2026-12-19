@@ -1,0 +1,436 @@
+diff --git a/app/src/test/java/app/djfusion/MidiTest.kt b/app/src/test/java/app/djfusion/MidiTest.kt
+--- a/app/src/test/java/app/djfusion/MidiTest.kt
++++ b/app/src/test/java/app/djfusion/MidiTest.kt
+@@ -22,6 +22,21 @@
+         return out
+     }
+ 
++    @Test fun reconheceControladorasPeloNomeDeVariosJeitos() {
++        fun pr(n: String, f: String) = app.djfusion.midi.MidiPresets.Preset(n, f, emptyMap(), emptyMap())
++        val lista = listOf(pr("Numark Party Mix Live / Party Mix II", "Numark-Party-Mix-Live"), pr("Numark DJ2Go", "Numark-DJ2Go"))
++        val m = { s: String -> app.djfusion.midi.MidiPresets.matchIn(lista, s)?.name }
++        for (n in listOf("Party Mix Live", "Numark Party Mix Live", "Numark Party Mix Live MIDI 1", "PARTY MIX II", "Numark Party Mix", "Party-Mix-Live Numark"))
++            assertEquals(n, "Numark Party Mix Live / Party Mix II", m(n))
++        for (n in listOf("DJ2Go", "Numark DJ2GO", "DJ2GO MIDI 1", "Numark DJ2Go USB"))
++            assertEquals(n, "Numark DJ2Go", m(n))
++        assertEquals(null, m("DJ2GO2 Touch"))   // tem mapa de fábrica próprio, nunca o da DJ2Go
++        assertEquals(null, m("USB MIDI Device"))
++        assertTrue(app.djfusion.midi.Dj2go2Touch.matches("Numark DJ2GO2 Touch"))
++        assertTrue(app.djfusion.midi.Dj2go2Touch.matches("DJ 2 GO 2-Touch"))
++        assertTrue(!app.djfusion.midi.Dj2go2Touch.matches("Numark DJ2Go"))
++    }
++
+     @Test fun notaApertada() {
+         val m = parse(0x90, 60, 100)
+         assertEquals(1, m.size)
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -431,6 +431,8 @@
+                 "SUAVE" to "Crossfader suave: transições longas sem buraco no volume",
+                 "MIXAGEM" to "Crossfader mixagem: as duas músicas cheias no meio",
+                 "CORTE" to "Crossfader corte: abre logo no começo do curso, para scratch",
++                "LINEAR" to "Crossfader linear: o volume sobe e desce em linha reta",
++                "RÁPIDA" to "Crossfader rápida: abre em um trecho curto do curso, com subida suave",
+             ),
+             curve,
+         ) { vm.setXfCurve(it) }
+@@ -751,6 +753,18 @@
+             )
+         }
+     }
++    var showTerms by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
++    Panel("AVISOS IMPORTANTES") {
++        Text(
++            "Este é um aplicativo de DJ que funciona com a maioria das controladoras MIDI e permite criar o seu próprio mapeamento. " +
++                "Não é possível garantir o mapeamento perfeito de todas as controladoras existentes: se algum controle não responder, use MAPEAR em CONTROLADORA.",
++            color = Metal.Text, fontSize = 13.sp,
++        )
++        ChoiceRow(listOf((if (showTerms) "ESCONDER OS AVISOS" else "LER TODOS OS AVISOS") to "Mostrar ou esconder os avisos de uso e responsabilidade"), -1) { showTerms = !showTerms }
++        if (showTerms) {
++            for (s in LEGAL_NOTICES) Text(s, color = Metal.TextMuted, fontSize = 12.sp, lineHeight = 16.sp)
++        }
++    }
+     val upd by vm.updateStatus.collectAsStateWithLifecycle()
+     val ready by vm.updateReady.collectAsStateWithLifecycle()
+     Panel("ATUALIZAÇÕES") {
+@@ -896,3 +910,14 @@
+         }
+     }
+ }
++
++/** Avisos de uso e responsabilidade mostrados em Ajustes › Sobre. Texto a revisar com advogado antes da publicação. */
++private val LEGAL_NOTICES = listOf(
++    "COMPATIBILIDADE: o app é oferecido para a maioria das controladoras e fones, mas não garante o funcionamento perfeito de todos os modelos, versões, cabos, celulares e tablets. Marcas e nomes (Numark, Pioneer DJ, Denon, Android, Google e outros) pertencem a seus donos e aparecem só para dizer com qual equipamento o app conversa; não há vínculo, apoio nem aprovação deles.",
++    "AUDIÇÃO: som alto por muito tempo pode causar perda de audição permanente. Comece com o volume baixo, principalmente em fones de ouvido, e faça pausas.",
++    "SEUS ARQUIVOS E DIREITOS AUTORAIS: o app não fornece músicas. Você é o responsável por ter o direito de usar e tocar as músicas que importa, inclusive em festas e eventos públicos (por exemplo, a cobrança de direitos autorais). O app não quebra proteções de cópia.",
++    "USO AO VIVO: o app é entregue \"como está\". Antes de eventos importantes, teste todo o equipamento e tenha um plano reserva (outro aparelho, lista de músicas ou som de emergência). Nos limites da lei, o autor não responde por perdas de lucros, eventos ou arquivos causadas por falhas, travamentos, quedas de bateria ou incompatibilidades; isto não retira os direitos que a lei do consumidor garante a você.",
++    "STEMS POR INTELIGÊNCIA ARTIFICIAL: a separação de voz, bateria e baixo é aproximada e pode deixar restos de outros instrumentos ou ruídos. Os resultados dependem da música e do aparelho.",
++    "EFEITOS VISUAIS: telas com luzes, ondas e skins animados podem incomodar pessoas sensíveis a luz piscando. Se sentir mal-estar, desligue os efeitos em Ajustes › Aparência e procure orientação médica.",
++    "PRIVACIDADE: suas músicas, gravações e ajustes ficam no seu aparelho. O app não tem conta nem anúncios. A internet é usada apenas para a verificação de atualização e, se você pedir, para baixar modelos opcionais. Você pode apagar os dados do app a qualquer momento pelas configurações do Android.",
++)
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1078,6 +1078,7 @@
+     val hpLevel by vm.hpLevel.collectAsStateWithLifecycle()
+     val hpMix by vm.hpMix.collectAsStateWithLifecycle()
+     val cross by vm.crossfader.collectAsStateWithLifecycle()
++    val xfc by vm.xfCurve.collectAsStateWithLifecycle()
+     val ly by vm.layers.collectAsStateWithLifecycle()
+     Column(
+         modifier.brushedBlack().padding(horizontal = 8.dp, vertical = 5.dp),
+@@ -1120,7 +1121,10 @@
+         Column(Modifier.fillMaxWidth().height(TRANSPORT_HEIGHT)) {
+             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                 Text("A", color = Metal.DeckA, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+-                Text("CROSSFADER", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
++                Text(
++                    "CROSSFADER · ${listOf("SUAVE", "MIXAGEM", "CORTE", "LINEAR", "RÁPIDA")[xfc.coerceIn(0, 4)]}", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
++                    modifier = Modifier.clickable { vm.setXfCurve((xfc + 1) % 5) }.semantics { contentDescription = "Curva do crossfader: toque para trocar" },
++                )
+                 Text("B", color = Metal.DeckB, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+             }
+             MetalFader(
+@@ -1264,6 +1268,7 @@
+ @Composable
+ private fun LiveVisual(vm: AppViewModel, la: Int, lb: Int, decks: List<DeckUi>, live: State<LiveUi>) {
+     val cross by vm.crossfader.collectAsStateWithLifecycle()
++    val xfc by vm.xfCurve.collectAsStateWithLifecycle()
+     val vols by vm.volumes.collectAsStateWithLifecycle()
+     val nameA = AppViewModel.deckName(la)
+     val nameB = AppViewModel.deckName(lb)
+@@ -1325,7 +1330,10 @@
+                 }
+                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                     Text("A", color = Metal.DeckA, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+-                    Text("CROSSFADER", color = InoxMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
++                    Text(
++                        "CROSSFADER · ${listOf("SUAVE", "MIXAGEM", "CORTE", "LINEAR", "RÁPIDA")[xfc.coerceIn(0, 4)]}", color = InoxMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
++                    modifier = Modifier.clickable { vm.setXfCurve((xfc + 1) % 5) }.semantics { contentDescription = "Curva do crossfader: toque para trocar" },
++                )
+                     Text("B", color = Metal.DeckB, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                 }
+                 Row(Modifier.fillMaxWidth().height(60.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -1020,8 +1020,10 @@
+                 kotlin.math.max(0.0, Math.round((manualIn - dn.firstBeatFrame) / nBeat).toDouble())
+             } else if (drop > entryBeats) {
+                 (drop - entryBeats).toDouble()                    // o drop da que entra cai exatamente no fim da mixagem
+-            } else kotlin.math.max(introBeats, floor((groove - entryBeats) / 4.0) * 4.0)
+-            val startBeat = base + (if (manualIn >= 0) 0.0 else (((refIdx % 4) + 4) % 4).toDouble())
++            } else kotlin.math.max(kotlin.math.ceil(introBeats / 8.0) * 8.0, floor((groove - entryBeats) / 8.0) * 8.0)   // frase de 8 batidas (antes, 4)
++            // a entrada cai na mesma posição da FRASE (8 batidas) em que a que sai está, não só no mesmo compasso
++            val phrase = if (manualIn < 0 && drop <= entryBeats) 8 else 4
++            val startBeat = base + (if (manualIn >= 0) 0.0 else (((refIdx % phrase) + phrase) % phrase).toDouble())
+             NativeEngine.nativePlaySynced(
+                 other, cur, dc.firstBeatFrame.toDouble(), refBeat, dn.firstBeatFrame.toDouble(), nBeat, startBeat,
+             )
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -415,7 +415,7 @@
+         if (id == "master") { setMaster(v); return }
+         if (id == "autodj") { autoDj.toggle(); return }
+         if (id == "automixnow") { autoDj.mixNow(); return }
+-        if (id.startsWith("pad")) { padPress(id.substring(3).toInt() - 1); return }
++        if (id.startsWith("pad")) { val n = id.substring(3).toInt() - 1; if (v > 0.5f) syncPadMode(n / 4, 2); padPress(n); return }
+         if (id.startsWith("macro")) { if (v > 0.5f) runMacro(id.substring(5).toIntOrNull() ?: 0); return }
+         if (id == "hpvol") { setHeadphoneLevel(v); return }
+         if (id == "hpmix") { setHeadphoneMix(v); return }
+@@ -423,6 +423,11 @@
+         if (id == "browsepush") { browsePush(); return }
+         val deck = layerDeck(id[1].digitToInt())   // o prato 1 comanda o deck A ou C; o 2, o B ou D
+         val k = id.substring(3)
++        // o modo da controladora (PAD MODE) manda: a tela dos pads acompanha, sem abrir o painel nem fechar os stems
++        if (v > 0.5f) when {
++            k.matches(Regex("hot[1-4]")) -> syncPadMode(deck, 0)
++            k.matches(Regex("loop[1248]")) -> syncPadMode(deck, 1)
++        }
+         when {
+             k == "padmode" -> cyclePadMode(deck)
+             k.matches(Regex("pp[1-4]")) -> padFollow(deck, k.substring(2).toInt() - 1)
+@@ -1960,6 +1965,11 @@
+         }
+     }
+ 
++    private fun syncPadMode(deck: Int, mode: Int) {
++        val d = _decks.value.getOrNull(deck) ?: return
++        if (d.padsOpen && d.padMode != mode && d.padMode in 0..2) setDeck(deck) { it.copy(padMode = mode) }
++    }
++
+     fun togglePads(deck: Int) {
+         setDeck(deck) { it.copy(padsOpen = !it.padsOpen, stemsOpen = false) }
+     }
+@@ -2830,7 +2840,13 @@
+     private val _neural = MutableStateFlow(NeuralUi(ready = NeuralStems.isReady(app), on = outPrefs.getBoolean("neural_stems", true)))
+     val neural: StateFlow<NeuralUi> = _neural.asStateFlow()
+ 
+-    init { startLibraryPreSeparation() }
++    init {
++        startLibraryPreSeparation()
++        // o modelo de IA dos stems já vem no APK: na primeira abertura só copia para a pasta do app (sem baixar nada)
++        if (!_neural.value.ready) viewModelScope.launch(Dispatchers.IO) {
++            if (NeuralStems.installBundled(getApplication<Application>())) _neural.update { it.copy(ready = true, msg = "Modelo de IA pronto (já vinha no app).") }
++        }
++    }
+ 
+     init {
+         // baixa o modelo sozinho, uma vez, em segundo plano, só em Wi-Fi (rede sem tarifa por dados); no emulador de teste não
+@@ -3070,16 +3086,18 @@
+         say(if (_vinyl.value) "Modo VINIL: tocar no disco faz scratch; a borda empurra." else "Modo VINIL desligado: o prato só empurra e segura a música.")
+     }
+ 
+-    private val _xfCurve = MutableStateFlow(outPrefs.getInt("xf_curve", 0).coerceIn(0, 2))
++    private val _xfCurve = MutableStateFlow(outPrefs.getInt("xf_curve", 0).coerceIn(0, 4))
+     /** Curva do crossfader: 0 SUAVE (mixagem longa), 1 MIXAGEM (os dois cheios no meio), 2 CORTE (scratch). */
+     val xfCurve: StateFlow<Int> = _xfCurve.asStateFlow()
+     fun setXfCurve(c: Int) {
+-        _xfCurve.value = c.coerceIn(0, 2)
++        _xfCurve.value = c.coerceIn(0, 4)
+         outPrefs.edit().putInt("xf_curve", _xfCurve.value).apply()
+         NativeEngine.nativeSetCrossfaderCurve(_xfCurve.value)
+         say(when (_xfCurve.value) {
+             0 -> "Crossfader SUAVE: transições longas, sem buraco no volume."
+             1 -> "Crossfader MIXAGEM: as duas músicas cheias no meio."
++            3 -> "Crossfader LINEAR: o volume sobe e desce em linha reta."
++            4 -> "Crossfader RÁPIDA: abre em um trecho curto do curso, com subida suave."
+             else -> "Crossfader CORTE: abre logo no começo do curso (scratch)."
+         })
+     }
+diff --git a/app/src/main/java/app/djfusion/midi/MidiCore.kt b/app/src/main/java/app/djfusion/midi/MidiCore.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiCore.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiCore.kt
+@@ -236,7 +236,8 @@
+     fun note(ch: Int, n: Int) = (0x90 shl 16) or (ch shl 8) or n
+     fun cc(ch: Int, n: Int) = (0xB0 shl 16) or (ch shl 8) or n
+ 
+-    fun matches(deviceName: String): Boolean = deviceName.contains("DJ2GO2", ignoreCase = true)
++    // "DJ2GO2 Touch", "DJ2GO2-Touch", "DJ 2 GO 2": o Android escreve o nome de jeitos diferentes conforme a versão e a porta
++    fun matches(deviceName: String): Boolean = deviceName.lowercase().filter { it.isLetterOrDigit() }.contains("dj2go2")
+ 
+     /**
+      * controle do app -> (chave MIDI, modo: jog 0 = complemento de dois).
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -93,6 +93,13 @@
+         return p.getString(MidiDeviceInfo.PROPERTY_PRODUCT) ?: p.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "Dispositivo MIDI"
+     }
+ 
++    /** Texto para reconhecer a controladora: modelo + nome + fabricante (alguns celulares só preenchem um deles). */
++    private fun matchText(info: MidiDeviceInfo): String {
++        val p = info.properties
++        return listOfNotNull(p.getString(MidiDeviceInfo.PROPERTY_PRODUCT), p.getString(MidiDeviceInfo.PROPERTY_NAME), p.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER))
++            .distinct().joinToString(" ")
++    }
++
+     private fun refreshDevices() {
+         val m = manager ?: return
+         _devices.value = m.devices.filter { it.outputPortCount > 0 }.map { name(it) }
+@@ -105,7 +112,7 @@
+             opening.remove(info.id)
+             if (device == null) return@openDevice
+             open[info.id] = device
+-            val isDj2go2 = Dj2go2Touch.matches(name(info))
++            val isDj2go2 = Dj2go2Touch.matches(matchText(info))
+             // DJ2GO2 Touch: o mapa de fábrica é reaplicado toda vez que ela liga (um ENSINAR errado não estraga
+             // o prato, o tempo nem os pads); controles extras ensinados pelo DJ continuam valendo
+             if (isDj2go2) {
+@@ -160,6 +167,19 @@
+                         if (map.keyOf("hpvol") == null && map.targetOf(PML_HPVOL_KEY) == null) map.assign("hpvol", PML_HPVOL_KEY)
+                         prefs.edit().putBoolean("pml_hp_v1_$devKey", true).apply()
+                     }
++                    // 3.7.167: mapa guardado incompleto (ensinou só uns controles, ou o mapa pronto ganhou controles novos):
++                    // completa UMA vez com o que o mapa pronto desta controladora traz e ainda está livre
++                    MidiPresets.match(context, matchText(info))?.let { p ->
++                        if ((pn.isEmpty() || pn == p.name) && !prefs.getBoolean("merge_v1_$devKey", false)) {
++                            var added = 0
++                            for ((t, k) in p.map) {
++                                if (p.name.contains("Party Mix Live") && t in PML_UNCONFIRMED) continue
++                                if (map.keyOf(t) == null && map.targetOf(k) == null) { map.assign(t, k); added++ }
++                            }
++                            prefs.edit().putBoolean("merge_v1_$devKey", true).apply()
++                            if (added > 0) note("mapa guardado completado com $added controles do mapa pronto de ${p.name}")
++                        }
++                    }
+                     _preset.value = pn
+                     prefs.edit().putString("preset", pn).apply()
+                     save(); cancelLearn()
+@@ -167,7 +187,7 @@
+                     onPresetApplied(pn.ifEmpty { name(info) }, map.count())
+                     if (redoPml) { _newDevice.value = name(info); onUnknownDevice(name(info)) }
+                 } else {
+-                    MidiPresets.match(context, name(info))?.let { p -> applyPreset(p) }
++                    MidiPresets.match(context, matchText(info))?.let { p -> applyPreset(p) }
+                         ?: run {
+                             _newDevice.value = name(info)
+                             onUnknownDevice(name(info))
+diff --git a/app/src/main/java/app/djfusion/midi/MidiPresets.kt b/app/src/main/java/app/djfusion/midi/MidiPresets.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiPresets.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiPresets.kt
+@@ -60,12 +60,30 @@
+     private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+ 
+     /** Mapa pronto que combina com o nome do aparelho (o mais específico), ou null. */
+-    fun match(context: Context, deviceName: String): Preset? {
++    fun match(context: Context, deviceName: String): Preset? = matchIn(all(context), deviceName)
++
++    /** Apelidos conhecidos: o Android informa o nome de jeitos diferentes (com marca, sem marca, com "MIDI 1" no fim, versão II…). */
++    private val ALIASES = listOf(
++        "partymix" to "Party Mix Live",      // Party Mix Live, Party Mix II, Party Mix
++        "dj2go" to "Numark DJ2Go",           // só vale se não for DJ2GO2 (tratado abaixo)
++    )
++
++    /** Parte pura (sem Context) de [match]: escolhe entre [presets] o que combina com o texto do aparelho. */
++    fun matchIn(presets: List<Preset>, deviceName: String): Preset? {
+         val dev = norm(deviceName)
+         if (dev.length < 3) return null
++        if (!dev.contains("dj2go2")) {   // a DJ2GO2 Touch tem mapa de fábrica próprio; nunca recebe o da DJ2Go
++            for ((alias, presetName) in ALIASES) {
++                if (dev.contains(alias)) presets.firstOrNull { it.name.contains(presetName, ignoreCase = true) }?.let { return it }
++            }
++        }
++        return matchByName(presets, dev)
++    }
++
++    private fun matchByName(presets: List<Preset>, dev: String): Preset? {
+         var best: Preset? = null
+         var bestLen = 0
+-        for (p in all(context)) {
++        for (p in presets) {
+             for (cand in listOf(p.name, p.file)) {
+                 val c = norm(cand)
+                 // o nome do aparelho costuma ser o modelo sem a marca ("DDJ-400"); o mapa tem marca + modelo
+diff --git a/app/src/main/java/app/djfusion/audio/NeuralStems.kt b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+--- a/app/src/main/java/app/djfusion/audio/NeuralStems.kt
++++ b/app/src/main/java/app/djfusion/audio/NeuralStems.kt
+@@ -27,6 +27,28 @@
+ 
+     fun isReady(ctx: Context): Boolean = NAMES.all { file(ctx, it).let { f -> f.isFile && f.length() in MIN_BYTES..MAX_BYTES } }
+ 
++    /** O modelo já vem dentro do APK (assets/modelos/spleeter4, posto na montagem). Copia para a pasta do app uma vez.
++     *  Devolve true se o modelo ficou pronto. Bloqueia: chame fora da thread principal. */
++    fun installBundled(ctx: Context): Boolean {
++        if (isReady(ctx)) return true
++        return try {
++            val am = ctx.assets
++            val have = am.list("modelos/spleeter4")?.toSet() ?: return false
++            if (!NAMES.all { "$it.fp16.onnx" in have }) return false
++            val dir = modelDir(ctx)
++            dir.mkdirs()
++            for (name in NAMES) {
++                val dest = file(ctx, name)
++                if (dest.isFile && dest.length() in MIN_BYTES..MAX_BYTES) continue
++                val part = File(dir, "$name.fp16.onnx.part")
++                am.open("modelos/spleeter4/$name.fp16.onnx").use { ins -> part.outputStream().use { ins.copyTo(it, 256 * 1024) } }
++                if (part.length() !in MIN_BYTES..MAX_BYTES) { part.delete(); return false }
++                if (!part.renameTo(dest)) { part.delete(); return false }
++            }
++            isReady(ctx)
++        } catch (_: Throwable) { false }
++    }
++
+     fun modelBytes(ctx: Context): Long = NAMES.sumOf { file(ctx, it).let { f -> if (f.isFile) f.length() else 0L } }
+ 
+     fun delete(ctx: Context) {
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1856,3 +1856,8 @@
+ 44aa0703	耳机试听
+ d14b3826	耳机试听中
+ 3a94a6db	发送到主输出
++fd267f35	线性
++13549032	快速
++65201cc5	重要声明
++e2704ba1	隐藏声明
++49adac9c	阅读全部声明
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1856,3 +1856,8 @@
+ 44aa0703	PROVA IN CUFFIA
+ d14b3826	PROVA IN CUFFIA…
+ 3a94a6db	INVIA ALL'AUDIO
++fd267f35	LINEARE
++13549032	VELOCE
++65201cc5	AVVISI IMPORTANTI
++e2704ba1	NASCONDI GLI AVVISI
++49adac9c	LEGGI TUTTI GLI AVVISI
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1856,3 +1856,8 @@
+ 44aa0703	PREVIEW IN HEADPHONES
+ d14b3826	PREVIEWING IN HEADPHONES
+ 3a94a6db	SEND TO MAIN OUT
++fd267f35	LINEAR
++13549032	FAST
++65201cc5	IMPORTANT NOTICES
++e2704ba1	HIDE NOTICES
++49adac9c	READ ALL NOTICES
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1856,3 +1856,8 @@
+ 44aa0703	ヘッドホンで試聴
+ d14b3826	ヘッドホンで試聴中
+ 3a94a6db	メインへ送る
++fd267f35	リニア
++13549032	高速
++65201cc5	重要なお知らせ
++e2704ba1	お知らせを隠す
++49adac9c	お知らせをすべて読む
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1856,3 +1856,8 @@
+ 44aa0703	ÉCOUTER AU CASQUE
+ d14b3826	ÉCOUTE AU CASQUE
+ 3a94a6db	ENVOYER AU SON
++fd267f35	LINÉAIRE
++13549032	RAPIDE
++65201cc5	AVIS IMPORTANTS
++e2704ba1	MASQUER LES AVIS
++49adac9c	LIRE TOUS LES AVIS
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1856,3 +1856,8 @@
+ 44aa0703	ENSAYAR EN AURICULARES
+ d14b3826	ENSAYANDO EN AURICULARES
+ 3a94a6db	ENVIAR AL SONIDO
++fd267f35	LINEAL
++13549032	RÁPIDA
++65201cc5	AVISOS IMPORTANTES
++e2704ba1	OCULTAR AVISOS
++49adac9c	LEER TODOS LOS AVISOS
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -173,7 +173,7 @@
+ }
+ 
+ void Engine::setCrossfaderCurve(int curve) {
+-  Cmd c; c.type = CmdType::XfCurve; c.i = (curve >= 0 && curve <= 2) ? curve : 0;
++  Cmd c; c.type = CmdType::XfCurve; c.i = (curve >= 0 && curve <= 4) ? curve : 0;
+   send(c);
+ }
+ 
+@@ -852,6 +852,13 @@
+       } else if (xCurve_ == 2) {   // corte: abre logo no começo do curso (scratch)
+         xgC_[0] = std::min(1.f, (1.f - xSm_) / 0.04f);
+         xgC_[1] = std::min(1.f, xSm_ / 0.04f);
++      } else if (xCurve_ == 3) {   // linear: o volume de cada lado sobe e desce em linha reta (some um pouco no meio)
++        xgC_[0] = 1.f - xSm_;
++        xgC_[1] = xSm_;
++      } else if (xCurve_ == 4) {   // rápida: abre em ~12% do curso, ainda com subida suave (meio-termo entre MIXAGEM e CORTE)
++        const float a = std::min(1.f, (1.f - xSm_) / 0.12f), b = std::min(1.f, xSm_ / 0.12f);
++        xgC_[0] = a * a * (3.f - 2.f * a);
++        xgC_[1] = b * b * (3.f - 2.f * b);
+       } else {
+         xgC_[0] = std::cos(xSm_ * kHalfPi);
+         xgC_[1] = std::sin(xSm_ * kHalfPi);

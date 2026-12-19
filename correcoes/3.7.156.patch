@@ -1,0 +1,183 @@
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -363,8 +363,24 @@
+                 "ÂMBAR" to "Ondas em tons de âmbar: graves laranja, agudos dourados",
+                 "AZUL E LARANJA" to "Ondas azuis nos graves, laranja nos médios e brancas nos agudos, como nos apps de DJ de celular",
+             ),
+-            if (DisplayPrefs.waveStyle >= 3) DisplayPrefs.waveStyle - 3 else -1,
++            if (DisplayPrefs.waveStyle in 3..5) DisplayPrefs.waveStyle - 3 else -1,
+         ) { DisplayPrefs.waveStyle = 3 + it }
++        ChoiceRow(
++            listOf(
++                "BRANCO" to "Ondas brancas: graves cinza, agudos brancos puros",
++                "GELO" to "Ondas em branco gelado: graves azul acinzentado, agudos quase brancos",
++                "VERDE" to "Ondas em tons de verde: graves verde escuro, agudos verde claro",
++            ),
++            if (DisplayPrefs.waveStyle in 6..8) DisplayPrefs.waveStyle - 6 else -1,
++        ) { DisplayPrefs.waveStyle = 6 + it }
++        ChoiceRow(
++            listOf(
++                "VERDE E AMARELO" to "Ondas verdes nos graves e amarelas nos médios e agudos",
++                "ROXO E ROSA" to "Ondas roxas nos graves, rosa nos médios e rosa claro nos agudos",
++                "FOGO" to "Ondas vermelhas nos graves, laranja nos médios e amarelo claro nos agudos",
++            ),
++            if (DisplayPrefs.waveStyle >= 9) DisplayPrefs.waveStyle - 9 else -1,
++        ) { DisplayPrefs.waveStyle = 9 + it }
+         Text("Em todas as cores: quanto mais claro, mais agudo (pratos, vozes); mais escuro e cheio, mais grave (bumbo, baixo).", color = Metal.TextMuted, fontSize = 12.sp)
+     }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -482,6 +482,17 @@
+  * 0 VERMELHO (graves vermelho escuro, médios vermelho vivo, agudos rosado quase branco),
+  * 1 CINZA (grafite aos graves, prata aos agudos), 2 ESPECTRO (vermelho/verde/azul, como antes).
+  */
++/** Mistura duas cores ARGB (k de 0 a 1). */
++private fun mixArgb(a: Int, b: Int, k: Float): Int {
++    val u = k.coerceIn(0f, 1f)
++    fun ch(sh: Int) = (((a shr sh and 0xFF) * (1f - u)) + ((b shr sh and 0xFF) * u)).toInt()
++    return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
++}
++
++/** Degradê de três cores: graves (t=0), médios (t=0,5), agudos (t=1). */
++private fun grad3(t: Float, low: Long, mid: Long, high: Long): Int =
++    if (t <= 0.5f) mixArgb(low.toInt(), mid.toInt(), t / 0.5f) else mixArgb(mid.toInt(), high.toInt(), (t - 0.5f) / 0.5f)
++
+ private fun specColors(style: Int): IntArray = IntArray(SPEC_N) { i ->
+     val t = i / (SPEC_N - 1f)
+     when (style) {
+@@ -499,6 +510,12 @@
+             val blue = 0xFF0B4FE6.toInt(); val orange = 0xFFE88A0C.toInt(); val cream = 0xFFFFF1DC.toInt()
+             if (t <= 0.12f) blue else if (t <= 0.53f) mix(blue, orange, (t - 0.12f) / 0.41f) else mix(orange, cream, (t - 0.53f) / 0.41f)
+         }
++        6 -> grad3(t, 0xFF7F878F, 0xFFC9CED3, 0xFFFFFFFF)     // branco: graves cinza, agudos brancos
++        7 -> grad3(t, 0xFF4F7396, 0xFFA9D2F2, 0xFFFFFFFF)     // gelo: azul acinzentado até branco
++        8 -> grad3(t, 0xFF0B6B3A, 0xFF3DDC84, 0xFFE6FFE9)     // verde
++        9 -> grad3(t, 0xFF0E8F3F, 0xFFE8D80C, 0xFFFFFBD0)     // verde e amarelo
++        10 -> grad3(t, 0xFF4A1FA8, 0xFFE23FA0, 0xFFFFE0F0)    // roxo e rosa
++        11 -> grad3(t, 0xFF9E0B0B, 0xFFFF8A00, 0xFFFFF3C4)    // fogo
+         else -> android.graphics.Color.HSVToColor(floatArrayOf(354f + 14f * t, 0.97f - 0.72f * t * t, 0.50f + 0.50f * kotlin.math.sqrt(t)))
+     }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2987,7 +2987,7 @@
+         DisplayPrefs.keyLetters = outPrefs.getBoolean("key_letters", false)
+         DisplayPrefs.keyOpen = outPrefs.getBoolean("key_open", false)
+         DisplayPrefs.remaining = outPrefs.getBoolean("remaining", false)
+-        DisplayPrefs.waveStyle = outPrefs.getInt("wave_style", 5).coerceIn(0, 5)
++        DisplayPrefs.waveStyle = outPrefs.getInt("wave_style", 5).coerceIn(0, 11)
+         DisplayPrefs.waveType = outPrefs.getInt("wave_type", 0).coerceIn(0, 5)
+         viewModelScope.launch {
+             androidx.compose.runtime.snapshotFlow { listOf(if (DisplayPrefs.keyLetters) 1 else 0, if (DisplayPrefs.remaining) 1 else 0, DisplayPrefs.waveStyle, DisplayPrefs.waveType, if (DisplayPrefs.keyOpen) 1 else 0) }
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1797,3 +1797,14 @@
+ 8ec219d8	应用推荐设置
+ 43a3f018	应用AUTO DJ推荐设置
+ 842ab7ea	将AUTO DJ设为已知最佳配置:自动风格与时长、调性匹配、副驾驶、速度渐变、防冲突,并开启规划器和峰值限制器。多段和声码器保持关闭(会改变音色,喜欢再开)。
++d51a493a	白
++eb79acbb	冰蓝
++2020a0b9	绿
++c6b54509	紫与粉
++bda697c3	火焰
++91bfadbc	白色波形:低频灰色,高频纯白
++7799a364	冰白波形:低频灰蓝,高频近白
++fd6868a3	绿色波形:低频深绿,高频浅绿
++a2b1f177	低频绿色,中高频黄色
++49557a6c	低频紫色,中频粉色,高频浅粉
++92e8307e	低频红色,中频橙色,高频浅黄
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1797,3 +1797,14 @@
+ 8ec219d8	APPLICA LE IMPOSTAZIONI CONSIGLIATE
+ 43a3f018	Applica le impostazioni consigliate dell'AUTO DJ
+ 842ab7ea	Imposta l'AUTO DJ sulla migliore configurazione nota: stile e durata automatici, tonalità, copilota, fusione del tempo, anti-scontro, PIANIFICATORE e LIMITATORE DI PICCO attivi. MULTIBANDA e VOCODER restano spenti (cambiano il timbro; attivali se ti piacciono).
++d51a493a	BIANCO
++eb79acbb	GHIACCIO
++2020a0b9	VERDE
++c6b54509	VIOLA E ROSA
++bda697c3	FUOCO
++91bfadbc	Onde bianche: bassi grigi, alti bianco puro
++7799a364	Onde bianco ghiaccio: bassi blu grigiastro, alti quasi bianchi
++fd6868a3	Onde verdi: bassi verde scuro, alti verde chiaro
++a2b1f177	Bassi verdi, medi e alti gialli
++49557a6c	Bassi viola, medi rosa e alti rosa chiaro
++92e8307e	Bassi rossi, medi arancioni e alti giallo chiaro
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1797,3 +1797,14 @@
+ 8ec219d8	APPLY RECOMMENDED SETTINGS
+ 43a3f018	Apply the recommended AUTO DJ settings
+ 842ab7ea	Puts AUTO DJ in the best known setup: automatic style and length, key matching, co-pilot, tempo blend, anti-clash, PLANNER and PEAK LIMITER on. MULTIBAND and VOCODER stay off (they change the timbre; turn them on if you like them).
++d51a493a	WHITE
++eb79acbb	ICE
++2020a0b9	GREEN
++c6b54509	PURPLE AND PINK
++bda697c3	FIRE
++91bfadbc	White waves: gray lows, pure white highs
++7799a364	Icy white waves: grayish-blue lows, almost white highs
++fd6868a3	Green waves: dark green lows, light green highs
++a2b1f177	Green lows, yellow mids and highs
++49557a6c	Purple lows, pink mids and light pink highs
++92e8307e	Red lows, orange mids and light yellow highs
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1797,3 +1797,14 @@
+ 8ec219d8	おすすめ設定を適用
+ 43a3f018	AUTO DJのおすすめ設定を適用
+ 842ab7ea	AUTO DJを最適な設定にします:スタイルと長さは自動、キー調整、コパイロット、テンポブレンド、衝突回避、プランナーとピークリミッターをオン。マルチバンドとボコーダーはオフのまま(音色が変わるので好みでオン)。
++d51a493a	ホワイト
++eb79acbb	アイス
++2020a0b9	グリーン
++c6b54509	パープル&ピンク
++bda697c3	ファイア
++91bfadbc	白い波形:低音はグレー、高音は純白
++7799a364	アイスホワイトの波形:低音は灰青、高音はほぼ白
++fd6868a3	グリーンの波形:低音は濃い緑、高音は明るい緑
++a2b1f177	低音は緑、中高音は黄色
++49557a6c	低音は紫、中音はピンク、高音は淡いピンク
++92e8307e	低音は赤、中音はオレンジ、高音は淡い黄色
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1797,3 +1797,14 @@
+ 8ec219d8	APPLIQUER LES RÉGLAGES RECOMMANDÉS
+ 43a3f018	Appliquer les réglages recommandés de l'AUTO DJ
+ 842ab7ea	Met l'AUTO DJ dans le meilleur réglage connu : style et durée automatiques, tonalité, copilote, fondu de tempo, anti-conflit, PLANIFICATEUR et LIMITEUR DE CRÊTE activés. MULTIBANDE et VOCODEUR restent désactivés (ils changent le timbre ; activez-les si vous aimez).
++d51a493a	BLANC
++eb79acbb	GLACE
++2020a0b9	VERT
++c6b54509	VIOLET ET ROSE
++bda697c3	FEU
++91bfadbc	Ondes blanches : graves gris, aigus blanc pur
++7799a364	Ondes blanc glacé : graves bleu grisé, aigus presque blancs
++fd6868a3	Ondes vertes : graves vert foncé, aigus vert clair
++a2b1f177	Graves verts, médiums et aigus jaunes
++49557a6c	Graves violets, médiums roses et aigus rose clair
++92e8307e	Graves rouges, médiums orange et aigus jaune clair
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1797,3 +1797,14 @@
+ 8ec219d8	APLICAR CONFIGURACIÓN RECOMENDADA
+ 43a3f018	Aplicar la configuración recomendada del AUTO DJ
+ 842ab7ea	Pone el AUTO DJ en el mejor ajuste conocido: estilo y duración automáticos, tono, copiloto, mezcla de tempo, anti-choque, PLANIFICADOR y LIMITADOR DE PICO activados. MULTIBANDA y VOCODER quedan apagados (cambian el timbre; actívalos si te gustan).
++d51a493a	BLANCO
++eb79acbb	HIELO
++2020a0b9	VERDE
++c6b54509	MORADO Y ROSA
++bda697c3	FUEGO
++91bfadbc	Ondas blancas: graves grises, agudos blancos puros
++7799a364	Ondas blanco hielo: graves azul grisáceo, agudos casi blancos
++fd6868a3	Ondas verdes: graves verde oscuro, agudos verde claro
++a2b1f177	Graves verdes, medios y agudos amarillos
++49557a6c	Graves morados, medios rosa y agudos rosa claro
++92e8307e	Graves rojos, medios naranjas y agudos amarillo claro

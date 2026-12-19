@@ -1,0 +1,159 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -160,6 +160,7 @@
+     val tempoBlend by a.tempoBlend.collectAsStateWithLifecycle()
+     val plannerOn by a.planner.collectAsStateWithLifecycle()
+     val tpOn by a.tpLimiter.collectAsStateWithLifecycle()
++    val mbOn by a.multiband.collectAsStateWithLifecycle()
+     val energySet by a.energySet.collectAsStateWithLifecycle()
+     val em = energySet.sorted().first()
+     val learned by a.learned.collectAsStateWithLifecycle()
+@@ -272,6 +273,9 @@
+             MetalButton("Planejador (experimental): simula as trocas possíveis com o áudio real antes de cada mixagem e escolhe a de maior nota (só no modo automático)", { a.togglePlanner() }, led = Metal.Success, ledOn = plannerOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("PLANEJADOR: ${if (plannerOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
++            MetalButton("Multibanda (experimental): compressor suave de 3 bandas no master (grave, médio, agudo), taxa 2:1, para uniformizar a mixagem", { a.toggleMultiband() }, led = Metal.Success, ledOn = mbOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("MULTIBANDA: ${if (mbOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
+             MetalButton("Limitador de pico verdadeiro (experimental): segura os picos do master em -1 dBTP com 1,5 ms de atraso", { a.toggleTpLimiter() }, led = Metal.Success, ledOn = tpOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("LIMITADOR PICO: ${if (tpOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -172,6 +172,9 @@
+     fun togglePlanner() { _planner.value = !_planner.value; prefs.edit().putBoolean("planner", _planner.value).apply() }
+     @Volatile private var lastPredicted = -1
+     /** Limitador de pico verdadeiro no master (-1 dBTP, 1,5 ms de atraso). Experimental, desligado por padrão. */
++    private val _multiband = MutableStateFlow(prefs.getBoolean("multiband", false).also { runCatching { NativeEngine.nativeSetMultiband(it) } })
++    val multiband: StateFlow<Boolean> = _multiband.asStateFlow()
++    fun toggleMultiband() { _multiband.value = !_multiband.value; prefs.edit().putBoolean("multiband", _multiband.value).apply(); runCatching { NativeEngine.nativeSetMultiband(_multiband.value) } }
+     private val _tpLimiter = MutableStateFlow(prefs.getBoolean("tpLimiter", false).also { runCatching { NativeEngine.nativeSetTpLimiter(it) } })
+     val tpLimiter: StateFlow<Boolean> = _tpLimiter.asStateFlow()
+     fun toggleTpLimiter() { _tpLimiter.value = !_tpLimiter.value; prefs.edit().putBoolean("tpLimiter", _tpLimiter.value).apply(); runCatching { NativeEngine.nativeSetTpLimiter(_tpLimiter.value) } }
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -162,6 +162,7 @@
+      *  (técnica, batidas, nota total, nota objetiva), mínimo 12. Devolve quantas alternativas (0 = sem resultado). */
+     @JvmStatic external fun nativePlanTransition(a: Int, b: Int, bpmA: Double, bpmB: Double, exitSec: Double, entrySec: Double, keyDist: Int, out: DoubleArray): Int
+     /** PLANEJADOR DE SET: devolve em out a ordem (índices) de menor custo de transição; fixedFirst >= 0 trava a primeira. false = falhou (use a ordenação antiga). */
++    @JvmStatic external fun nativeSetMultiband(on: Boolean)
+     @JvmStatic external fun nativeSetTpLimiter(on: Boolean)
+     @JvmStatic external fun nativePlanSet(bpm: DoubleArray, pos: IntArray, minor: IntArray, energy: DoubleArray, fixedFirst: Int, beam: Int, out: IntArray): Boolean
+     @JvmStatic external fun nativeDeckPeak(deck: Int): Float
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1763,3 +1763,6 @@
+ 9b13fe87	峰值限幅:开
+ e8c8989c	峰值限幅:关
+ 0addd213	真峰值限幅器(实验性):将主输出峰值限制在-1 dBTP,延迟1.5毫秒
++ad67466c	多段:开
++360b367e	多段:关
++0fbc4a01	多段(实验性):主输出上的柔和三段压缩器(低、中、高),压缩比2:1,使混音更均匀
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1763,3 +1763,6 @@
+ 9b13fe87	LIMITATORE PICCO: ATTIVO
+ e8c8989c	LIMITATORE PICCO: SPENTO
+ 0addd213	Limitatore di picco reale (sperimentale): tiene i picchi del master a -1 dBTP con 1,5 ms di ritardo
++ad67466c	MULTIBANDA: ATTIVO
++360b367e	MULTIBANDA: SPENTO
++0fbc4a01	Multibanda (sperimentale): compressore morbido a 3 bande sul master (bassi, medi, alti), rapporto 2:1, per uniformare il mix
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1763,3 +1763,6 @@
+ 9b13fe87	PEAK LIMITER: ON
+ e8c8989c	PEAK LIMITER: OFF
+ 0addd213	True-peak limiter (experimental): holds master peaks at -1 dBTP with 1.5 ms delay
++ad67466c	MULTIBAND: ON
++360b367e	MULTIBAND: OFF
++0fbc4a01	Multiband (experimental): gentle 3-band compressor on the master (low, mid, high), 2:1 ratio, to even out the mix
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1763,3 +1763,6 @@
+ 9b13fe87	ピークリミッター:オン
+ e8c8989c	ピークリミッター:オフ
+ 0addd213	トゥルーピークリミッター(実験的):マスターのピークを-1 dBTPに抑えます(遅延1.5ms)
++ad67466c	マルチバンド:オン
++360b367e	マルチバンド:オフ
++0fbc4a01	マルチバンド(実験的):マスターの3バンドソフトコンプレッサー(低・中・高)、比率2:1でミックスを均一化
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1763,3 +1763,6 @@
+ 9b13fe87	LIMITEUR CRÊTE : ACTIVÉ
+ e8c8989c	LIMITEUR CRÊTE : DÉSACTIVÉ
+ 0addd213	Limiteur de crête vraie (expérimental) : maintient les crêtes du master à -1 dBTP avec 1,5 ms de latence
++ad67466c	MULTIBANDE : ACTIVÉ
++360b367e	MULTIBANDE : DÉSACTIVÉ
++0fbc4a01	Multibande (expérimental) : compresseur doux 3 bandes sur le master (graves, médiums, aigus), ratio 2:1, pour uniformiser le mix
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1763,3 +1763,6 @@
+ 9b13fe87	LIMITADOR PICO: ACTIVADO
+ e8c8989c	LIMITADOR PICO: DESACTIVADO
+ 0addd213	Limitador de pico verdadero (experimental): sujeta los picos del master a -1 dBTP con 1,5 ms de retardo
++ad67466c	MULTIBANDA: ACTIVADO
++360b367e	MULTIBANDA: DESACTIVADO
++0fbc4a01	Multibanda (experimental): compresor suave de 3 bandas en el master (graves, medios, agudos), ratio 2:1, para uniformar la mezcla
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -254,6 +254,7 @@
+ JNI(void, nativeSeek)(JNIEnv*, jclass, jint deck, jlong frame) { engine().seekFrames(deck, frame); }
+ JNI(void, nativeSetVolume)(JNIEnv*, jclass, jint deck, jfloat v) { engine().setVolume(deck, v); }
+ JNI(void, nativeSetCrossfader)(JNIEnv*, jclass, jfloat x) { engine().setCrossfader(x); }
++JNI(void, nativeSetMultiband)(JNIEnv*, jclass, jboolean on) { engine().setMultiband(on == JNI_TRUE); }
+ JNI(void, nativeSetTpLimiter)(JNIEnv*, jclass, jboolean on) { engine().setTpLimiter(on == JNI_TRUE); }
+ JNI(void, nativeSetMaster)(JNIEnv*, jclass, jfloat v) { engine().setMaster(v); }
+ JNI(void, nativeSetRate)(JNIEnv*, jclass, jint deck, jfloat rate) { engine().setRate(deck, rate); }
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -48,6 +48,7 @@
+   void seekFrames(int deck, int64_t frame);
+   void setVolume(int deck, float v);      // 0 a 1
+   void setCrossfader(float x);            // 0 = só A, 1 = só B, potência constante
++  void setMultiband(bool on) { mbOn_.store(on, std::memory_order_relaxed); }   // compressor multibanda suave no master, experimental
+   void setTpLimiter(bool on) { tpLimOn_.store(on, std::memory_order_relaxed); }   // limitador de pico verdadeiro (-1 dBTP), experimental
+   void setMaster(float v);                // 0 a 1
+   // Velocidade de reprodução (1 = normal). Muda o tom junto com o andamento, como um prato de vinil.
+@@ -296,6 +297,8 @@
+   KBq kw1_, kw2_;
+   double kwMs_ = 0.0, kwCoef_ = 0.0;
+   std::atomic<float> masterLufs_{-70.f}, limRedDb_{0.f};
++  std::atomic<bool> mbOn_{false};
++  djf::lab::MultibandCompressor mb_;
+   std::atomic<bool> tpLimOn_{false};
+   djf::lab::TruePeakLimiter tpl_;
+   float limAtk_ = 0.1f, limRel_ = 0.0001f;
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -18,7 +18,10 @@
+ }
+ }  // namespace
+ 
+-Engine::Engine(int sampleRate, int maxBlockFrames) : sr_(sampleRate), maxBlock_(maxBlockFrames), tpl_(sampleRate, -1.0) {
++Engine::Engine(int sampleRate, int maxBlockFrames) : sr_(sampleRate), maxBlock_(maxBlockFrames), mb_(sampleRate), tpl_(sampleRate, -1.0) {
++  mb_.band[0].thresholdDb = -14.f; mb_.band[0].ratio = 2.0f; mb_.band[0].attackMs = 15.f; mb_.band[0].releaseMs = 150.f;
++  mb_.band[1].thresholdDb = -16.f; mb_.band[1].ratio = 1.8f; mb_.band[1].attackMs = 10.f; mb_.band[1].releaseMs = 120.f;
++  mb_.band[2].thresholdDb = -18.f; mb_.band[2].ratio = 1.8f; mb_.band[2].attackMs = 5.f;  mb_.band[2].releaseMs = 100.f;
+   kickA1_ = 1.0f - std::exp(-6.28318530717958648f * 150.0f / static_cast<float>(sr_));
+   kickA2_ = 1.0f - std::exp(-1.0f / (0.003f * static_cast<float>(sr_)));
+   kickStep_ = std::max(1, sr_ / 1000);
+@@ -1098,6 +1101,7 @@
+     }
+     out[2 * i] = mixL + toneM + toneSL;
+     out[2 * i + 1] = mixR + toneM + toneSR;
++    if (mbOn_.load(std::memory_order_relaxed)) mb_.process(out[2 * i], out[2 * i + 1]);
+     if (tpLimOn_.load(std::memory_order_relaxed)) tpl_.process(out[2 * i], out[2 * i + 1]);
+     if (hp) {
+       hp[2 * i] = softLimit((cueL * (1.f - hpMixSm_) + mixL * hpMixSm_) * hpSm_) + toneH;

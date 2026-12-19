@@ -1,0 +1,44 @@
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -151,8 +151,6 @@
+         ) { Text("MEDIR O ATRASO AGORA", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center)) }
+         Text("É a estimativa que o próprio Android dá (carimbo de tempo da saída). Não inclui o atraso de caixas Bluetooth nem da controladora; para medir de ponta a ponta seria preciso um cabo de teste.", color = Metal.TextMuted, fontSize = 11.sp)
+         MetalButton(
+-            description = "Tocar um som de teste na saída principal",        Text("Agora: $status", color = Metal.TextMuted, fontSize = 11.sp)
+-        MetalButton(
+             description = "Tocar um som de teste na saída principal",
+             onPress = { vm.padPress(0) },
+             modifier = Modifier.fillMaxWidth().height(44.dp),
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -10,6 +10,7 @@
+ import androidx.lifecycle.AndroidViewModel
+ import androidx.lifecycle.viewModelScope
+ import app.djfusion.audio.DecodeResult
++import app.djfusion.BuildConfig
+ import app.djfusion.audio.NativeEngine
+ import app.djfusion.audio.NeuralStems
+ import app.djfusion.audio.TrackDecoder
+@@ -1871,7 +1872,7 @@
+         }
+     }
+ 
+-    private val _tutorialOpen = MutableStateFlow(app.djfusion.BuildConfig.LICENSE_ENFORCED && !setPrefs.getBoolean("tutorial_visto", false))
++    private val _tutorialOpen = MutableStateFlow(BuildConfig.LICENSE_ENFORCED && !setPrefs.getBoolean("tutorial_visto", false))
+     /** Tutorial da primeira abertura (só na versão da loja; nos testes automáticos não aparece). */
+     val tutorialOpen: StateFlow<Boolean> = _tutorialOpen.asStateFlow()
+     fun openTutorial() { _tutorialOpen.value = true }
+diff --git a/tests/native/run_ci.sh b/tests/native/run_ci.sh
+--- a/tests/native/run_ci.sh
++++ b/tests/native/run_ci.sh
+@@ -11,7 +11,7 @@
+ g++ $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined test_engine.cpp $CORE -o "$OUT/t1" -pthread
+ "$OUT/t1" | tee "$OUT/r1.txt"
+ echo "== 2/4 callback sem alocação =="
+-g++ $WARN -O2 -DCOUNT_ALLOCS test_realtime.cpp $CORE -o "$OUT/t2" -pthread
++g++ $WARN -Wno-mismatched-new-delete -O2 -DCOUNT_ALLOCS test_realtime.cpp $CORE -o "$OUT/t2" -pthread
+ "$OUT/t2"
+ echo "== 3/4 corrida de threads (TSan) =="
+ g++ $WARN -O1 -g -fsanitize=thread -DTHREAD_TEST test_realtime.cpp $CORE -o "$OUT/t3" -pthread

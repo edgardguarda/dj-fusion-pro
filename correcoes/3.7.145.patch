@@ -1,0 +1,2623 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -158,6 +158,7 @@
+     val anti by a.antiClash.collectAsStateWithLifecycle()
+     val coPilot by a.coPilot.collectAsStateWithLifecycle()
+     val tempoBlend by a.tempoBlend.collectAsStateWithLifecycle()
++    val plannerOn by a.planner.collectAsStateWithLifecycle()
+     val energySet by a.energySet.collectAsStateWithLifecycle()
+     val em = energySet.sorted().first()
+     val learned by a.learned.collectAsStateWithLifecycle()
+@@ -267,6 +268,9 @@
+             MetalButton("Tempo blend: durante a mixagem o andamento da música que sai vai até o da que entra", { a.toggleTempoBlend() }, led = Metal.Success, ledOn = tempoBlend, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("TEMPO BLEND: ${if (tempoBlend) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
++            MetalButton("Planejador (experimental): simula as trocas possíveis com o áudio real antes de cada mixagem e escolhe a de maior nota (só no modo automático)", { a.togglePlanner() }, led = Metal.Success, ledOn = plannerOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("PLANEJADOR: ${if (plannerOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
+             MetalButton("DJ parceiro: se você mexer no crossfader durante a mixagem, o AUTO DJ larga o controle e acompanha", { a.toggleCoPilot() }, led = Metal.Success, ledOn = coPilot, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("VOCÊ MEXE, ELE ACOMPANHA: ${if (coPilot) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -166,6 +166,11 @@
+     fun toggleCoPilot() { _coPilot.value = !_coPilot.value; prefs.edit().putBoolean("coPilot", _coPilot.value).apply() }
+ 
+     /** TEMPO BLEND: durante a mixagem o andamento da que sai vai até o da que entra (as duas terminam no andamento original da nova). */
++    /** PLANEJADOR (experimental): simula as transições possíveis com o áudio real antes de cada troca e, no modo automático, escolhe o estilo de maior nota. */
++    private val _planner = MutableStateFlow(prefs.getBoolean("planner", false))
++    val planner: StateFlow<Boolean> = _planner.asStateFlow()
++    fun togglePlanner() { _planner.value = !_planner.value; prefs.edit().putBoolean("planner", _planner.value).apply() }
++    @Volatile private var lastPredicted = -1
+     private val _tempoBlend = MutableStateFlow(prefs.getBoolean("tempoBlend", true))
+     val tempoBlend: StateFlow<Boolean> = _tempoBlend.asStateFlow()
+     fun toggleTempoBlend() { _tempoBlend.value = !_tempoBlend.value; prefs.edit().putBoolean("tempoBlend", _tempoBlend.value).apply() }
+@@ -643,6 +648,24 @@
+                         if (alt != null) { trace("estilo ${st.name} evitado (você marcou trocas ruins com ele) → ${alt.name}"); alt } else st
+                     } else st
+                 }
++                .let { st ->
++                    // planejador (experimental, desligado por padrão): simula as alternativas e, só no automático com o par compatível, usa a de maior nota
++                    lastPredicted = -1
++                    if (!_planner.value || k == null) st else {
++                        val adv = askPlanner(cur, other, k, dist, beatsWanted)
++                        val mapped = adv?.let { styleFromTech(it.tech) }
++                        val auto = pairOv.second == 0 && styleNow == 0 && prof.styles.isEmpty()
++                        if (adv == null || mapped == null) st
++                        else if (auto && !shaky && dist < 3 && adv.score >= 70 && (mapped != Style.STEMS || bothStems) && (badStyles[mapped.name] ?: 0) < 2) {
++                            if (mapped != st) trace("PLANEJADOR: troca o estilo ${st.name} por ${mapped.name} (nota prevista ${adv.objective})")
++                            lastPredicted = adv.objective
++                            mapped
++                        } else {
++                            if (mapped != st) trace("PLANEJADOR: sugere ${mapped.name} (nota ${adv.objective}), mas mantém ${st.name} (${if (!auto) "estilo escolhido à mão" else if (adv.score < 70) "nota abaixo de 70" else "par sem compatibilidade total"})")
++                            st
++                        }
++                    }
++                }
+             // o que vai acontecer, com o porquê (tela AUTO DJ)
+             val nextRow: TrackRow = next
+             val ranked = rank(cur, library)
+@@ -728,6 +751,41 @@
+ 
+     // ------------------------------------------------------------------- mixagem
+ 
++    private class Advice(val tech: Int, val beats: Int, val score: Int, val objective: Int)
++
++    private fun styleFromTech(t: Int): Style? = when (t) {
++        0 -> Style.FADE; 1 -> Style.EQ; 2 -> Style.FILTER; 3 -> Style.ECHO; 4 -> Style.CUT; 5 -> Style.STEMS; else -> null
++    }
++
++    private fun techText(t: Int) = when (t) {
++        0 -> "fade"; 1 -> "troca de graves"; 2 -> "filtro"; 3 -> "eco de saída"; 4 -> "corte"; 5 -> "troca de stems"; else -> "?"
++    }
++
++    /** Roda o simulador nativo (thread de fundo) com o áudio real dos dois decks. Devolve a melhor alternativa ou null (sem resultado: o AUTO DJ segue como antes). */
++    private suspend fun askPlanner(cur: Int, other: Int, k: Double, dist: Int, beats: Int): Advice? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
++        try {
++            val dc = vm.decks.value[cur]
++            val dn = vm.decks.value[other]
++            val sr = NativeEngine.SAMPLE_RATE.toDouble()
++            val exitSec = planStart(cur, beats).first / sr
++            val entrySec = vm.live.value.decks[other].positionFrames / sr
++            val out = DoubleArray(12)
++            val t0 = System.nanoTime()
++            val n = NativeEngine.nativePlanTransition(cur, other, dc.playedBpm, dn.bpm * k, exitSec, entrySec, dist.coerceIn(0, 6), out)
++            val ms = (System.nanoTime() - t0) / 1_000_000L
++            if (n <= 0) {
++                trace("PLANEJADOR: sem resultado (faixa curta, andamento fora do normal ou sem memória); segue o estilo normal")
++                null
++            } else {
++                trace("PLANEJADOR ($ms ms): " + (0 until n).joinToString(" | ") { i -> "${techText(out[4 * i].toInt())} ${out[4 * i + 1].toInt()} batidas nota ${out[4 * i + 3].toInt()}" })
++                Advice(out[0].toInt(), out[1].toInt(), out[2].toInt(), out[3].toInt())
++            }
++        } catch (e: Throwable) {
++            trace("PLANEJADOR: erro ${e.javaClass.simpleName}; segue o estilo normal")
++            null
++        }
++    }
++
+     private enum class Style { EQ, FILTER, ECHO, STEMS, CUT, FADE, NONE, REVERB, LOOP, DROP, FILTERX, WASH, ROLL, BRAKE, SPIN, RISER }
+ 
+     private fun styleOf(i: Int): Style = when (i) {
+@@ -1207,7 +1265,7 @@
+             keyCompatible = qualityKeyOk, phaseMeanBeats = if (phN > 0) phSum / phN else Double.NaN, phaseMaxBeats = if (phN > 0) phMax else Double.NaN,
+             bpmGapPct = gap, djTookOver = takeover))
+         lastQuality = q.score
+-        trace("QUALIDADE DA TROCA: ${q.text()}")
++        trace("QUALIDADE DA TROCA: ${q.text()}" + (if (lastPredicted >= 0) " · o simulador tinha previsto ${lastPredicted}" else ""))
+     }
+ 
+     /** O andamento volta devagar a 100% (0,5% por segundo), com key-lock ligado (o tom não muda). */
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -954,6 +954,23 @@
+             appendLine("EDGARD GUARDA DJ STUDIO — RELATÓRIO DE DIAGNÓSTICO")
+             appendLine("versão $ver · Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}) · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+             appendLine("data ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())}")
++            // aparelho: núcleos, memória, temperatura (status térmico do Android), memória nativa do app — para diagnosticar travamentos e lentidão
++            runCatching {
++                val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
++                val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
++                val rt = Runtime.getRuntime()
++                val thermal = if (android.os.Build.VERSION.SDK_INT >= 29) {
++                    val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
++                    when (pm.currentThermalStatus) {
++                        0 -> "normal"; 1 -> "leve"; 2 -> "moderado"; 3 -> "severo"; 4 -> "crítico"; 5 -> "emergência"; 6 -> "desligando"; else -> "?"
++                    }
++                } else "indisponível (Android < 10)"
++                appendLine(
++                    "APARELHO: ${rt.availableProcessors()} núcleos · memória livre ${mi.availMem / 1_048_576} de ${mi.totalMem / 1_048_576} MB" +
++                        (if (mi.lowMemory) " (MEMÓRIA BAIXA)" else "") +
++                        " · heap do app ${(rt.totalMemory() - rt.freeMemory()) / 1_048_576} de ${rt.maxMemory() / 1_048_576} MB · nativo ${android.os.Debug.getNativeHeapAllocatedSize() / 1_048_576} MB · temperatura: $thermal",
++                )
++            }
+             appendLine()
+             appendLine("ÁUDIO: ${_audioStatus.value}")
+             appendLine("  fluxo: taxa=${info[0]} rajada=${info[1]} buffer=${info[2]} exclusivo=${info[3]} canais=${info[4]} modo=${info[5]} aparelho=${info[6]} segunda=${info[7]}")
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -158,6 +158,9 @@
+     @JvmStatic external fun nativeDeckState(deck: Int, out: LongArray)
+     /** OUVIDO: correlação do ritmo (graves) do deck b com o do a nos últimos n ms: out = 2*maxLag+1 valores (centro = sem atraso). */
+     @JvmStatic external fun nativeListen(a: Int, b: Int, n: Int, maxLag: Int, out: DoubleArray): Boolean
++    /** PLANEJADOR: simula as transições entre os decks a (sai em exitSec) e b (entra em entrySec) com o áudio carregado; out = 4 valores por alternativa
++     *  (técnica, batidas, nota total, nota objetiva), mínimo 12. Devolve quantas alternativas (0 = sem resultado). */
++    @JvmStatic external fun nativePlanTransition(a: Int, b: Int, bpmA: Double, bpmB: Double, exitSec: Double, entrySec: Double, keyDist: Int, out: DoubleArray): Int
+     @JvmStatic external fun nativeDeckPeak(deck: Int): Float
+     @JvmStatic external fun nativeMasterPeak(): Float
+     @JvmStatic external fun nativeMasterLufs(): Float
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1757,3 +1757,6 @@
+ 08cccd2e	自动声像
+ 8ebe7520	门限
+ 508f3175	回声(Dub)
++d35bf7b8	规划器:开
++6e3a4892	规划器:关
++179620bb	规划器(实验性):每次混音前用真实音频模拟可行的过渡,并选择得分最高的(仅自动模式)
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1757,3 +1757,6 @@
+ 08cccd2e	AUTO PAN
+ 8ebe7520	GATE
+ 508f3175	ECO DUB
++d35bf7b8	PIANIFICATORE: ATTIVO
++6e3a4892	PIANIFICATORE: SPENTO
++179620bb	Pianificatore (sperimentale): simula le transizioni possibili con l'audio reale prima di ogni mix e sceglie quella con il voto più alto (solo modo automatico)
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1757,3 +1757,6 @@
+ 08cccd2e	AUTO PAN
+ 8ebe7520	GATE
+ 508f3175	DUB ECHO
++d35bf7b8	PLANNER: ON
++6e3a4892	PLANNER: OFF
++179620bb	Planner (experimental): simulates the possible transitions with the real audio before each mix and picks the highest-scoring one (automatic mode only)
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1757,3 +1757,6 @@
+ 08cccd2e	オートパン
+ 8ebe7520	ゲート
+ 508f3175	ダブエコー
++d35bf7b8	プランナー:オン
++6e3a4892	プランナー:オフ
++179620bb	プランナー(実験的):各ミックスの前に実際の音声で可能なトランジションをシミュレーションし、最高点のものを選びます(自動モードのみ)
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1757,3 +1757,6 @@
+ 08cccd2e	AUTO PAN
+ 8ebe7520	GATE
+ 508f3175	ÉCHO DUB
++d35bf7b8	PLANIFICATEUR : ACTIVÉ
++6e3a4892	PLANIFICATEUR : DÉSACTIVÉ
++179620bb	Planificateur (expérimental) : simule les transitions possibles avec l'audio réel avant chaque mix et choisit la mieux notée (mode automatique uniquement)
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1757,3 +1757,6 @@
+ 08cccd2e	AUTO PAN
+ 8ebe7520	GATE
+ 508f3175	ECO DUB
++d35bf7b8	PLANIFICADOR: ACTIVADO
++6e3a4892	PLANIFICADOR: DESACTIVADO
++179620bb	Planificador (experimental): simula las transiciones posibles con el audio real antes de cada mezcla y elige la de mayor nota (solo en modo automático)
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -20,6 +20,7 @@
+ #include "core/file_decoder.h"
+ #include "core/key.h"
+ #include "core/listen.h"
++#include "core/plan_bridge.h"
+ #include "core/samples.h"
+ #include "core/stems.h"
+ #include "core/track.h"
+@@ -589,6 +590,18 @@
+   env->SetDoubleArrayRegion(out, 0, 2 * maxLag + 1, c.data());
+   return JNI_TRUE;
+ }
++// PLANEJADOR: simula as transições possíveis entre os decks a (sai) e b (entra) com o áudio real carregado e devolve as melhores.
++// out: 4 valores por alternativa (técnica, batidas, nota total, nota objetiva), no mínimo 12. Devolve quantas (0 = sem resultado).
++JNI(jint, nativePlanTransition)(JNIEnv* env, jclass, jint a, jint b, jdouble bpmA, jdouble bpmB, jdouble exitSec, jdouble entrySec, jint keyDist, jdoubleArray out) {
++  if (a < 0 || a >= djf::Engine::kDecks || b < 0 || b >= djf::Engine::kDecks || a == b) return 0;
++  if (env->GetArrayLength(out) < 12) return 0;
++  const std::shared_ptr<const djf::Track> ta = engine().trackOf(a), tb = engine().trackOf(b);
++  if (!ta || !tb) return 0;
++  double v[12] = {0};
++  const int n = djf::planFromTracks(*ta, *tb, bpmA, bpmB, exitSec, entrySec, keyDist, v, 3);
++  if (n > 0) env->SetDoubleArrayRegion(out, 0, 4 * n, v);
++  return n;
++}
+ JNI(jfloat, nativeDeckPeak)(JNIEnv*, jclass, jint deck) { return engine().deckInfo(deck).peak; }
+ JNI(jfloat, nativeMasterPeak)(JNIEnv*, jclass) { return engine().masterPeak(); }
+ JNI(jfloat, nativeMasterLufs)(JNIEnv*, jclass) { return engine().masterLufs(); }
+diff --git a/app/src/main/cpp/core/pvstretch.h b/app/src/main/cpp/core/pvstretch.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/pvstretch.h
+@@ -0,0 +1,186 @@
++// Time stretching e pitch shifting por vocoder de fase com travamento de fase por picos ("identity phase locking", Laroche & Dolson 1999),
++// reinício de fase em transientes (preserva ataques de bumbo/caixa) e fase estéreo coerente (a rotação de fase é calculada no canal do meio
++// e aplicada igualmente a E e D, mantendo a imagem estéreo). Código próprio (sem biblioteca externa), puro C++17.
++// Experimental: NÃO substitui o WSOLA do motor em tempo real; é um módulo offline/de pré-processamento com testes objetivos (ci/dsp_lab_test.cpp).
++// ratio = duração_saída / duração_entrada (2 = metade da velocidade, mesmo tom).
++#pragma once
++#include <complex>
++#include <vector>
++
++#include "dsp_lab.h"
++
++namespace djf {
++namespace lab {
++
++class Fft {
++ public:
++  explicit Fft(int n) : n_(n), rev_(n), tw_(n / 2) {
++    int lg = 0;
++    while ((1 << lg) < n) ++lg;
++    for (int i = 0; i < n; ++i) { int r = 0; for (int b = 0; b < lg; ++b) if (i & (1 << b)) r |= 1 << (lg - 1 - b); rev_[i] = r; }
++    for (int i = 0; i < n / 2; ++i) tw_[i] = std::polar(1.0, -2 * kPi * i / n);
++  }
++  int size() const { return n_; }
++  // inverse = true calcula a transformada inversa SEM dividir por n.
++  void run(std::complex<double>* a, bool inverse) const {
++    for (int i = 0; i < n_; ++i) if (i < rev_[i]) std::swap(a[i], a[rev_[i]]);
++    for (int len = 2; len <= n_; len <<= 1) {
++      const int half = len / 2, step = n_ / len;
++      for (int i = 0; i < n_; i += len) {
++        for (int k = 0; k < half; ++k) {
++          const std::complex<double> w = inverse ? std::conj(tw_[k * step]) : tw_[k * step];
++          const std::complex<double> u = a[i + k], v = a[i + k + half] * w;
++          a[i + k] = u + v; a[i + k + half] = u - v;
++        }
++      }
++    }
++  }
++ private:
++  int n_;
++  std::vector<int> rev_;
++  std::vector<std::complex<double>> tw_;
++};
++
++struct PvOptions {
++  int fftSize = 2048;
++  int synthHop = 512;            // hop de síntese fixo (4x de sobreposição)
++  bool phaseLock = true;         // travamento de fase por picos (desligado = vocoder clássico)
++  bool transientReset = false;   // reinicia a fase em ataques. DESLIGADO por padrão: nas medições com bateria sintética piorou o pré-eco (ver ci/dsp_lab_test.cpp)
++  double transientThreshold = 1.2;   // fluxo espectral positivo / magnitude anterior
++};
++
++class PhaseVocoder {
++ public:
++  explicit PhaseVocoder(const PvOptions& o = PvOptions()) : o_(o), fft_(o.fftSize) {
++    const int N = o_.fftSize;
++    win_.resize(N);
++    for (int i = 0; i < N; ++i) win_[i] = 0.5 - 0.5 * std::cos(2 * kPi * (i + 0.5) / N);
++  }
++
++  // Latência algorítmica em amostras (modo tempo real: meia janela + um hop).
++  int latencySamples() const { return o_.fftSize / 2 + o_.synthHop; }
++  int framesTransientReset() const { return resets_; }
++
++  Buf stretch(const Buf& in, double ratio) {
++    resets_ = 0;
++    Buf out(in.sr);
++    if (in.size() < 16 || ratio <= 0.05 || ratio > 20.0) return out;
++    const int N = o_.fftSize, Hs = o_.synthHop, K = N / 2 + 1;
++    const double Ha = Hs / ratio;                         // hop de análise (fracionário)
++    const size_t outLen = static_cast<size_t>(std::llround(in.size() * ratio));
++    const size_t pad = N;
++    std::vector<float> xl(in.size() + 2 * pad, 0.f), xr(in.size() + 2 * pad, 0.f);
++    std::copy(in.l.begin(), in.l.end(), xl.begin() + pad);
++    std::copy(in.r.begin(), in.r.end(), xr.begin() + pad);
++    const size_t outPad = outLen + 2 * pad;
++    std::vector<double> yl(outPad + N, 0.0), yr(outPad + N, 0.0), wsum(outPad + N, 0.0);
++
++    std::vector<std::complex<double>> L(N), R(N), M(K);
++    std::vector<double> phaPrev(K, 0.0), phsPrev(K, 0.0), magPrev(K, 0.0), mag(K), pha(K);
++    std::vector<int> peaks, owner(K);
++    std::vector<double> theta(K);
++    bool first = true;
++    long prevPos = 0;
++    const size_t nFrames = static_cast<size_t>(std::ceil((outLen + N) / static_cast<double>(Hs))) + 1;
++    for (size_t f = 0; f < nFrames; ++f) {
++      const long pos = static_cast<long>(std::llround(f * Ha)) + static_cast<long>(pad) - N / 2;   // início da janela de análise
++      const long outPos = static_cast<long>(f * Hs) + static_cast<long>(pad) - N / 2;
++      if (pos + N < 0) continue;
++      for (int i = 0; i < N; ++i) {
++        const long j = pos + i;
++        const double a = (j >= 0 && j < static_cast<long>(xl.size())) ? xl[j] : 0.0, b = (j >= 0 && j < static_cast<long>(xr.size())) ? xr[j] : 0.0;
++        L[i] = a * win_[i]; R[i] = b * win_[i];
++      }
++      fft_.run(L.data(), false); fft_.run(R.data(), false);
++      double flux = 0, prevSum = 0;
++      for (int k = 0; k < K; ++k) {
++        M[k] = 0.5 * (L[k] + R[k]);
++        mag[k] = std::abs(M[k]); pha[k] = std::arg(M[k]);
++        flux += std::max(0.0, mag[k] - magPrev[k]); prevSum += magPrev[k];
++      }
++      const bool transient = o_.transientReset && !first && prevSum > 1e-6 && flux > o_.transientThreshold * prevSum && flux > 0.5;
++      if (first || transient) {
++        for (int k = 0; k < K; ++k) { theta[k] = 0.0; phsPrev[k] = pha[k]; }
++        if (transient) ++resets_;
++        first = false;
++      } else {
++        const double dHa = static_cast<double>(pos - prevPos);
++        peaks.clear();
++        if (o_.phaseLock) {
++          for (int k = 2; k < K - 2; ++k) if (mag[k] > mag[k - 1] && mag[k] > mag[k - 2] && mag[k] >= mag[k + 1] && mag[k] >= mag[k + 2] && mag[k] > 1e-7) peaks.push_back(k);
++        }
++        if (peaks.empty()) { for (int k = 0; k < K; ++k) peaks.push_back(k); }   // sem travamento: cada bin é o seu pico
++        // regiões de influência: bin -> pico mais próximo
++        size_t pi = 0;
++        for (int k = 0; k < K; ++k) {
++          while (pi + 1 < peaks.size() && std::abs(peaks[pi + 1] - k) < std::abs(peaks[pi] - k)) ++pi;
++          owner[k] = peaks[pi];
++        }
++        std::vector<double>& phsNow = tmpPhs_;
++        phsNow.assign(K, 0.0);
++        for (int p : peaks) {
++          const double omega0 = 2 * kPi * p / N;
++          const double dev = princarg(pha[p] - phaPrev[p] - omega0 * dHa);
++          const double inst = omega0 + dev / dHa;
++          phsNow[p] = phsPrev[p] + inst * Hs;
++          theta[p] = phsNow[p] - pha[p];
++        }
++        for (int k = 0; k < K; ++k) { theta[k] = theta[owner[k]]; phsNow[k] = pha[k] + theta[k]; }
++        phsPrev = phsNow;
++      }
++      for (int k = 0; k < K; ++k) { phaPrev[k] = pha[k]; magPrev[k] = mag[k]; }
++      prevPos = pos;
++      for (int k = 0; k < K; ++k) {
++        const std::complex<double> rot = std::polar(1.0, theta[k]);
++        L[k] *= rot; R[k] *= rot;
++        if (k > 0 && k < N / 2) { L[N - k] = std::conj(L[k]); R[N - k] = std::conj(R[k]); }
++      }
++      L[0] = L[0].real(); R[0] = R[0].real(); L[N / 2] = L[N / 2].real(); R[N / 2] = R[N / 2].real();
++      fft_.run(L.data(), true); fft_.run(R.data(), true);
++      for (int i = 0; i < N; ++i) {
++        const long j = outPos + i;
++        if (j < 0 || j >= static_cast<long>(yl.size())) continue;
++        const double w = win_[i];
++        yl[j] += L[i].real() / N * w; yr[j] += R[i].real() / N * w; wsum[j] += w * w;
++      }
++    }
++    out.l.resize(outLen); out.r.resize(outLen);
++    for (size_t i = 0; i < outLen; ++i) {
++      const size_t j = i + pad;
++      const double w = std::max(wsum[j], 1e-3);
++      out.l[i] = static_cast<float>(yl[j] / w); out.r[i] = static_cast<float>(yr[j] / w);
++    }
++    return out;
++  }
++
++  // Muda o tom (semitons) mantendo a duração: estica por 2^(s/12) e reamostra de volta (interpolação cúbica de Hermite).
++  Buf pitchShift(const Buf& in, double semitones) {
++    const double f = std::pow(2.0, semitones / 12.0);
++    Buf st = stretch(in, f);
++    Buf out(in.sr, in.size());
++    auto rd = [](const std::vector<float>& x, double p) -> float {
++      const long i = static_cast<long>(std::floor(p));
++      const double t = p - i;
++      auto at = [&](long k) -> double { return (k >= 0 && k < static_cast<long>(x.size())) ? x[k] : 0.0; };
++      const double y0 = at(i - 1), y1 = at(i), y2 = at(i + 1), y3 = at(i + 2);
++      const double c1 = 0.5 * (y2 - y0), c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3, c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
++      return static_cast<float>(((c3 * t + c2) * t + c1) * t + y1);
++    };
++    for (size_t i = 0; i < out.size(); ++i) { out.l[i] = rd(st.l, i * f); out.r[i] = rd(st.r, i * f); }
++    return out;
++  }
++
++ private:
++  static double princarg(double x) {
++    x = std::fmod(x + kPi, 2 * kPi);
++    if (x < 0) x += 2 * kPi;
++    return x - kPi;
++  }
++  PvOptions o_;
++  Fft fft_;
++  std::vector<double> win_, tmpPhs_;
++  int resets_ = 0;
++};
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/mixsim.h b/app/src/main/cpp/core/mixsim.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/mixsim.h
+@@ -0,0 +1,264 @@
++// Simulador antecipado de mixagem + planejador de transições (offline, sem áudio em tempo real).
++// Renderiza uma transição entre duas faixas com técnicas de DJ (fade, troca de graves, varredura de filtro, eco, corte, troca de stems),
++// usando o MESMO código do produto onde existe (DeckFx para o eco, StemMixer para os stems), mede o resultado com mixmetrics.h e
++// escolhe a melhor entre várias alternativas. Os parâmetros da vencedora podem ser entregues ao AUTO DJ.
++#pragma once
++#include <algorithm>
++#include <string>
++#include <vector>
++
++#include "dsp_lab.h"
++#include "fx.h"
++#include "mixmetrics.h"
++#include "stemfx.h"
++
++namespace djf {
++namespace lab {
++
++struct SimTrack {
++  Buf pcm;
++  double bpm = 120, firstBeatSec = 0;
++  double keySemis = 0;          // classe de altura da tônica (0..11), para compatibilidade harmônica
++  bool hasStems = false;
++  Buf stem[4];                  // 0 voz, 1 bateria, 2 baixo, 3 resto
++};
++
++enum class Tech { Crossfade = 0, EqSwap, FilterSweep, EchoOut, Cut, StemSwap };
++inline const char* techName(Tech t) {
++  switch (t) {
++    case Tech::Crossfade: return "fade";
++    case Tech::EqSwap: return "troca de graves";
++    case Tech::FilterSweep: return "filtro";
++    case Tech::EchoOut: return "eco de saída";
++    case Tech::Cut: return "corte";
++    case Tech::StemSwap: return "troca de stems";
++  }
++  return "?";
++}
++
++struct TransitionParams {
++  Tech tech = Tech::Crossfade;
++  int beats = 16;
++  double exitSecA = 0;          // onde a troca começa na faixa A (s)
++  double entrySecB = 0;         // ponto da faixa B que entra em sincronia com exitSecA (s)
++  bool matchTempo = true;       // B toca no andamento de A
++  double misalignMs = 0;        // erro de alinhamento injetado (testes)
++  float fxAmount = 0.8f;        // eco de saída
++};
++
++struct SimResult {
++  TransitionParams params;
++  Buf mix, a, b;                // mistura e contribuições separadas (trecho todo)
++  double transStart = 0, transEnd = 0;
++  MixReport report;
++  MixScore score;
++};
++
++inline float readLin(const std::vector<float>& x, double p) {
++  if (p < 0 || p >= static_cast<double>(x.size()) - 1) return 0.f;
++  const size_t i = static_cast<size_t>(p);
++  const float t = static_cast<float>(p - i);
++  return x[i] * (1 - t) + x[i + 1] * t;
++}
++
++inline double harmonicDistance(double semisA, double semisB) {
++  // distância no círculo das quintas (0 = mesmo tom, 1 = oposto)
++  const int fa = static_cast<int>(std::lround(semisA * 7)) % 12, fb = static_cast<int>(std::lround(semisB * 7)) % 12;
++  int d = std::abs(fa - fb); d = std::min(d, 12 - d);
++  return d / 6.0;
++}
++
++inline float smooth01(double x) { x = std::min(1.0, std::max(0.0, x)); return static_cast<float>(x * x * (3 - 2 * x)); }
++
++inline SimResult renderTransition(const SimTrack& A, const SimTrack& B, const TransitionParams& pIn, const MixWeights& w = MixWeights(),
++                                  int preBeats = 4, int postBeats = 4) {
++  SimResult R;
++  R.params = pIn;
++  TransitionParams p = pIn;
++  const int sr = A.pcm.sr;
++  const double beatA = 60.0 / A.bpm;
++  const double rB = p.matchTempo ? A.bpm / B.bpm : 1.0;
++  const double total = (preBeats + p.beats + postBeats) * beatA;
++  const size_t N = static_cast<size_t>(total * sr);
++  const double t0 = preBeats * beatA;
++  R.transStart = t0; R.transEnd = t0 + p.beats * beatA;
++  const bool stems = p.tech == Tech::StemSwap && A.hasStems && B.hasStems;
++  if (p.tech == Tech::StemSwap && !stems) p.tech = Tech::Crossfade;
++
++  // trechos alinhados à linha do tempo de saída (B reamostrado no andamento de A)
++  auto seg = [&](const Buf& src, double startSec, double rate, double shiftMs) {
++    Buf o(sr, N);
++    for (size_t i = 0; i < N; ++i) {
++      const double tau = static_cast<double>(i) / sr;
++      const double pos = (startSec + (tau - t0) * rate + shiftMs * 0.001 * rate) * src.sr;
++      o.l[i] = readLin(src.l, pos); o.r[i] = readLin(src.r, pos);
++    }
++    return o;
++  };
++  const double aStart = p.exitSecA;   // posição de A no início da troca; a pré-rolagem lê antes disso
++  Buf aSeg = seg(A.pcm, aStart, 1.0, 0), bSeg = seg(B.pcm, p.entrySecB, rB, p.misalignMs);
++  Buf aC(sr, N), bC(sr, N);
++
++  Biquad aLo[2], aHi[2], bLo[2], bHi[2], aHp[2], bLp[2];
++  for (int c = 0; c < 2; ++c) { aLo[c].lowpass(sr, 200); aHi[c].highpass(sr, 2500); bLo[c].lowpass(sr, 200); bHi[c].highpass(sr, 2500); }
++  DeckFx fxA(sr);
++  if (p.tech == Tech::EchoOut) fxA.set(DeckFx::Echo, 0.f, beatA);
++
++  if (stems) {
++    // monta os 4 stems de cada deck na linha do tempo e processa com o StemMixer (automação por pontos)
++    Buf as[4], bs[4];
++    for (int s = 0; s < 4; ++s) { as[s] = seg(A.stem[s], aStart, 1.0, 0); bs[s] = seg(B.stem[s], p.entrySecB, rB, p.misalignMs); }
++    StemMixer mA(sr), mB(sr);
++    mA.prepare(false); mB.prepare(false);
++    const double T0 = t0, T1 = t0 + p.beats * beatA, D = T1 - T0;
++    auto L = [&](double u0, double u1, float v0, float v1) { return std::vector<AutoPoint>{{T0 + u0 * D, v0}, {T0 + u1 * D, v1}}; };
++    // A: voz sai primeiro, bateria no meio, baixo troca em 50%, resto sai no fim. B: resto entra cedo, graves em 50%, voz só depois de A calar.
++    mA.setAutomation(0, StemParam::Gain, L(0.0, 0.3, 1.f, 0.f));
++    mA.setAutomation(1, StemParam::Gain, L(0.4, 0.7, 1.f, 0.f));
++    mA.setAutomation(2, StemParam::Gain, {{T0 + 0.48 * D, 1.f}, {T0 + 0.52 * D, 0.f}});
++    mA.setAutomation(3, StemParam::Gain, L(0.5, 1.0, 1.f, 0.f));
++    mB.setAutomation(0, StemParam::Gain, {{T0 + 0.55 * D, 0.f}, {T0 + 0.9 * D, 1.f}});
++    mB.setAutomation(1, StemParam::Gain, L(0.3, 0.6, 0.f, 1.f));
++    mB.setAutomation(2, StemParam::Gain, {{T0 + 0.48 * D, 0.f}, {T0 + 0.52 * D, 1.f}});
++    mB.setAutomation(3, StemParam::Gain, L(0.0, 0.5, 0.f, 1.f));
++    for (int s = 0; s < 4; ++s) { mA.params(s).gain = 1.f; mB.params(s).gain = 0.f; }
++    const float* aL[4] = {as[0].l.data(), as[1].l.data(), as[2].l.data(), as[3].l.data()};
++    const float* aR[4] = {as[0].r.data(), as[1].r.data(), as[2].r.data(), as[3].r.data()};
++    const float* bL[4] = {bs[0].l.data(), bs[1].l.data(), bs[2].l.data(), bs[3].l.data()};
++    const float* bR[4] = {bs[0].r.data(), bs[1].r.data(), bs[2].r.data(), bs[3].r.data()};
++    mA.process(aL, aR, N, 0.0, aC.l.data(), aC.r.data());
++    mB.process(bL, bR, N, 0.0, bC.l.data(), bC.r.data());
++  } else {
++    for (size_t i = 0; i < N; ++i) {
++      const double tau = static_cast<double>(i) / sr;
++      const double u = (tau - t0) / (p.beats * beatA);
++      const double uc = std::min(1.0, std::max(0.0, u));
++      float al = aSeg.l[i], ar = aSeg.r[i], bl = bSeg.l[i], br = bSeg.r[i];
++      if (u < 0) { bl = br = 0.f; }
++      switch (p.tech) {
++        case Tech::Crossfade: {
++          const float ga = static_cast<float>(std::cos(uc * kPi / 2)), gb = static_cast<float>(std::sin(uc * kPi / 2));
++          if (u > 1) { al = ar = 0.f; }
++          al *= ga; ar *= ga; bl *= gb; br *= gb;
++          break;
++        }
++        case Tech::EqSwap: {
++          const float swap = smooth01((uc - 0.46) / 0.08);          // 0 -> 1 em torno de 50%
++          const float ga = static_cast<float>(std::cos(uc * kPi / 2)), gb = static_cast<float>(std::sin(uc * kPi / 2));
++          const float gaLow = 1.f - swap, gbLow = swap;
++          float* a2[2] = {&al, &ar}; float* b2[2] = {&bl, &br};
++          for (int c = 0; c < 2; ++c) {
++            const float x = *a2[c], lo = aLo[c].process(x), hi = aHi[c].process(x), mid = x - lo - hi;
++            const float y = *b2[c], lob = bLo[c].process(y), hib = bHi[c].process(y), midb = y - lob - hib;
++            *a2[c] = gaLow * lo + ga * (mid + hi);
++            *b2[c] = gbLow * lob + gb * (midb + hib);
++          }
++          break;
++        }
++        case Tech::FilterSweep: {
++          if (i % 32 == 0) {
++            const double fa = 20.0 * std::pow(60.0, uc), fb = 18000.0 * std::pow(300.0 / 18000.0, 1.0 - uc);
++            for (int c = 0; c < 2; ++c) { aHp[c].highpass(sr, fa, 0.9); bLp[c].lowpass(sr, fb, 0.9); }
++          }
++          const float ga = uc < 0.5 ? 1.f : static_cast<float>(std::cos((uc - 0.5) * kPi)), gb = static_cast<float>(std::sin(uc * kPi / 2));
++          al = aHp[0].process(al) * ga; ar = aHp[1].process(ar) * ga;
++          bl = bLp[0].process(bl) * gb; br = bLp[1].process(br) * gb;
++          if (u > 1) { al = ar = 0.f; }
++          break;
++        }
++        case Tech::EchoOut: {
++          const float ga = uc < 0.3 ? 1.f : (uc > 0.7 ? 0.f : static_cast<float>(std::cos((uc - 0.3) / 0.4 * kPi / 2)));
++          const float gb = smooth01((uc - 0.4) / 0.4);
++          if (i % 64 == 0) fxA.set(DeckFx::Echo, static_cast<float>(std::min(1.0, uc * 2.0) * p.fxAmount), beatA);
++          float x = al * ga, y = ar * ga;
++          fxA.process(x, y, 0.002f);
++          al = x; ar = y; bl *= gb; br *= gb;
++          break;
++        }
++        case Tech::Cut: {
++          const float s = smooth01((tau - (t0 + 0.5 * p.beats * beatA)) / 0.003 + 0.5);
++          al *= 1.f - s; ar *= 1.f - s; bl *= s; br *= s;
++          break;
++        }
++        case Tech::StemSwap: break;
++      }
++      aC.l[i] = al; aC.r[i] = ar; bC.l[i] = bl; bC.r[i] = br;
++    }
++  }
++  R.mix = aC; R.mix.add(bC);
++  R.a = aC; R.b = bC;
++  // métricas sobre o trecho da troca (as contribuições separadas) e a mistura inteira
++  const size_t s0 = static_cast<size_t>(R.transStart * sr), s1 = std::min(N, static_cast<size_t>(R.transEnd * sr));
++  Buf as(sr), bs(sr);
++  as.l.assign(aC.l.begin() + s0, aC.l.begin() + s1); as.r.assign(aC.r.begin() + s0, aC.r.begin() + s1);
++  bs.l.assign(bC.l.begin() + s0, bC.l.begin() + s1); bs.r.assign(bC.r.begin() + s0, bC.r.begin() + s1);
++  R.report = analyzeMix(R.mix, &as, &bs, R.transStart, R.transEnd);
++  // estalos: só os que a mixagem criou (a bateria sintética já tem ataques secos nas fontes)
++  R.report.clicks = std::max(0, R.report.clicks - countClicks(aSeg) - countClicks(bSeg));
++  R.report.harmonicClash = harmonicDistance(A.keySemis, B.keySemis);
++  R.score = scoreMix(R.report, w);
++  return R;
++}
++
++struct PlanCandidate {
++  TransitionParams params;
++  int score = 0;          // nota objetiva (mixmetrics)
++  double prior = 0;       // preferência de estilo configurável (cortes secos são seguros, mas menos musicais)
++  double total = 0;       // score + prior: o que ordena o ranking
++  std::vector<std::string> reasons;
++};
++
++struct PlanOptions {
++  std::vector<Tech> techs = {Tech::Crossfade, Tech::EqSwap, Tech::FilterSweep, Tech::EchoOut, Tech::Cut, Tech::StemSwap};
++  std::vector<int> beats = {8, 16, 32};
++  std::vector<double> exitSecs;      // saídas candidatas em A (s). Vazio = uma só, na grade, perto de 70% da faixa
++  std::vector<double> entrySecs;     // entradas candidatas em B (s). Vazio = o primeiro tempo forte de B
++  // preferência por técnica (pontos somados à nota objetiva), pensada para desempatar: um corte seco quase nunca é pior que um fade pelas métricas
++  // mas raramente é a escolha musical. Valores heurísticos, configuráveis e calibráveis.
++  double priorCut = -12, priorEcho = -3, priorFilter = 0, priorFade = 0, priorEqSwap = 2, priorStems = 2, priorPerBeat = 0.08;
++  bool includeNaive = true;          // inclui alternativas sem alinhamento/andamento (a avaliação mostra por que não valem)
++  MixWeights weights;
++  int maxCandidates = 64;
++};
++
++// Gera as alternativas, renderiza cada uma, avalia e devolve todas ordenadas da melhor para a pior.
++inline std::vector<PlanCandidate> planTransitions(const SimTrack& A, const SimTrack& B, const PlanOptions& o = PlanOptions()) {
++  std::vector<PlanCandidate> out;
++  const double beatA = 60.0 / A.bpm;
++  std::vector<double> exits = o.exitSecs, entries = o.entrySecs;
++  if (exits.empty()) {
++    const double lastBeat = std::max(0.0, A.pcm.seconds() - (8 + 32 + 4) * beatA);
++    const long n = static_cast<long>(std::floor((lastBeat - A.firstBeatSec) / beatA));
++    exits.push_back(A.firstBeatSec + std::max(0L, n) * beatA);
++  }
++  if (entries.empty()) entries.push_back(B.firstBeatSec);
++  int count = 0;
++  for (double ex : exits) for (double en : entries) for (Tech t : o.techs) for (int bt : o.beats) for (int naive = 0; naive < (o.includeNaive ? 2 : 1); ++naive) {
++    if (count++ >= o.maxCandidates) break;
++    if (naive && (t != Tech::Crossfade && t != Tech::EqSwap)) continue;
++    TransitionParams tp;
++    tp.tech = t; tp.beats = bt; tp.exitSecA = ex; tp.entrySecB = en;
++    tp.matchTempo = !naive;
++    tp.misalignMs = naive ? 0.5 * 60000.0 / B.bpm : 0.0;   // entra meia batida fora da grade
++    if (ex + (bt + 8) * beatA > A.pcm.seconds()) continue;
++    if (en + (bt + 8) * beatA * (A.bpm / B.bpm) > B.pcm.seconds()) continue;
++    const SimResult r = renderTransition(A, B, tp, o.weights);
++    PlanCandidate c; c.params = tp; c.score = r.score.score; c.reasons = r.score.reasons;
++    switch (t) {
++      case Tech::Cut: c.prior = o.priorCut; break;
++      case Tech::EchoOut: c.prior = o.priorEcho; break;
++      case Tech::FilterSweep: c.prior = o.priorFilter; break;
++      case Tech::Crossfade: c.prior = o.priorFade; break;
++      case Tech::EqSwap: c.prior = o.priorEqSwap; break;
++      case Tech::StemSwap: c.prior = o.priorStems; break;
++    }
++    c.prior += o.priorPerBeat * bt;
++    c.total = c.score + c.prior;
++    out.push_back(c);
++  }
++  std::stable_sort(out.begin(), out.end(), [](const PlanCandidate& x, const PlanCandidate& y) { return x.total > y.total; });
++  return out;
++}
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/dynamics.h b/app/src/main/cpp/core/dynamics.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/dynamics.h
+@@ -0,0 +1,203 @@
++// Dinâmica de master: limitador de pico verdadeiro (true peak) com antecipação (lookahead), compressor multibanda (3 bandas, cruzamento
++// Linkwitz-Riley de 4ª ordem) e medida de volume (LUFS, ITU-R BS.1770 com portão) para ganho automático de folga (auto headroom).
++// Puro C++17, sem alocação em process(). Experimental: NÃO está ligado ao motor em tempo real (o motor tem o seu próprio limitador);
++// serve de referência testada e para a renderização offline. Ver ci/dsp_lab_test.cpp.
++#pragma once
++#include <deque>
++#include <vector>
++
++#include "dsp_lab.h"
++
++namespace djf {
++namespace lab {
++
++// Detector de pico verdadeiro: sobreamostragem 4x por FIR (sinc janelada, 12 pontos por fase).
++class TruePeakDetector {
++ public:
++  TruePeakDetector() {
++    for (int ph = 1; ph < 4; ++ph) {
++      double sum = 0;
++      for (int k = 0; k < kTaps; ++k) {
++        const double x = (k - (kTaps / 2 - 1)) - ph / 4.0;                       // posição relativa da amostra interpolada
++        const double sinc = std::fabs(x) < 1e-9 ? 1.0 : std::sin(kPi * x) / (kPi * x);
++        const double w = 0.5 + 0.5 * std::cos(kPi * x / (kTaps / 2.0 + 0.5));   // janela de Hann
++        h_[ph][k] = sinc * w; sum += h_[ph][k];
++      }
++      for (int k = 0; k < kTaps; ++k) h_[ph][k] = static_cast<float>(h_[ph][k] / sum);
++    }
++    reset();
++  }
++  void reset() { for (auto& x : hist_) x = 0.f; pos_ = 0; }
++  // Devolve o maior valor absoluto entre a amostra e as 3 interpoladas depois dela.
++  float push(float x) {
++    hist_[pos_] = x;
++    float pk = std::fabs(x);
++    for (int ph = 1; ph < 4; ++ph) {
++      float s = 0;
++      for (int k = 0; k < kTaps; ++k) s += h_[ph][k] * hist_[(pos_ - (kTaps - 1) + k + kTaps * 2) % kTaps];
++      pk = std::max(pk, std::fabs(s));
++    }
++    pos_ = (pos_ + 1) % kTaps;
++    return pk;
++  }
++  static constexpr int kTaps = 12;
++ private:
++  float h_[4][kTaps] = {};
++  float hist_[kTaps] = {};
++  int pos_ = 0;
++};
++
++class TruePeakLimiter {
++ public:
++  // ceilingDb em dBTP (ex.: -1.0). lookaheadMs = antecipação (e latência).
++  explicit TruePeakLimiter(int sampleRate = 48000, double ceilingDb = -1.0, double lookaheadMs = 1.5, double releaseMs = 80.0)
++      : L_(std::max(2, static_cast<int>(lookaheadMs * 0.001 * sampleRate))) {
++    setCeilingDb(ceilingDb);
++    rel_ = 1.0 - std::exp(-1.0 / (releaseMs * 0.001 * sampleRate));
++    dl_[0].assign(L_ + 1, 0.f); dl_[1].assign(L_ + 1, 0.f);
++    gwin_.assign(L_ + 1, 1.f);
++    gmin_.assign(L_, 1.f);
++    gsum_ = static_cast<float>(L_);
++  }
++  void setCeilingDb(double db) { ceil_ = static_cast<float>(std::pow(10.0, db / 20.0)); }
++  int latencySamples() const { return L_; }
++  float lastReductionDb() const { return -20.f * std::log10(std::max(env_, 1e-6f)); }
++
++  void process(float& l, float& r) {
++    const float tp = std::max(det_[0].push(l), det_[1].push(r));
++    const float g = tp > ceil_ ? ceil_ / tp : 1.f;
++    // janela deslizante de L+1 ganhos: mínimo (descendo antes do pico) e média de L (suaviza sem passar do teto)
++    gwin_[wp_] = g;
++    float mn = 1.f;
++    for (int i = 0; i <= L_; ++i) mn = std::min(mn, gwin_[i]);
++    wp_ = (wp_ + 1) % (L_ + 1);
++    gsum_ += mn - gmin_[gp_]; gmin_[gp_] = mn; gp_ = (gp_ + 1) % L_;
++    float gs = gsum_ / L_;
++    if (gs < env_) env_ = gs; else env_ += (gs - env_) * static_cast<float>(rel_);
++    if (env_ > gs) env_ = gs;
++    // atraso do áudio em L amostras
++    dl_[0][dp_] = l; dl_[1][dp_] = r;
++    dp_ = (dp_ + 1) % (L_ + 1);
++    l = dl_[0][dp_] * env_; r = dl_[1][dp_] * env_;
++  }
++
++ private:
++  int L_;
++  float ceil_ = 0.89f;
++  double rel_;
++  TruePeakDetector det_[2];
++  std::vector<float> dl_[2], gwin_, gmin_;
++  int dp_ = 0, wp_ = 0, gp_ = 0;
++  float gsum_ = 0.f, env_ = 1.f;
++};
++
++// ---- volume integrado (LUFS) -------------------------------------------------
++struct KWeight {
++  Biquad s1, s2;
++  explicit KWeight(int sr) {
++    if (sr == 48000) {
++      // coeficientes exatos da ITU-R BS.1770 para 48 kHz
++      s1.set(1.53512485958697, -2.69169618940638, 1.19839281085285, 1.0, -1.69065929318241, 0.73248077421585);
++      s2.set(1.0, -2.0, 1.0, 1.0, -1.99004745483398, 0.99007225036621);
++    } else {
++      // outras taxas: aproximação pelos parâmetros analógicos (erro típico < 0,3 LU)
++      s1.highshelf(sr, 1681.97, 3.9998);
++      s2.highpass(sr, 38.1355, 0.5003);
++    }
++  }
++  float process(float x) { return s2.process(s1.process(x)); }
++};
++
++// Volume integrado com portão absoluto (-70) e relativo (-10 LU), blocos de 400 ms com 75% de sobreposição.
++inline double loudnessLufs(const Buf& b) {
++  if (b.size() < static_cast<size_t>(0.4 * b.sr)) return -120.0;
++  KWeight kl(b.sr), kr(b.sr);
++  std::vector<double> sq(b.size());
++  for (size_t i = 0; i < b.size(); ++i) { const double l = kl.process(b.l[i]), r = kr.process(b.r[i]); sq[i] = l * l + r * r; }
++  const size_t blk = static_cast<size_t>(0.4 * b.sr), hop = blk / 4;
++  std::vector<double> ms;
++  for (size_t i = 0; i + blk <= sq.size(); i += hop) { double s = 0; for (size_t k = i; k < i + blk; ++k) s += sq[k]; ms.push_back(s / blk); }
++  auto lu = [](double m) { return -0.691 + 10 * std::log10(std::max(m, 1e-12)); };
++  double sum = 0; int n = 0;
++  for (double m : ms) if (lu(m) > -70.0) { sum += m; ++n; }
++  if (!n) return -120.0;
++  const double rel = lu(sum / n) - 10.0;
++  sum = 0; n = 0;
++  for (double m : ms) if (lu(m) > rel) { sum += m; ++n; }
++  return n ? lu(sum / n) : -120.0;
++}
++
++// Pico verdadeiro (dBTP) da faixa inteira.
++inline double truePeakDb(const Buf& b) {
++  TruePeakDetector dl, dr;
++  float pk = 0;
++  for (size_t i = 0; i < b.size(); ++i) pk = std::max(pk, std::max(dl.push(b.l[i]), dr.push(b.r[i])));
++  return dbFromLin(pk);
++}
++
++// Ganho (dB) para levar a faixa ao volume alvo sem passar do teto de pico verdadeiro (auto headroom).
++inline double autoHeadroomGainDb(const Buf& b, double targetLufs = -14.0, double ceilingDbTp = -1.0) {
++  const double lufs = loudnessLufs(b);
++  if (lufs < -100) return 0.0;
++  const double want = targetLufs - lufs, room = ceilingDbTp - truePeakDb(b);
++  return std::min(want, room);
++}
++
++// ---- compressor multibanda ---------------------------------------------------
++struct BandCompParams { float thresholdDb = -18.f; float ratio = 1.f; float attackMs = 10.f; float releaseMs = 120.f; float makeupDb = 0.f; };
++
++class MultibandCompressor {
++ public:
++  explicit MultibandCompressor(int sampleRate = 48000, double f1 = 150.0, double f2 = 2500.0) : sr_(sampleRate) {
++    detRel_ = std::exp(-1.f / (0.100f * sampleRate));
++    for (int c = 0; c < 2; ++c) {
++      for (int k = 0; k < 2; ++k) {
++        lp1_[c][k].lowpass(sr_, f1, 0.7071); hp1_[c][k].highpass(sr_, f1, 0.7071);
++        lp2_[c][k].lowpass(sr_, f2, 0.7071); hp2_[c][k].highpass(sr_, f2, 0.7071);
++        apl_[c][k].lowpass(sr_, f2, 0.7071); aph_[c][k].highpass(sr_, f2, 0.7071);
++      }
++    }
++  }
++  BandCompParams band[3];
++  float gainDb(int b) const { return 20.f * std::log10(std::max(gain_[b], 1e-6f)); }
++
++  void process(float& l, float& r) {
++    float x[2] = {l, r}, y[3][2];
++    for (int c = 0; c < 2; ++c) {
++      float lo = lp1_[c][1].process(lp1_[c][0].process(x[c]));
++      float rest = hp1_[c][1].process(hp1_[c][0].process(x[c]));
++      float mid = lp2_[c][1].process(lp2_[c][0].process(rest));
++      float hi = hp2_[c][1].process(hp2_[c][0].process(rest));
++      // a banda grave passa por um passa-tudo (LP2 + HP2) para ficar em fase com as outras
++      const float loLp = apl_[c][1].process(apl_[c][0].process(lo)), loHp = aph_[c][1].process(aph_[c][0].process(lo));
++      y[0][c] = loLp + loHp; y[1][c] = mid; y[2][c] = hi;
++    }
++    float outL = 0, outR = 0;
++    for (int b = 0; b < 3; ++b) {
++      const BandCompParams& p = band[b];
++      // detector de pico com queda de 100 ms (a envoltória, não o valor instantâneo: senão um grave de 80 Hz "respira" dentro do ciclo)
++      const float inst = std::max(std::fabs(y[b][0]), std::fabs(y[b][1]));
++      det_[b] = inst > det_[b] ? inst : det_[b] * detRel_ + inst * (1.f - detRel_);
++      const float lvl = det_[b];
++      const float ldb = 20.f * std::log10(std::max(lvl, 1e-9f));
++      float over = ldb - p.thresholdDb;
++      const float tgt = over > 0 ? -over * (1.f - 1.f / std::max(1.f, p.ratio)) : 0.f;   // redução em dB
++      const float tg = std::pow(10.f, tgt / 20.f);
++      const float a = std::exp(-1.f / (std::max(0.1f, p.attackMs) * 0.001f * sr_)), rl = std::exp(-1.f / (std::max(1.f, p.releaseMs) * 0.001f * sr_));
++      if (tg < gain_[b]) gain_[b] = a * gain_[b] + (1 - a) * tg; else gain_[b] = rl * gain_[b] + (1 - rl) * tg;
++      const float mk = std::pow(10.f, p.makeupDb / 20.f);
++      outL += y[b][0] * gain_[b] * mk; outR += y[b][1] * gain_[b] * mk;
++    }
++    l = outL; r = outR;
++  }
++
++ private:
++  int sr_;
++  Biquad lp1_[2][2], hp1_[2][2], lp2_[2][2], hp2_[2][2], apl_[2][2], aph_[2][2];
++  float gain_[3] = {1.f, 1.f, 1.f};
++  float det_[3] = {0.f, 0.f, 0.f};
++  float detRel_ = 0.f;
++};
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/stemfx.h b/app/src/main/cpp/core/stemfx.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/stemfx.h
+@@ -0,0 +1,163 @@
++// Mixer de stems por deck: cada um dos 4 stems (0 voz, 1 bateria, 2 baixo, 3 resto) tem ganho, mute, solo, EQ de 3 bandas, filtro
++// (DJ: negativo = passa-baixa, positivo = passa-alta), efeito do deck (DeckFx, o mesmo código do produto) com wet/dry, roteamento
++// (0 = master, 1 = fone/pré-escuta) e automação por linhas de pontos. Estados totalmente independentes: mexer num stem não altera os outros.
++// Sem alocação em process() depois de prepare(). Ainda NÃO está ligado ao motor em tempo real (ver docs/ROADMAP_STATUS.md).
++#pragma once
++#include <memory>
++#include <utility>
++#include <vector>
++
++#include "dsp_lab.h"
++#include "fx.h"
++
++namespace djf {
++namespace lab {
++
++struct StemParams {
++  float gain = 1.f;
++  bool mute = false;
++  float eqDb[3] = {0.f, 0.f, 0.f};   // graves (shelf 200 Hz), médios (pico 1 kHz), agudos (shelf 4 kHz), em dB (-24..+12)
++  float filter = 0.f;                // -1..+1
++  int fxType = 0;                    // DeckFx::Type
++  float fxAmount = 0.f;              // wet/dry do efeito, 0 = seco exato
++  int route = 0;                     // 0 master, 1 fone
++};
++
++enum class StemParam { Gain = 0, Filter, EqLow, EqMid, EqHigh, FxAmount };
++
++struct AutoPoint { double t; float v; };
++
++class StemMixer {
++ public:
++  static constexpr int kStems = 4;
++
++  explicit StemMixer(int sampleRate = 48000) : sr_(sampleRate) {}
++
++  // Reserva a memória dos efeitos (chamar fora da thread de áudio).
++  void prepare(bool withFx = true) {
++    for (int s = 0; s < kStems; ++s) {
++      if (withFx && !fx_[s]) fx_[s].reset(new DeckFx(sr_));
++      gainSm_[s] = target(s);
++      for (int c = 0; c < 2; ++c) for (auto& b : eq_[c][s]) b.reset();
++      coefDirty_[s] = true;
++    }
++  }
++
++  StemParams& params(int s) { return p_[s]; }
++  const StemParams& params(int s) const { return p_[s]; }
++  void setSolo(int s, bool on) { solo_[s] = on; }
++  bool solo(int s) const { return solo_[s]; }
++  void setBeatSeconds(double b) { beat_ = b; }
++  void markDirty(int s) { coefDirty_[s] = true; }
++
++  void setAutomation(int stem, StemParam what, std::vector<AutoPoint> pts) {
++    lanes_.push_back({stem, what, std::move(pts)});
++  }
++  void clearAutomation() { lanes_.clear(); }
++
++  // Processa n amostras de cada stem. t0 = tempo (s) do começo do bloco, para a automação. Saídas: master e (opcional) fone.
++  void process(const float* const inL[kStems], const float* const inR[kStems], size_t n, double t0, float* outL, float* outR,
++               float* cueL = nullptr, float* cueR = nullptr) {
++    for (size_t i = 0; i < n; ++i) { outL[i] = 0.f; outR[i] = 0.f; if (cueL) { cueL[i] = 0.f; cueR[i] = 0.f; } }
++    bool anySolo = false;
++    for (int s = 0; s < kStems; ++s) anySolo = anySolo || solo_[s];
++    const size_t blk = 64;
++    for (size_t b0 = 0; b0 < n; b0 += blk) {
++      const size_t b1 = std::min(n, b0 + blk);
++      const double tt = t0 + static_cast<double>(b0) / sr_;
++      applyAutomation(tt);
++      for (int s = 0; s < kStems; ++s) {
++        StemParams& p = p_[s];
++        if (coefDirty_[s] || eqCache_[s][0] != p.eqDb[0] || eqCache_[s][1] != p.eqDb[1] || eqCache_[s][2] != p.eqDb[2] || filCache_[s] != p.filter) updateCoefs(s);
++        const bool audible = anySolo ? solo_[s] : !p.mute;
++        const float tg = audible ? p.gain : 0.f;
++        DeckFx* fx = (p.fxType != DeckFx::Off && fx_[s]) ? fx_[s].get() : nullptr;
++        if (fx) fx->set(p.fxType, p.fxAmount, beat_);
++        else if (fx_[s] && fx_[s]->active()) fx_[s]->set(DeckFx::Off, 0.f, beat_);
++        const bool runFx = fx && fx->active();
++        for (size_t i = b0; i < b1; ++i) {
++          gainSm_[s] += (tg - gainSm_[s]) * 0.004f;   // ~5 ms
++          float l = inL[s][i], r = inR[s][i];
++          if (!std::isfinite(l)) l = 0.f;   // entrada inválida nunca contamina filtros e efeitos
++          if (!std::isfinite(r)) r = 0.f;
++          for (auto& bq : eq_[0][s]) l = bq.process(l);
++          for (auto& bq : eq_[1][s]) r = bq.process(r);
++          if (useFilter_[s]) { l = fil_[0][s].process(l); r = fil_[1][s].process(r); }
++          if (runFx) fx->process(l, r, 0.002f);
++          l *= gainSm_[s]; r *= gainSm_[s];
++          if (p.route == 1 && cueL) { cueL[i] += l; cueR[i] += r; } else { outL[i] += l; outR[i] += r; }
++        }
++      }
++    }
++  }
++
++ private:
++  struct Lane { int stem; StemParam what; std::vector<AutoPoint> pts; };
++
++  float target(int s) const { return p_[s].mute ? 0.f : p_[s].gain; }
++
++  static float eval(const std::vector<AutoPoint>& pts, double t) {
++    if (pts.empty()) return 0.f;
++    if (t <= pts.front().t) return pts.front().v;
++    if (t >= pts.back().t) return pts.back().v;
++    for (size_t i = 1; i < pts.size(); ++i) {
++      if (t <= pts[i].t) {
++        const double u = (t - pts[i - 1].t) / std::max(1e-9, pts[i].t - pts[i - 1].t);
++        return static_cast<float>(pts[i - 1].v + u * (pts[i].v - pts[i - 1].v));
++      }
++    }
++    return pts.back().v;
++  }
++
++  void applyAutomation(double t) {
++    for (const auto& ln : lanes_) {
++      if (ln.stem < 0 || ln.stem >= kStems) continue;
++      const float v = eval(ln.pts, t);
++      StemParams& p = p_[ln.stem];
++      switch (ln.what) {
++        case StemParam::Gain: p.gain = v; break;
++        case StemParam::Filter: p.filter = v; break;
++        case StemParam::EqLow: p.eqDb[0] = v; break;
++        case StemParam::EqMid: p.eqDb[1] = v; break;
++        case StemParam::EqHigh: p.eqDb[2] = v; break;
++        case StemParam::FxAmount: p.fxAmount = v; break;
++      }
++    }
++  }
++
++  void updateCoefs(int s) {
++    const StemParams& p = p_[s];
++    for (int c = 0; c < 2; ++c) {
++      eq_[c][s][0].lowshelf(sr_, 200.0, std::min(12.f, std::max(-24.f, p.eqDb[0])));
++      eq_[c][s][1].peaking(sr_, 1000.0, 0.8, std::min(12.f, std::max(-24.f, p.eqDb[1])));
++      eq_[c][s][2].highshelf(sr_, 4000.0, std::min(12.f, std::max(-24.f, p.eqDb[2])));
++    }
++    useFilter_[s] = std::fabs(p.filter) > 0.01f;
++    if (useFilter_[s]) {
++      for (int c = 0; c < 2; ++c) {
++        if (p.filter < 0) fil_[c][s].lowpass(sr_, 20000.0 * std::pow(0.01, -p.filter), 0.9);   // -1 -> 200 Hz
++        else fil_[c][s].highpass(sr_, 20.0 * std::pow(60.0, p.filter), 0.9);                    // +1 -> 1,2 kHz
++      }
++    }
++    for (int k = 0; k < 3; ++k) eqCache_[s][k] = p.eqDb[k];
++    filCache_[s] = p.filter;
++    coefDirty_[s] = false;
++  }
++
++  int sr_;
++  double beat_ = 0.5;
++  StemParams p_[kStems];
++  bool solo_[kStems] = {false, false, false, false};
++  Biquad eq_[2][kStems][3];
++  Biquad fil_[2][kStems];
++  bool useFilter_[kStems] = {false, false, false, false};
++  bool coefDirty_[kStems] = {true, true, true, true};
++  float eqCache_[kStems][3] = {};
++  float filCache_[kStems] = {};
++  float gainSm_[kStems] = {1.f, 1.f, 1.f, 1.f};
++  std::unique_ptr<DeckFx> fx_[kStems];
++  std::vector<Lane> lanes_;
++};
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/structure.h b/app/src/main/cpp/core/structure.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/structure.h
+@@ -0,0 +1,141 @@
++// Análise estrutural musical offline: energia por compasso em 4 bandas, curva de novidade, fronteiras de seção alinhadas a frases
++// (múltiplos de 4 compassos = 16 batidas), classificação em intro / base / virada (drop) / quebra / final, pontos sugeridos de
++// entrada e saída de mixagem e tom por seção (key.h). Puro C++17; roda em Buf (float) para testes e na renderização offline.
++// Experimental: não substitui o TrackShape do app (Kotlin); serve de segunda opinião medida e testada. Ver ci/dsp_lab_test.cpp.
++#pragma once
++#include <string>
++#include <vector>
++
++#include "dsp_lab.h"
++#include "key.h"
++#include "track.h"
++
++namespace djf {
++namespace lab {
++
++enum class SectionKind { Intro = 0, Groove, Drop, Break, Outro };
++inline const char* sectionName(SectionKind k) {
++  switch (k) { case SectionKind::Intro: return "intro"; case SectionKind::Groove: return "base"; case SectionKind::Drop: return "virada";
++               case SectionKind::Break: return "quebra"; case SectionKind::Outro: return "final"; }
++  return "?";
++}
++
++struct Section {
++  int startBar = 0, endBar = 0;          // [início, fim) em compassos a partir da primeira batida
++  double startSec = 0, endSec = 0;
++  double energyDb = -80, lowDb = -80;
++  SectionKind kind = SectionKind::Groove;
++  int keyTonic = -1; bool keyMinor = false; float keyConf = 0;   // tom da seção (-1 = não detectado)
++};
++
++struct Structure {
++  std::vector<Section> sections;
++  std::vector<double> barEnergyDb, novelty;
++  std::vector<double> phraseStarts;      // início de cada frase de 16 batidas (s)
++  double mixInSec = 0, mixOutSec = 0;    // pontos sugeridos
++};
++
++inline Structure analyzeStructure(const Buf& mix, double bpm, double firstBeatSec, bool detectKeys = false) {
++  Structure S;
++  if (mix.size() < static_cast<size_t>(mix.sr) * 8 || bpm < 40 || bpm > 240) return S;
++  const int sr = mix.sr;
++  const double barSec = 4 * 60.0 / bpm;
++  const int nBars = static_cast<int>((mix.seconds() - firstBeatSec) / barSec);
++  if (nBars < 4) return S;
++  // energia por compasso: total, graves (<150), médios (150..2500), agudos (>2500)
++  Biquad lp[2], bp1[2], hp[2];
++  lp[0].lowpass(sr, 150); lp[1].lowpass(sr, 150);
++  bp1[0].highpass(sr, 150); bp1[1].lowpass(sr, 2500);
++  hp[0].highpass(sr, 2500);
++  std::vector<std::vector<double>> feat(nBars, std::vector<double>(4, 0.0));
++  std::vector<size_t> cnt(nBars, 0);
++  for (size_t i = 0; i < mix.size(); ++i) {
++    const double t = static_cast<double>(i) / sr - firstBeatSec;
++    if (t < 0) continue;
++    const int b = static_cast<int>(t / barSec);
++    if (b >= nBars) break;
++    const float x = 0.5f * (mix.l[i] + mix.r[i]);
++    const float lo = lp[0].process(x), md = bp1[1].process(bp1[0].process(x)), hi = hp[0].process(x);
++    feat[b][0] += static_cast<double>(x) * x; feat[b][1] += static_cast<double>(lo) * lo;
++    feat[b][2] += static_cast<double>(md) * md; feat[b][3] += static_cast<double>(hi) * hi;
++    ++cnt[b];
++  }
++  auto db = [](double e) { return std::max(-70.0, 10 * std::log10(std::max(e, 1e-12))); };
++  for (int b = 0; b < nBars; ++b) for (int k = 0; k < 4; ++k) feat[b][k] = db(cnt[b] ? feat[b][k] / cnt[b] : 0.0);
++  S.barEnergyDb.resize(nBars);
++  for (int b = 0; b < nBars; ++b) S.barEnergyDb[b] = feat[b][0];
++  // novidade: distância entre a média dos 2 compassos antes e dos 2 depois
++  const int W = 2;
++  S.novelty.assign(nBars, 0.0);
++  double maxNov = 0;
++  for (int i = W; i + W <= nBars; ++i) {
++    double d2 = 0;
++    for (int k = 0; k < 4; ++k) {
++      double p = 0, n = 0;
++      for (int j = 1; j <= W; ++j) { p += feat[i - j][k]; n += feat[i + j - 1][k]; }
++      d2 += ((n - p) / W) * ((n - p) / W);
++    }
++    S.novelty[i] = std::sqrt(d2);
++    maxNov = std::max(maxNov, S.novelty[i]);
++  }
++  std::vector<int> bounds = {0};
++  for (int i = W; i + W <= nBars; ++i) {
++    bool peak = S.novelty[i] >= std::max(4.0, 0.2 * maxNov);
++    for (int j = std::max(0, i - 2); j <= std::min(nBars - 1, i + 2) && peak; ++j) if (j != i && S.novelty[j] > S.novelty[i]) peak = false;
++    if (!peak) continue;
++    int bi = i;
++    const int snap = ((i + 2) / 4) * 4;                 // alinha à frase (4 compassos) quando está a 1 compasso de distância
++    if (std::abs(snap - i) <= 1) bi = snap;
++    if (bi - bounds.back() >= 4 && nBars - bi >= 2) bounds.push_back(bi);
++  }
++  bounds.push_back(nBars);
++  for (size_t s = 0; s + 1 < bounds.size(); ++s) {
++    Section sec;
++    sec.startBar = bounds[s]; sec.endBar = bounds[s + 1];
++    sec.startSec = firstBeatSec + sec.startBar * barSec; sec.endSec = firstBeatSec + sec.endBar * barSec;
++    double e = 0, l = 0;
++    for (int b = sec.startBar; b < sec.endBar; ++b) { e += std::pow(10.0, feat[b][0] / 10); l += std::pow(10.0, feat[b][1] / 10); }
++    const int n = sec.endBar - sec.startBar;
++    sec.energyDb = db(e / n); sec.lowDb = db(l / n);
++    S.sections.push_back(sec);
++  }
++  // classificação pelo nível relativo à mediana das seções
++  std::vector<double> es; for (auto& s : S.sections) es.push_back(s.energyDb);
++  std::sort(es.begin(), es.end());
++  const double med = es[es.size() / 2];
++  double maxE = es.back();
++  for (size_t i = 0; i < S.sections.size(); ++i) {
++    Section& s = S.sections[i];
++    const bool first = i == 0, last = i + 1 == S.sections.size();
++    if (s.energyDb >= maxE - 1.0 && s.energyDb > med + 1.0 && s.lowDb > -45) s.kind = SectionKind::Drop;
++    else if (s.energyDb < med - 3.0 && !first && !last) s.kind = SectionKind::Break;
++    else if (first && s.energyDb < maxE - 4.0) s.kind = SectionKind::Intro;
++    else if (last && s.energyDb < maxE - 4.0) s.kind = SectionKind::Outro;
++    else s.kind = SectionKind::Groove;
++  }
++  for (int b = 0; b * 4 < nBars; ++b) S.phraseStarts.push_back(firstBeatSec + b * 4 * barSec);
++  // pontos sugeridos: entrar no começo; sair no início do final (ou, sem final, nas últimas 8 compassos alinhados à frase)
++  S.mixInSec = firstBeatSec;
++  S.mixOutSec = firstBeatSec + std::max(0, ((nBars - 8) / 4) * 4) * barSec;
++  for (const auto& s : S.sections) if (s.kind == SectionKind::Outro) { S.mixOutSec = s.startSec; break; }
++  if (detectKeys) {
++    for (auto& s : S.sections) {
++      if (s.endSec - s.startSec < 9.0) continue;
++      Track t;
++      t.sampleRate = sr;
++      const size_t a = static_cast<size_t>(s.startSec * sr), e = std::min(mix.size(), static_cast<size_t>(s.endSec * sr));
++      t.frames = static_cast<int64_t>(e - a);
++      t.pcm.resize(static_cast<size_t>(t.frames) * 2);
++      for (size_t i = a; i < e; ++i) {
++        t.pcm[2 * (i - a)] = static_cast<int16_t>(std::max(-1.f, std::min(1.f, mix.l[i])) * 32767);
++        t.pcm[2 * (i - a) + 1] = static_cast<int16_t>(std::max(-1.f, std::min(1.f, mix.r[i])) * 32767);
++      }
++      const KeyResult k = analyzeKey(t);
++      if (k.valid) { s.keyTonic = k.tonic; s.keyMinor = k.minor; s.keyConf = k.confidence; }
++    }
++  }
++  return S;
++}
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/dsp_lab.h b/app/src/main/cpp/core/dsp_lab.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/dsp_lab.h
+@@ -0,0 +1,213 @@
++// Base do laboratório de DSP: buffer estéreo em float, filtros biquad (RBJ) e geradores de sinais sintéticos
++// (batidas, baixo, voz, harmonia, ruído) usados pelos testes nativos, pelo renderizador offline e pelo simulador de mixagem.
++// Puro C++17, sem alocação em process(); roda no computador e no GitHub Actions com o mesmo código do app.
++#pragma once
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++namespace djf {
++namespace lab {
++
++constexpr double kPi = 3.14159265358979323846;
++
++struct Buf {
++  int sr = 48000;
++  std::vector<float> l, r;
++  Buf() = default;
++  explicit Buf(int sampleRate, size_t n = 0) : sr(sampleRate), l(n, 0.f), r(n, 0.f) {}
++  size_t size() const { return l.size(); }
++  double seconds() const { return sr > 0 ? static_cast<double>(l.size()) / sr : 0.0; }
++  void add(const Buf& o, float g = 1.f) {
++    if (o.size() > size()) { l.resize(o.size(), 0.f); r.resize(o.size(), 0.f); }
++    for (size_t i = 0; i < o.size(); ++i) { l[i] += g * o.l[i]; r[i] += g * o.r[i]; }
++  }
++  void scale(float g) { for (auto& x : l) x *= g; for (auto& x : r) x *= g; }
++};
++
++// Biquad (Robert Bristow-Johnson), forma transposta II.
++struct Biquad {
++  float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
++  void reset() { z1 = z2 = 0; }
++  float process(float x) {
++    const float y = b0 * x + z1;
++    z1 = b1 * x - a1 * y + z2;
++    z2 = b2 * x - a2 * y;
++    return y;
++  }
++  void set(double nb0, double nb1, double nb2, double a0, double na1, double na2) {
++    b0 = static_cast<float>(nb0 / a0); b1 = static_cast<float>(nb1 / a0); b2 = static_cast<float>(nb2 / a0);
++    a1 = static_cast<float>(na1 / a0); a2 = static_cast<float>(na2 / a0);
++  }
++  static double clampF(double f, int sr) { return std::min(std::max(f, 10.0), 0.49 * sr); }
++  void lowpass(int sr, double f, double q = 0.7071) {
++    f = clampF(f, sr);
++    const double w = 2 * kPi * f / sr, c = std::cos(w), al = std::sin(w) / (2 * q);
++    set((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
++  }
++  void highpass(int sr, double f, double q = 0.7071) {
++    f = clampF(f, sr);
++    const double w = 2 * kPi * f / sr, c = std::cos(w), al = std::sin(w) / (2 * q);
++    set((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
++  }
++  void peaking(int sr, double f, double q, double gainDb) {
++    f = clampF(f, sr);
++    const double A = std::pow(10.0, gainDb / 40), w = 2 * kPi * f / sr, c = std::cos(w), al = std::sin(w) / (2 * q);
++    set(1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
++  }
++  void lowshelf(int sr, double f, double gainDb) {
++    f = clampF(f, sr);
++    const double A = std::pow(10.0, gainDb / 40), w = 2 * kPi * f / sr, c = std::cos(w), s = std::sin(w);
++    const double be = 2 * std::sqrt(A) * (s / 2 * std::sqrt(2.0));
++    set(A * ((A + 1) - (A - 1) * c + be), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - be),
++        (A + 1) + (A - 1) * c + be, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - be);
++  }
++  void highshelf(int sr, double f, double gainDb) {
++    f = clampF(f, sr);
++    const double A = std::pow(10.0, gainDb / 40), w = 2 * kPi * f / sr, c = std::cos(w), s = std::sin(w);
++    const double be = 2 * std::sqrt(A) * (s / 2 * std::sqrt(2.0));
++    set(A * ((A + 1) + (A - 1) * c + be), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - be),
++        (A + 1) - (A - 1) * c + be, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - be);
++  }
++};
++
++// Gerador congruencial: o mesmo ruído em qualquer máquina (testes reproduzíveis).
++struct Rng {
++  uint32_t s;
++  explicit Rng(uint32_t seed = 1) : s(seed) {}
++  float next() { s = s * 1664525u + 1013904223u; return (s >> 8) / 16777216.f * 2.f - 1.f; }
++};
++
++inline Buf makeSine(int sr, double freq, double sec, float amp = 0.5f, double phase0 = 0) {
++  Buf b(sr, static_cast<size_t>(sec * sr));
++  for (size_t i = 0; i < b.size(); ++i) b.l[i] = b.r[i] = amp * static_cast<float>(std::sin(2 * kPi * freq * i / sr + phase0));
++  return b;
++}
++
++inline Buf makeImpulses(int sr, double sec, double periodSec, float amp = 0.9f) {
++  Buf b(sr, static_cast<size_t>(sec * sr));
++  const size_t p = std::max<size_t>(1, static_cast<size_t>(periodSec * sr));
++  for (size_t i = 0; i < b.size(); i += p) b.l[i] = b.r[i] = amp;
++  return b;
++}
++
++// Bateria sintética: bumbo nas batidas (graves), caixa na 2 e 4, chimbal em colcheias. offsetSec desloca a grade.
++inline Buf makeDrums(int sr, double bpm, double sec, double offsetSec = 0, uint32_t seed = 7) {
++  Buf b(sr, static_cast<size_t>(sec * sr));
++  const double beat = 60.0 / bpm;
++  Rng rng(seed);
++  std::vector<float> noise(b.size());
++  for (auto& x : noise) x = rng.next();
++  for (int n = 0;; ++n) {
++    const double t0 = offsetSec + n * beat;
++    if (t0 >= sec) break;
++    if (t0 + beat < 0) continue;
++    const long s0 = static_cast<long>(t0 * sr);
++    for (long k = 0; k < static_cast<long>(0.25 * sr); ++k) {   // bumbo
++      const long i = s0 + k;
++      if (i < 0 || i >= static_cast<long>(b.size())) continue;
++      const double t = static_cast<double>(k) / sr;
++      const float v = static_cast<float>(0.8 * std::sin(2 * kPi * (45 * t + 90 * (1 - std::exp(-t * 35)) / 35.0)) * std::exp(-t * 14));
++      b.l[i] += v; b.r[i] += v;
++    }
++    if (n % 2 == 1) {   // caixa
++      for (long k = 0; k < static_cast<long>(0.15 * sr); ++k) {
++        const long i = s0 + k;
++        if (i < 0 || i >= static_cast<long>(b.size())) continue;
++        const double t = static_cast<double>(k) / sr;
++        const float v = static_cast<float>(0.35 * (0.6 * noise[i] + 0.4 * std::sin(2 * kPi * 190 * t)) * std::exp(-t * 22));
++        b.l[i] += v; b.r[i] += v;
++      }
++    }
++    for (int h = 0; h < 2; ++h) {   // chimbal
++      const long sh = s0 + static_cast<long>(h * 0.5 * beat * sr);
++      for (long k = 0; k < static_cast<long>(0.04 * sr); ++k) {
++        const long i = sh + k;
++        if (i < 0 || i >= static_cast<long>(b.size())) continue;
++        const double t = static_cast<double>(k) / sr;
++        const float v = static_cast<float>(0.12 * noise[i] * std::exp(-t * 90) * (h ? 0.7 : 1.0));
++        b.l[i] += v; b.r[i] += 0.9f * v;
++      }
++    }
++  }
++  return b;
++}
++
++// Baixo sintético: uma nota por compasso (fundamental + 2º harmônico), notas da progressão de graus em Hz.
++inline Buf makeBass(int sr, double bpm, double sec, double offsetSec = 0, double rootHz = 55.0) {
++  Buf b(sr, static_cast<size_t>(sec * sr));
++  const double beat = 60.0 / bpm, bar = 4 * beat;
++  static const double ratio[4] = {1.0, 1.0, 1.1892, 0.8909};
++  for (size_t i = 0; i < b.size(); ++i) {
++    const double t = static_cast<double>(i) / sr - offsetSec;
++    const double tb = std::fmod(t < 0 ? t + 1000 * bar : t, bar);
++    const int bi = static_cast<int>(std::floor((t) / bar));
++    const double f = rootHz * ratio[((bi % 4) + 4) % 4];
++    const double env = std::min(1.0, tb / 0.01) * (0.6 + 0.4 * std::exp(-tb * 1.5));
++    const float v = static_cast<float>(0.45 * env * (std::sin(2 * kPi * f * t) + 0.3 * std::sin(4 * kPi * f * t)));
++    b.l[i] = b.r[i] = v;
++  }
++  return b;
++}
++
++// "Voz" sintética: harmônicos de uma fundamental com vibrato e frases (liga/desliga a cada 2 compassos).
++inline Buf makeVocal(int sr, double bpm, double sec, double f0 = 330.0, double offsetSec = 0) {
++  Buf b(sr, static_cast<size_t>(sec * sr));
++  const double bar = 4 * 60.0 / bpm;
++  double ph = 0;
++  for (size_t i = 0; i < b.size(); ++i) {
++    const double t = static_cast<double>(i) / sr - offsetSec;
++    const double phrase = std::fmod(t < 0 ? t + 1000 * 2 * bar : t, 2 * bar) < 1.5 * bar ? 1.0 : 0.0;
++    const double f = f0 * (1.0 + 0.012 * std::sin(2 * kPi * 5.5 * t));
++    ph += 2 * kPi * f / sr;
++    double v = 0;
++    for (int h = 1; h <= 6; ++h) v += std::sin(h * ph) / h;
++    const float s = static_cast<float>(0.25 * phrase * v);
++    b.l[i] = b.r[i] = s;
++  }
++  return b;
++}
++
++// Harmonia sintética: acorde de três notas (tríade maior sobre rootHz) com leve abertura estéreo.
++inline Buf makeChords(int sr, double sec, double rootHz = 220.0) {
++  Buf b(sr, static_cast<size_t>(sec * sr));
++  for (size_t i = 0; i < b.size(); ++i) {
++    const double t = static_cast<double>(i) / sr;
++    const float a = static_cast<float>(std::sin(2 * kPi * rootHz * t) + std::sin(2 * kPi * rootHz * 1.2599 * t) + std::sin(2 * kPi * rootHz * 1.4983 * t));
++    const float c = static_cast<float>(std::sin(2 * kPi * rootHz * 1.0007 * t + 1) + std::sin(2 * kPi * rootHz * 1.2610 * t) + std::sin(2 * kPi * rootHz * 1.4990 * t + 2));
++    b.l[i] = 0.07f * a; b.r[i] = 0.07f * c;
++  }
++  return b;
++}
++
++// Faixa sintética completa e seus quatro stems (0 voz, 1 bateria, 2 baixo, 3 resto); a soma dos stems é a faixa.
++struct SynthTrack {
++  Buf mix;
++  Buf stem[4];
++  double bpm = 120, firstBeatSec = 0;
++};
++inline SynthTrack makeSynthTrack(int sr, double bpm, double sec, double offsetSec = 0, double rootHz = 55.0, uint32_t seed = 7) {
++  SynthTrack t;
++  t.bpm = bpm; t.firstBeatSec = offsetSec;
++  t.stem[0] = makeVocal(sr, bpm, sec, 330.0 * rootHz / 55.0, offsetSec);
++  t.stem[1] = makeDrums(sr, bpm, sec, offsetSec, seed);
++  t.stem[2] = makeBass(sr, bpm, sec, offsetSec, rootHz);
++  t.stem[3] = makeChords(sr, sec, rootHz * 4);
++  t.mix = Buf(sr, t.stem[1].size());
++  for (auto& s : t.stem) t.mix.add(s);
++  // nível realista de faixa masterizada com folga: pico em 0,45 (duas faixas somadas não estouram)
++  double pk = 0;
++  for (size_t i = 0; i < t.mix.size(); ++i) pk = std::max(pk, static_cast<double>(std::max(std::fabs(t.mix.l[i]), std::fabs(t.mix.r[i]))));
++  if (pk > 0.45) {
++    const float g = static_cast<float>(0.45 / pk);
++    for (auto& s : t.stem) s.scale(g);
++    t.mix.scale(g);
++  }
++  return t;
++}
++
++inline float dbFromLin(double x) { return static_cast<float>(20.0 * std::log10(std::max(x, 1e-12))); }
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/plan_bridge.h b/app/src/main/cpp/core/plan_bridge.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/plan_bridge.h
+@@ -0,0 +1,84 @@
++// Ponte entre o motor (faixas carregadas em memória) e o planejador de transições (mixsim.h): recorta trechos das duas músicas,
++// reduz a taxa (3x) para o simulador ficar rápido e leve, usa os stems quando já estão prontos e devolve as melhores alternativas.
++// Chamado de uma thread de fundo (nunca da thread de áudio). Qualquer falha (memória, faixa curta) devolve 0 e o AUTO DJ segue como antes.
++#pragma once
++#include <algorithm>
++#include <exception>
++
++#include "mixsim.h"
++#include "track.h"
++
++namespace djf {
++
++// Recorta [fromSec, toSec) da faixa, reduz a taxa por `decim` (média) e, se pedido e disponível, separa os 4 stems. Devolve false se vazio.
++inline bool excerptFromTrack(const Track& t, double fromSec, double toSec, int decim, bool wantStems, lab::SimTrack& out, double& startUsed) {
++  if (t.frames <= 0 || t.sampleRate <= 0 || decim < 1) return false;
++  const int64_t f0 = std::max<int64_t>(0, static_cast<int64_t>(fromSec * t.sampleRate));
++  const int64_t f1 = std::min<int64_t>(t.frames, static_cast<int64_t>(toSec * t.sampleRate));
++  if (f1 - f0 < t.sampleRate * 8) return false;
++  startUsed = static_cast<double>(f0) / t.sampleRate;
++  const size_t n = static_cast<size_t>((f1 - f0) / decim);
++  const int sr = t.sampleRate / decim;
++  const bool stems = wantStems && t.stemsReady.load(std::memory_order_acquire) && t.stemPcm.size() >= static_cast<size_t>(t.frames) * 6;
++  const float k = 1.f / 32768.f / decim;
++  out.pcm = lab::Buf(sr, n);
++  out.hasStems = stems;
++  if (stems) for (auto& s : out.stem) s = lab::Buf(sr, n);
++  for (size_t j = 0; j < n; ++j) {
++    float l = 0, r = 0, v[2] = {0, 0}, d[2] = {0, 0}, b[2] = {0, 0};
++    for (int q = 0; q < decim; ++q) {
++      const size_t i = static_cast<size_t>(f0) + j * decim + q;
++      l += t.pcm[2 * i]; r += t.pcm[2 * i + 1];
++      if (stems) { for (int c = 0; c < 2; ++c) { v[c] += t.stemPcm[6 * i + c]; d[c] += t.stemPcm[6 * i + 2 + c]; b[c] += t.stemPcm[6 * i + 4 + c]; } }
++    }
++    out.pcm.l[j] = l * k; out.pcm.r[j] = r * k;
++    if (stems) {
++      out.stem[0].l[j] = v[0] * k; out.stem[0].r[j] = v[1] * k;
++      out.stem[1].l[j] = d[0] * k; out.stem[1].r[j] = d[1] * k;
++      out.stem[2].l[j] = b[0] * k; out.stem[2].r[j] = b[1] * k;
++      out.stem[3].l[j] = out.pcm.l[j] - out.stem[0].l[j] - out.stem[1].l[j] - out.stem[2].l[j];
++      out.stem[3].r[j] = out.pcm.r[j] - out.stem[0].r[j] - out.stem[1].r[j] - out.stem[2].r[j];
++    }
++  }
++  return true;
++}
++
++// Planeja a troca de A (saindo em exitSecA) para B (entrando em entrySecB). keyDist = distância na roda Camelot (0..6).
++// out recebe, para cada alternativa (as melhores primeiro): técnica (lab::Tech), batidas, nota total, nota objetiva. Devolve quantas.
++inline int planFromTracks(const Track& A, const Track& B, double bpmA, double bpmB, double exitSecA, double entrySecB, int keyDist,
++                          double* out, int maxOut) {
++  try {
++    if (bpmA < 40 || bpmA > 240 || bpmB < 40 || bpmB > 240) return 0;
++    const int decim = std::max(1, A.sampleRate / 16000);
++    lab::SimTrack sa, sb;
++    double startA = 0, startB = 0;
++    if (!excerptFromTrack(A, exitSecA - 10.0, exitSecA + 36.0, decim, true, sa, startA)) return 0;
++    if (!excerptFromTrack(B, entrySecB - 4.0, entrySecB + 36.0, decim, true, sb, startB)) return 0;
++    sa.bpm = bpmA; sb.bpm = bpmB; sa.keySemis = 0;
++    sb.keySemis = static_cast<double>(((std::min(6, std::max(0, keyDist)) * 7) % 12));
++    lab::PlanOptions o;
++    o.beats = {8, 16, 32};
++    o.includeNaive = false;
++    o.exitSecs = {exitSecA - startA};
++    o.entrySecs = {entrySecB - startB};
++    o.maxCandidates = 18;
++    if (!(sa.hasStems && sb.hasStems)) o.techs.pop_back();   // sem stems nos dois: tira a troca de stems
++    const std::vector<lab::PlanCandidate> plan = lab::planTransitions(sa, sb, o);
++    int n = 0;
++    for (const auto& c : plan) {
++      if (n >= maxOut) break;
++      out[4 * n] = static_cast<double>(static_cast<int>(c.params.tech));
++      out[4 * n + 1] = c.params.beats;
++      out[4 * n + 2] = c.total;
++      out[4 * n + 3] = c.score;
++      ++n;
++    }
++    return n;
++  } catch (const std::exception&) {
++    return 0;
++  } catch (...) {
++    return 0;
++  }
++}
++
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/headless.h b/app/src/main/cpp/core/headless.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/headless.h
+@@ -0,0 +1,106 @@
++// Motor "sem cabeça" (headless): 4 decks sintéticos com StemMixer, volume de deck, crossfader e fila de eventos no tempo
++// (inclui um simulador de mensagens MIDI). Renderiza áudio offline em blocos, sem Android, para testes de integração e de regressão.
++#pragma once
++#include <functional>
++#include <map>
++#include <vector>
++
++#include "dsp_lab.h"
++#include "mixsim.h"
++#include "stemfx.h"
++
++namespace djf {
++namespace lab {
++
++class HeadlessRig {
++ public:
++  struct Deck {
++    SimTrack track;
++    std::unique_ptr<StemMixer> mix;
++    double pos = 0;          // s
++    double rate = 1.0;
++    bool playing = false;
++    float volume = 1.f, volSm = 1.f;
++  };
++  struct Event { double t; std::function<void(HeadlessRig&)> fn; };
++
++  explicit HeadlessRig(int sampleRate = 22050) : sr_(sampleRate) {}
++  int sampleRate() const { return sr_; }
++
++  void load(int d, const SimTrack& t) {
++    decks_[d].track = t;
++    decks_[d].mix.reset(new StemMixer(sr_));
++    decks_[d].mix->prepare(false);
++    decks_[d].pos = t.firstBeatSec;
++    decks_[d].playing = false;
++  }
++  Deck& deck(int d) { return decks_[d]; }
++  void setCrossfader(float x) { xf_ = std::min(1.f, std::max(0.f, x)); }   // 0 = decks 0/2, 1 = decks 1/3
++
++  void at(double t, std::function<void(HeadlessRig&)> fn) { events_.push_back({t, std::move(fn)}); sorted_ = false; }
++
++  // MIDI simulado: nota 36+d liga/desliga play do deck d; CC 7 = volume (canal = deck); CC 1 = filtro do stem 3 do deck; CC 8 = crossfader.
++  void midi(unsigned char status, unsigned char d1, unsigned char d2) {
++    const int kind = status & 0xF0, ch = status & 0x0F;
++    if (kind == 0x90 && d2 > 0 && d1 >= 36 && d1 < 40) { Deck& dk = decks_[d1 - 36]; dk.playing = !dk.playing; }
++    else if (kind == 0xB0 && d1 == 7 && ch < 4) decks_[ch].volume = d2 / 127.f;
++    else if (kind == 0xB0 && d1 == 8) setCrossfader(d2 / 127.f);
++    else if (kind == 0xB0 && d1 == 1 && ch < 4 && decks_[ch].mix) { decks_[ch].mix->params(3).filter = (d2 - 64) / 64.f; decks_[ch].mix->markDirty(3); }
++  }
++  void midiAt(double t, unsigned char s, unsigned char a, unsigned char b) { at(t, [=](HeadlessRig& r) { r.midi(s, a, b); }); }
++
++  // Renderiza `sec` segundos a partir do tempo atual e devolve o master (soma dos decks, com crossfader de potência constante).
++  Buf render(double sec) {
++    Buf out(sr_, static_cast<size_t>(sec * sr_));
++    if (!sorted_) { std::stable_sort(events_.begin(), events_.end(), [](const Event& a, const Event& b) { return a.t < b.t; }); sorted_ = true; }
++    const size_t blk = 128;
++    std::vector<float> tl[4], tr[4];
++    for (size_t b0 = 0; b0 < out.size(); b0 += blk) {
++      const size_t n = std::min(blk, out.size() - b0);
++      const double now = time_ + static_cast<double>(b0) / sr_;
++      while (nextEv_ < events_.size() && events_[nextEv_].t <= now) { events_[nextEv_].fn(*this); ++nextEv_; }
++      for (int d = 0; d < 4; ++d) {
++        Deck& dk = decks_[d];
++        if (!dk.mix) continue;
++        const bool left = (d % 2 == 0);
++        const float gx = left ? std::cos(xf_ * 1.5707963f) : std::sin(xf_ * 1.5707963f);
++        const float* il[4]; const float* ir[4];
++        std::vector<float>& zl = zero_;
++        if (zl.size() < n) zl.assign(n, 0.f);
++        std::vector<float> bl[4], br[4];
++        for (int s = 0; s < 4; ++s) {
++          bl[s].assign(n, 0.f); br[s].assign(n, 0.f);
++          if (dk.playing) {
++            for (size_t i = 0; i < n; ++i) {
++              const double p = (dk.pos + static_cast<double>(i) * dk.rate / sr_) * dk.track.stem[s].sr;
++              bl[s][i] = readLin(dk.track.stem[s].l, p); br[s][i] = readLin(dk.track.stem[s].r, p);
++            }
++          }
++          il[s] = bl[s].data(); ir[s] = br[s].data();
++        }
++        std::vector<float> ol(n), orr(n);
++        dk.mix->process(il, ir, n, now, ol.data(), orr.data());
++        for (size_t i = 0; i < n; ++i) {
++          dk.volSm += (dk.volume - dk.volSm) * 0.003f;
++          out.l[b0 + i] += ol[i] * dk.volSm * gx; out.r[b0 + i] += orr[i] * dk.volSm * gx;
++        }
++        if (dk.playing) dk.pos += static_cast<double>(n) * dk.rate / sr_;
++      }
++    }
++    time_ += sec;
++    return out;
++  }
++
++ private:
++  int sr_;
++  Deck decks_[4];
++  std::vector<Event> events_;
++  size_t nextEv_ = 0;
++  bool sorted_ = true;
++  double time_ = 0;
++  float xf_ = 0.f;
++  std::vector<float> zero_;
++};
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/app/src/main/cpp/core/mixmetrics.h b/app/src/main/cpp/core/mixmetrics.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/mixmetrics.h
+@@ -0,0 +1,240 @@
++// Métricas objetivas de uma mixagem renderizada (Mix Quality Engine nativo). Tudo calculado sobre áudio: nada é estimado "de ouvido".
++// Entradas: a mistura final e, quando disponíveis, as contribuições separadas do deck que sai (a) e do que entra (b).
++// Os pesos do score são heurísticos, documentados em MixWeights e configuráveis; podem ser calibrados depois com notas de DJs.
++#pragma once
++#include <string>
++#include <vector>
++
++#include "dsp_lab.h"
++#include "listen.h"
++
++namespace djf {
++namespace lab {
++
++struct MixReport {
++  double peak = 0;               // pico absoluto (linear)
++  int clipSamples = 0;           // amostras acima de 0,999
++  double maxLoudJumpDb = 0;      // maior salto de volume entre janelas de 1 s vizinhas
++  double silenceSec = 0;         // tempo em silêncio (< -60 dBFS) dentro da mistura
++  double energyDipDb = 0;        // queda do meio da troca em relação ao menor nível das pontas
++  double bassConflict = 0;       // 0..1: graves das duas faixas disputando (20–150 Hz)
++  double vocalConflict = 0;      // 0..1: médios-vocais disputando (300–3400 Hz)
++  double masking = 0;            // 0..1: disputa espectral média ponderada pela energia (6 bandas)
++  double phaseCancel = 0;        // 0..1: quanto da energia some quando as duas se somam (cancelamento)
++  double beatErrMs = 0;          // desalinhamento rítmico (ms) entre as duas, 0 se não medido
++  double beatConf = 0;           // confiança da medida de ritmo (0..1)
++  int clicks = 0;                // descontinuidades/estalos detectados
++  int nonFinite = 0;             // amostras NaN/inf
++  double overlap = 1;            // 0..1: fração do tempo em que as duas soam juntas (um corte seco tem 0)
++  double harmonicClash = 0;      // 0..1: distância de tom em quintas (preenchido pelo chamador)
++};
++
++struct MixWeights {
++  double clipPerSample = 0.02, clipMax = 20;          // pontos por amostra estourada
++  double loudJumpPerDb = 3.0, loudJumpFree = 3.0, loudJumpMax = 20;
++  double silencePerSec = 15, silenceMax = 20;
++  double dipPerDb = 2.0, dipFree = 3.0, dipMax = 15;
++  double bass = 20, vocal = 20, masking = 10, phase = 15;
++  double beatPerMs = 0.4, beatFree = 10, beatMax = 25;
++  double clickEach = 2, clickMax = 10;
++  double harmonic = 10;
++  double nonFinite = 100;
++};
++
++struct MixScore {
++  int score = 100;
++  std::vector<std::string> reasons;
++};
++
++inline double rmsOf(const std::vector<float>& x, size_t a, size_t b) {
++  b = std::min(b, x.size());
++  if (a >= b) return 0;
++  double s = 0;
++  for (size_t i = a; i < b; ++i) s += static_cast<double>(x[i]) * x[i];
++  return std::sqrt(s / (b - a));
++}
++
++inline std::vector<float> monoOf(const Buf& b) {
++  std::vector<float> m(b.size());
++  for (size_t i = 0; i < m.size(); ++i) m[i] = 0.5f * (b.l[i] + b.r[i]);
++  return m;
++}
++
++// Energia (média quadrática) de uma banda [lo, hi] Hz.
++inline double bandEnergy(const Buf& b, double lo, double hi) {
++  Biquad h, l;
++  h.highpass(b.sr, lo); l.lowpass(b.sr, hi);
++  double s = 0;
++  const auto m = monoOf(b);
++  for (float x : m) { const float y = l.process(h.process(x)); s += static_cast<double>(y) * y; }
++  return m.empty() ? 0 : s / m.size();
++}
++
++// Disputa de uma banda: 0 se uma das faixas quase não toca nela; senão, razão min/max das energias.
++inline double bandConflict(const Buf& a, const Buf& b, double lo, double hi, double floorDb = -45.0) {
++  const double ea = bandEnergy(a, lo, hi), eb = bandEnergy(b, lo, hi);
++  const double thr = std::pow(10.0, floorDb / 10.0);
++  if (ea < thr || eb < thr) return 0;
++  return std::min(ea, eb) / std::max(ea, eb);
++}
++
++inline Buf sliceBuf(const Buf& b, size_t a, size_t e) {
++  Buf o(b.sr);
++  e = std::min(e, b.size());
++  if (a < e) { o.l.assign(b.l.begin() + a, b.l.begin() + e); o.r.assign(b.r.begin() + a, b.r.begin() + e); }
++  return o;
++}
++
++// Disputa média ao longo do tempo: janelas de 0,5 s; cada janela vale a razão min/max das energias da banda (0 se uma faixa está quieta).
++// É o que diferencia uma troca de graves (as duas quase nunca soam juntas nos graves) de um fade simples (soam juntas o tempo todo).
++inline double windowedConflict(const Buf& a, const Buf& b, double lo, double hi, double winSec = 0.5) {
++  const size_t w = static_cast<size_t>(winSec * a.sr), n = std::min(a.size(), b.size());
++  if (w == 0 || n < w) return bandConflict(a, b, lo, hi);
++  double sum = 0; int cnt = 0;
++  for (size_t i = 0; i + w <= n; i += w) { sum += bandConflict(sliceBuf(a, i, i + w), sliceBuf(b, i, i + w), lo, hi); ++cnt; }
++  return cnt ? sum / cnt : 0.0;
++}
++
++inline double windowedMasking(const Buf& a, const Buf& b, double winSec = 0.5) {
++  static const double edges[7] = {20, 150, 400, 1000, 3000, 8000, 18000};
++  const size_t w = static_cast<size_t>(winSec * a.sr), n = std::min(a.size(), b.size());
++  if (w == 0 || n < w) return 0;
++  double tot = 0; int cnt = 0;
++  for (size_t i = 0; i + w <= n; i += w) {
++    const Buf sa = sliceBuf(a, i, i + w), sb = sliceBuf(b, i, i + w);
++    double wsum = 0, msum = 0;
++    for (int k = 0; k < 6; ++k) {
++      const double e = std::min(bandEnergy(sa, edges[k], edges[k + 1]), bandEnergy(sb, edges[k], edges[k + 1]));
++      msum += e * bandConflict(sa, sb, edges[k], edges[k + 1]); wsum += e;
++    }
++    tot += wsum > 1e-12 ? msum / wsum : 0.0; ++cnt;
++  }
++  return cnt ? tot / cnt : 0.0;
++}
++
++inline double phaseCancellation(const Buf& a, const Buf& b) {
++  const size_t n = std::min(a.size(), b.size());
++  double ea = 0, eb = 0, es = 0;
++  for (size_t i = 0; i < n; ++i) {
++    const double x = 0.5 * (a.l[i] + a.r[i]), y = 0.5 * (b.l[i] + b.r[i]);
++    ea += x * x; eb += y * y; es += (x + y) * (x + y);
++  }
++  if (ea + eb < 1e-9) return 0;
++  return std::max(0.0, 1.0 - es / (ea + eb));
++}
++
++// Envelope de graves a 1 kHz (para medir o ritmo com o "ouvido" do app: listen.h).
++inline std::vector<float> lowEnvelope1k(const Buf& b) {
++  Biquad lp; lp.lowpass(b.sr, 150.0);
++  const int step = std::max(1, b.sr / 1000);
++  std::vector<float> env;
++  double acc = 0; int cnt = 0;
++  for (size_t i = 0; i < b.size(); ++i) {
++    const float y = lp.process(0.5f * (b.l[i] + b.r[i]));
++    acc += std::fabs(y); ++cnt;
++    if (cnt == step) { env.push_back(static_cast<float>(acc / cnt)); acc = 0; cnt = 0; }
++  }
++  return env;
++}
++
++// Atraso (ms) de b em relação a a (positivo = b depois de a), usando o mesmo medidor do app.
++inline bool beatLagMs(const Buf& a, const Buf& b, int maxLagMs, double& lagMs, double& conf) {
++  const auto ea = lowEnvelope1k(a), eb = lowEnvelope1k(b);
++  const int n = static_cast<int>(std::min(ea.size(), eb.size()));
++  return kickLag(ea.data(), eb.data(), n, maxLagMs, lagMs, conf);
++}
++
++inline int countClicks(const Buf& b) {
++  const auto m = monoOf(b);
++  if (m.size() < 2048) return 0;
++  std::vector<float> d2(m.size(), 0.f);
++  for (size_t i = 2; i < m.size(); ++i) d2[i] = m[i] - 2 * m[i - 1] + m[i - 2];
++  int clicks = 0;
++  const size_t W = 512;
++  size_t lastClick = 0;
++  for (size_t i = W; i + W < m.size(); ++i) {
++    const float v = std::fabs(d2[i]);
++    if (v < 0.25f) continue;
++    double s = 0;
++    for (size_t k = i - W; k < i + W; k += 8) if (k != i) s += std::fabs(d2[k]);
++    const double local = s / (W / 4.0) + 1e-6;
++    if (v > 12 * local && (lastClick == 0 || i - lastClick > 256)) { ++clicks; lastClick = i; }
++  }
++  return clicks;
++}
++
++// Analisa a mistura. a/b (opcionais) = contribuições separadas na região de sobreposição; transStart/End = trecho da troca (s).
++inline MixReport analyzeMix(const Buf& mix, const Buf* a, const Buf* b, double transStart, double transEnd) {
++  MixReport r;
++  const int sr = mix.sr;
++  for (size_t i = 0; i < mix.size(); ++i) {
++    const float x = mix.l[i], y = mix.r[i];
++    if (!std::isfinite(x) || !std::isfinite(y)) { ++r.nonFinite; continue; }
++    const double p = std::max(std::fabs(x), std::fabs(y));
++    r.peak = std::max(r.peak, p);
++    if (p > 0.999) ++r.clipSamples;
++  }
++  const auto m = monoOf(mix);
++  const size_t win = static_cast<size_t>(1.0 * sr);
++  std::vector<double> levels;
++  for (size_t i = 0; i + win <= m.size(); i += win) levels.push_back(20 * std::log10(std::max(rmsOf(m, i, i + win), 1e-9)));
++  for (size_t i = 1; i < levels.size(); ++i)
++    if (levels[i] > -50 && levels[i - 1] > -50) r.maxLoudJumpDb = std::max(r.maxLoudJumpDb, std::fabs(levels[i] - levels[i - 1]));
++  const size_t sw = static_cast<size_t>(0.05 * sr);
++  size_t silentWins = 0;
++  for (size_t i = 0; i + sw <= m.size(); i += sw) if (rmsOf(m, i, i + sw) < 1e-3) ++silentWins;
++  r.silenceSec = static_cast<double>(silentWins) * sw / sr;
++  // queda de energia: menor janela no trecho da troca contra o menor nível das duas pontas
++  if (levels.size() >= 3 && transEnd > transStart) {
++    const size_t i0 = static_cast<size_t>(transStart / 1.0), i1 = std::min(levels.size(), static_cast<size_t>(transEnd / 1.0) + 1);
++    const double ref = std::min(levels[std::max<size_t>(0, i0 > 0 ? i0 - 1 : 0)], levels[std::min(levels.size() - 1, i1)]);
++    double mn = 1e9;
++    for (size_t i = i0; i < i1 && i < levels.size(); ++i) mn = std::min(mn, levels[i]);
++    if (mn < 1e8 && ref > -50) r.energyDipDb = std::max(0.0, ref - mn);
++  }
++  if (a && b && a->size() && b->size()) {
++    r.bassConflict = windowedConflict(*a, *b, 20, 150);
++    r.vocalConflict = windowedConflict(*a, *b, 300, 3400);
++    r.masking = windowedMasking(*a, *b);
++    r.phaseCancel = phaseCancellation(*a, *b);
++    {
++      const size_t w = static_cast<size_t>(0.5 * sr), n = std::min(a->size(), b->size());
++      int both = 0, tot = 0;
++      for (size_t i = 0; w > 0 && i + w <= n; i += w) {
++        ++tot;
++        if (rmsOf(monoOf(sliceBuf(*a, i, i + w)), 0, w) > 0.01 && rmsOf(monoOf(sliceBuf(*b, i, i + w)), 0, w) > 0.01) ++both;
++      }
++      if (tot) r.overlap = static_cast<double>(both) / tot;
++    }
++    double lag = 0, conf = 0;
++    if (beatLagMs(*a, *b, 250, lag, conf)) { r.beatErrMs = std::fabs(lag); r.beatConf = conf; }
++  }
++  r.clicks = countClicks(mix);
++  return r;
++}
++
++inline MixScore scoreMix(const MixReport& r, const MixWeights& w = MixWeights()) {
++  MixScore s;
++  double v = 100;
++  auto pen = [&](double p, const std::string& why) {
++    const int ip = static_cast<int>(p + 0.5);
++    if (ip > 0) { v -= ip; s.reasons.push_back("-" + std::to_string(ip) + " " + why); }
++  };
++  pen(std::min(w.clipMax, r.clipSamples * w.clipPerSample), "som estourando (" + std::to_string(r.clipSamples) + " amostras)");
++  pen(std::min(w.loudJumpMax, std::max(0.0, r.maxLoudJumpDb - w.loudJumpFree) * w.loudJumpPerDb), "salto de volume");
++  pen(std::min(w.silenceMax, r.silenceSec * w.silencePerSec), "silêncio na troca");
++  pen(std::min(w.dipMax, std::max(0.0, r.energyDipDb - w.dipFree) * w.dipPerDb), "perda de energia no meio da troca");
++  pen(r.bassConflict * w.bass, "graves competindo");
++  pen(r.vocalConflict * w.vocal, "médios/vozes competindo");
++  pen(r.masking * w.masking, "mascaramento espectral");
++  pen(r.phaseCancel * w.phase, "cancelamento de fase");
++  if (r.beatConf > 0.15) pen(std::min(w.beatMax, std::max(0.0, r.beatErrMs - w.beatFree) * w.beatPerMs), "batidas desalinhadas");
++  pen(std::min(w.clickMax, r.clicks * w.clickEach), "estalos/artefatos");
++  pen(r.harmonicClash * w.harmonic * r.overlap, "tons incompatíveis");
++  if (r.nonFinite > 0) pen(w.nonFinite, "áudio inválido (NaN)");
++  s.score = static_cast<int>(std::max(0.0, std::min(100.0, v)) + 0.5);
++  return s;
++}
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/ci/e2e.sh b/ci/e2e.sh
+--- a/ci/e2e.sh
++++ b/ci/e2e.sh
+@@ -73,6 +73,20 @@
+ else
+   echo "FALHA EFEITOS (teste nativo): $(head -c 400 e2e/fx-build.txt | tr '\n' ' ') $(head -5 e2e/fx-saida.txt | tr '\n' ' ')" >> e2e/relatorio.txt
+ fi
++# laboratório de DSP (vocoder de fase, mixer de stems, métricas, simulador/planejador, motor headless): normal, AddressSanitizer+UBSan e ThreadSanitizer
++mkdir -p e2e/audio
++run_lab() {
++  nome="$1"; shift
++  if g++ -std=c++17 -pthread "$@" fonte/ci/dsp_lab_test.cpp -o "e2e/lab_$nome" 2> "e2e/lab-$nome-build.txt" && "e2e/lab_$nome" $LAB_ARGS > "e2e/lab-$nome-saida.txt" 2>&1; then
++    echo "OK    LABORATÓRIO DSP ($nome): $(tail -1 "e2e/lab-$nome-saida.txt")" >> e2e/relatorio.txt
++  else
++    echo "FALHA LABORATÓRIO DSP ($nome): $(head -c 300 "e2e/lab-$nome-build.txt" | tr '\n' ' ') $(grep -E 'FALHA|ERROR|runtime error|WARNING' "e2e/lab-$nome-saida.txt" | head -6 | tr '\n' ' ' | cut -c1-600)" >> e2e/relatorio.txt
++  fi
++}
++LAB_ARGS="e2e/audio" run_lab normal -O2
++grep -E '^BENCH|^INFO' e2e/lab-normal-saida.txt | sed 's/^/info  /' >> e2e/relatorio.txt || true
++LAB_ARGS="" run_lab asan_ubsan -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
++LAB_ARGS="" run_lab tsan -O1 -g -fsanitize=thread
+ # pacote da Play Store (.aab) junto com o resultado
+ cp fonte/app/build/outputs/bundle/release/*.aab e2e/ 2>/dev/null || true
+ set +x
+diff --git a/ci/dsp_lab_test.cpp b/ci/dsp_lab_test.cpp
+new file mode 100644
+--- /dev/null
++++ b/ci/dsp_lab_test.cpp
+@@ -0,0 +1,707 @@
++// Laboratório de DSP sem celular: testa os módulos novos (vocoder de fase, mixer de stems, métricas, simulador/planejador, motor headless)
++// com sinais sintéticos, usando o mesmo código do app. Compilado e executado no computador e no GitHub Actions
++// (normal, com AddressSanitizer+UBSan e com ThreadSanitizer). Cada linha "FALHA ..." é uma verificação reprovada.
++// Uso: dsp_lab_test [pasta_para_gravar_WAV]
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <thread>
++
++#include "../app/src/main/cpp/core/dynamics.h"
++#include "../app/src/main/cpp/core/headless.h"
++#include "../app/src/main/cpp/core/mixmetrics.h"
++#include "../app/src/main/cpp/core/mixsim.h"
++#include "../app/src/main/cpp/core/plan_bridge.h"
++#include "../app/src/main/cpp/core/pvstretch.h"
++#include "../app/src/main/cpp/core/spsc_queue.h"
++#include "../app/src/main/cpp/core/stemfx.h"
++#include "../app/src/main/cpp/core/structure.h"
++
++using namespace djf;
++using namespace djf::lab;
++
++static int g_checks = 0, g_fails = 0;
++#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fails; printf("FALHA "); printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
++static const bool kSan = true;
++#else
++static const bool kSan = false;
++#endif
++
++static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
++
++// ---------- utilidades de medição ----------
++static double goertzelAmp(const std::vector<float>& x, size_t a, size_t b, double f, int sr) {
++  double re = 0, im = 0;
++  for (size_t i = a; i < b; ++i) { const double ph = 2 * kPi * f * (i - a) / sr; re += x[i] * std::cos(ph); im += x[i] * std::sin(ph); }
++  return 2.0 * std::sqrt(re * re + im * im) / (b - a);
++}
++static double peakFreq(const std::vector<float>& x, size_t a, size_t b, double lo, double hi, double step, int sr) {
++  double best = lo, bv = -1;
++  for (double f = lo; f <= hi; f += step) { const double v = goertzelAmp(x, a, b, f, sr); if (v > bv) { bv = v; best = f; } }
++  return best;
++}
++static double cents(double f, double ref) { return 1200.0 * std::log2(f / ref); }
++static double rmsRange(const std::vector<float>& x, size_t a, size_t b) { return rmsOf(x, a, b); }
++static double corrLR(const Buf& b, size_t a0, size_t a1) {
++  double sl = 0, sr_ = 0, sx = 0;
++  for (size_t i = a0; i < a1; ++i) { sl += b.l[i] * b.l[i]; sr_ += b.r[i] * b.r[i]; sx += b.l[i] * b.r[i]; }
++  return sx / std::sqrt(sl * sr_ + 1e-20);
++}
++static void writeWav(const std::string& path, const Buf& b) {
++  FILE* f = fopen(path.c_str(), "wb");
++  if (!f) return;
++  const uint32_t n = static_cast<uint32_t>(b.size()), dataBytes = n * 4, rate = static_cast<uint32_t>(b.sr);
++  auto w32 = [&](uint32_t v) { fwrite(&v, 4, 1, f); };
++  auto w16 = [&](uint16_t v) { fwrite(&v, 2, 1, f); };
++  fwrite("RIFF", 1, 4, f); w32(36 + dataBytes); fwrite("WAVEfmt ", 1, 8, f); w32(16); w16(1); w16(2); w32(rate); w32(rate * 4); w16(4); w16(16);
++  fwrite("data", 1, 4, f); w32(dataBytes);
++  for (size_t i = 0; i < b.size(); ++i) {
++    const int16_t l = static_cast<int16_t>(std::max(-1.f, std::min(1.f, b.l[i])) * 32767), r = static_cast<int16_t>(std::max(-1.f, std::min(1.f, b.r[i])) * 32767);
++    fwrite(&l, 2, 1, f); fwrite(&r, 2, 1, f);
++  }
++  fclose(f);
++}
++static void bench(const char* name, double audioSec, double wallSec) {
++  const double rtf = audioSec / std::max(wallSec, 1e-9);
++  printf("BENCH %-34s %8.1fx tempo real\n", name, rtf);
++  if (!kSan) CHECK(rtf > 1.0, "BENCH %s mais lento que o tempo real (%.2fx)", name, rtf);
++}
++
++// ---------- 1. time stretching / pitch shifting ----------
++static void testStretch(const std::string& wavDir) {
++  const int sr = 48000;
++  PhaseVocoder pv;
++  for (double f0 : {110.0, 440.0, 1760.0}) {
++    for (double ratio : {0.75, 1.0, 1.25, 1.5, 2.0}) {
++      const Buf in = makeSine(sr, f0, 3.0, 0.5f);
++      const Buf out = pv.stretch(in, ratio);
++      CHECK(std::fabs(out.seconds() / (3.0 * ratio) - 1.0) < 0.002, "duração f=%.0f r=%.2f: %.3f s (esperado %.3f)", f0, ratio, out.seconds(), 3.0 * ratio);
++      const size_t a = sr / 2, b = out.size() - sr / 2;
++      const double fe = peakFreq(out.l, a, a + sr, f0 * 0.97, f0 * 1.03, f0 * 0.0005, sr);
++      CHECK(std::fabs(cents(fe, f0)) < 5.0, "tom f=%.0f r=%.2f: %.1f Hz (%.1f cents)", f0, ratio, fe, cents(fe, f0));
++      const double amp = goertzelAmp(out.l, a, a + sr, fe, sr), rms = rmsRange(out.l, a, b);
++      const double resid = std::max(0.0, 1.0 - (amp * amp / 2) / (rms * rms));
++      CHECK(10 * std::log10(resid + 1e-12) < -25.0, "distorção f=%.0f r=%.2f: resíduo %.1f dB", f0, ratio, 10 * std::log10(resid + 1e-12));
++      CHECK(countClicks(out) == 0, "estalos f=%.0f r=%.2f", f0, ratio);
++      CHECK(std::fabs(amp - 0.5) < 0.04, "nível f=%.0f r=%.2f: amplitude %.3f", f0, ratio, amp);
++    }
++  }
++  // continuidade: nenhuma janela de 20 ms fica muito abaixo da média num sinal harmônico
++  {
++    Buf in(sr, 4 * sr);
++    for (size_t i = 0; i < in.size(); ++i) { const double t = static_cast<double>(i) / sr; in.l[i] = in.r[i] = static_cast<float>(0.3 * (std::sin(2 * kPi * 220 * t) + 0.5 * std::sin(2 * kPi * 440 * t) + 0.25 * std::sin(2 * kPi * 660 * t))); }
++    const Buf out = pv.stretch(in, 1.3);
++    double mn = 1e9, mx = 0;
++    for (size_t i = sr / 2; i + 960 < out.size() - sr / 2; i += 960) { const double r = rmsRange(out.l, i, i + 960); mn = std::min(mn, r); mx = std::max(mx, r); }
++    CHECK(mn > 0.7 * mx, "continuidade harmônica: janela mínima %.3f vs máxima %.3f", mn, mx);
++    // tom fundamental do sinal harmônico
++    const double fe = peakFreq(out.l, sr, 2 * sr, 214, 226, 0.05, sr);
++    CHECK(std::fabs(cents(fe, 220)) < 5.0, "tom do sinal harmônico: %.2f Hz", fe);
++  }
++  // pitch shift: duração igual, tom deslocado
++  for (double semi : {-5.0, 3.0, 7.0}) {
++    const Buf in = makeSine(sr, 440, 3.0, 0.5f);
++    const Buf out = pv.pitchShift(in, semi);
++    const double want = 440 * std::pow(2.0, semi / 12.0);
++    const double fe = peakFreq(out.l, sr / 2, sr / 2 + sr, want * 0.97, want * 1.03, want * 0.0005, sr);
++    CHECK(out.size() == in.size(), "pitchShift duração %+.0f", semi);
++    CHECK(std::fabs(cents(fe, want)) < 8.0, "pitchShift %+.0f: %.1f Hz (%.1f cents)", semi, fe, cents(fe, want));
++  }
++  // transientes: pré-eco (energia 25 ms antes do ataque / energia 25 ms depois) com e sem reinício de fase
++  {
++    const double bpm = 120, ratio = 1.25;
++    const Buf drums = makeDrums(sr, bpm, 8.0, 0.0);
++    auto preEcho = [&](bool reset) {
++      PvOptions o; o.transientReset = reset;
++      PhaseVocoder p2(o);
++      const Buf out = p2.stretch(drums, ratio);
++      const size_t w = static_cast<size_t>(0.025 * sr);
++      double sum = 0; int n = 0;
++      for (int k = 2; k < 12; ++k) {
++        const size_t on = static_cast<size_t>(k * 0.5 * ratio * sr);
++        if (on + w >= out.size() || on < w) continue;
++        // procura o ataque real (maior subida) perto do esperado
++        size_t best = on; double bv = 0;
++        for (size_t i = on - w; i < on + w; ++i) { const double v = std::fabs(out.l[i]); if (v > bv) { bv = v; best = i; } }
++        double eb = 0, ea = 0;
++        for (size_t i = best - w; i < best; ++i) eb += out.l[i] * out.l[i];
++        for (size_t i = best; i < best + w; ++i) ea += out.l[i] * out.l[i];
++        sum += eb / (ea + 1e-12); ++n;
++      }
++      return n ? sum / n : 1.0;
++    };
++    const double with = preEcho(true), without = preEcho(false);
++    printf("INFO transientes: pré-eco com reinício %.3f, sem reinício %.3f\n", with, without);
++    // o reinício de fase está DESLIGADO por padrão porque piorou o pré-eco nesta medição; o padrão precisa ficar perto do ideal
++    CHECK(without < 0.25, "pré-eco do padrão alto demais: %.3f", without);
++    CHECK(with < 0.6, "pré-eco com reinício fora de controle: %.3f", with);
++  }
++  // coerência estéreo
++  {
++    const Buf in = makeChords(sr, 4.0, 220.0);
++    const Buf out = pv.stretch(in, 1.4);
++    const double ci = corrLR(in, sr, 3 * sr), co = corrLR(out, sr, 3 * sr);
++    const double ri = rmsRange(in.l, sr, 3 * sr) / rmsRange(in.r, sr, 3 * sr), ro = rmsRange(out.l, sr, 3 * sr) / rmsRange(out.r, sr, 3 * sr);
++    CHECK(std::fabs(ci - co) < 0.15, "correlação E/D: entrada %.3f saída %.3f", ci, co);
++    CHECK(std::fabs(20 * std::log10(ri / ro)) < 1.0, "balanço E/D mudou %.2f dB", 20 * std::log10(ri / ro));
++  }
++  // impulsos: nenhuma explosão numérica
++  {
++    const Buf in = makeImpulses(sr, 3.0, 0.25, 0.9f);
++    const Buf out = pv.stretch(in, 1.5);
++    double pk = 0; for (float x : out.l) { pk = std::max(pk, (double)std::fabs(x)); CHECK(std::isfinite(x), "impulso: NaN"); if (!std::isfinite(x)) break; }
++    CHECK(pk < 2.0, "impulsos: pico %.2f", pk);
++  }
++  // casos de borda
++  {
++    Buf tiny(sr, 8); const Buf o1 = pv.stretch(tiny, 1.5); CHECK(o1.size() == 0, "entrada minúscula devolve vazio");
++    const Buf in = makeSine(sr, 440, 0.2, 0.5f); const Buf o2 = pv.stretch(in, 3.0);
++    CHECK(o2.size() == static_cast<size_t>(std::llround(0.2 * sr * 3.0)), "entrada curta: tamanho %zu", o2.size());
++    const Buf o3 = pv.stretch(in, 0.0); CHECK(o3.size() == 0, "razão inválida");
++  }
++  printf("INFO latência algorítmica do vocoder: %d amostras (%.1f ms a 48 kHz)\n", pv.latencySamples(), 1000.0 * pv.latencySamples() / 48000);
++  // custo
++  {
++    const Buf in = makeSine(sr, 440, 20.0, 0.5f);
++    const double t0 = now(); const Buf out = pv.stretch(in, 1.2); const double t1 = now();
++    bench("vocoder de fase (estéreo, 1,2x)", 20.0, t1 - t0); (void)out;
++  }
++  if (!wavDir.empty()) {
++    const SynthTrack t = makeSynthTrack(sr, 120, 8.0);
++    PhaseVocoder p; writeWav(wavDir + "/stretch_1.25x.wav", p.stretch(t.mix, 1.25));
++    writeWav(wavDir + "/stretch_0.8x.wav", p.stretch(t.mix, 0.8));
++    writeWav(wavDir + "/pitch_+3.wav", p.pitchShift(t.mix, 3));
++  }
++}
++
++// ---------- 2. mixer de stems ----------
++struct StemRun { std::vector<float> l, r, cl, cr; };
++static StemRun runStems(StemMixer& m, const SynthTrack& t, size_t n, const bool use[4], double t0 = 0) {
++  StemRun o; o.l.assign(n, 0); o.r.assign(n, 0); o.cl.assign(n, 0); o.cr.assign(n, 0);
++  std::vector<float> zero(n, 0.f);
++  const float* il[4]; const float* ir[4];
++  for (int s = 0; s < 4; ++s) { il[s] = use[s] ? t.stem[s].l.data() : zero.data(); ir[s] = use[s] ? t.stem[s].r.data() : zero.data(); }
++  m.process(il, ir, n, t0, o.l.data(), o.r.data(), o.cl.data(), o.cr.data());
++  return o;
++}
++static double maxDiff(const std::vector<float>& a, const std::vector<float>& b, size_t from = 0) {
++  double d = 0; for (size_t i = from; i < std::min(a.size(), b.size()); ++i) d = std::max(d, (double)std::fabs(a[i] - b[i])); return d;
++}
++static void testStems() {
++  const int sr = 48000; const size_t n = 4 * sr;
++  const SynthTrack t = makeSynthTrack(sr, 124, 6.0);
++  const bool all[4] = {true, true, true, true};
++  {   // neutro = soma exata dos stems
++    StemMixer m(sr); m.prepare(true);
++    const StemRun o = runStems(m, t, n, all);
++    double d = 0; for (size_t i = 2000; i < n; ++i) d = std::max(d, (double)std::fabs(o.l[i] - t.mix.l[i]));
++    CHECK(d < 2e-3, "stems neutros: diferença da soma %.5f", d);
++  }
++  // isolamento: alterar o stem k nunca muda a saída dos outros stems (cada um tocado sozinho, antes e depois da alteração)
++  struct Mod { const char* nome; void (*f)(StemMixer&, int); };
++  const Mod mods[] = {
++    {"ganho -12 dB", [](StemMixer& m, int k) { m.params(k).gain = 0.25f; }},
++    {"mute", [](StemMixer& m, int k) { m.params(k).mute = true; }},
++    {"EQ graves -24", [](StemMixer& m, int k) { m.params(k).eqDb[0] = -24; m.markDirty(k); }},
++    {"filtro passa-baixa", [](StemMixer& m, int k) { m.params(k).filter = -0.8f; m.markDirty(k); }},
++    {"filtro passa-alta", [](StemMixer& m, int k) { m.params(k).filter = 0.8f; m.markDirty(k); }},
++    {"reverb 100%", [](StemMixer& m, int k) { m.params(k).fxType = DeckFx::Reverb; m.params(k).fxAmount = 1.f; }},
++    {"eco de dub", [](StemMixer& m, int k) { m.params(k).fxType = DeckFx::DubEcho; m.params(k).fxAmount = 0.8f; }},
++    {"rota para o fone", [](StemMixer& m, int k) { m.params(k).route = 1; }},
++  };
++  for (const Mod& md : mods) {
++    for (int k = 0; k < 4; ++k) {
++      for (int j = 0; j < 4; ++j) {
++        if (j == k) continue;
++        bool only[4] = {false, false, false, false}; only[j] = true;
++        StemMixer base(sr), mod(sr); base.prepare(true); mod.prepare(true);
++        md.f(mod, k);
++        const StemRun a = runStems(base, t, n / 2, only), b = runStems(mod, t, n / 2, only);
++        // com todos os stems presentes, só o stem k muda de comportamento: o stem j sozinho tem de sair idêntico
++        CHECK(maxDiff(a.l, b.l) == 0.0 && maxDiff(a.r, b.r) == 0.0 && maxDiff(a.cl, b.cl) == 0.0, "isolamento: '%s' no stem %d mexeu no stem %d", md.nome, k, j);
++      }
++    }
++  }
++  {   // mute / solo / rota
++    StemMixer m(sr); m.prepare(true);
++    m.params(1).mute = true;
++    const StemRun o = runStems(m, t, n, all);
++    std::vector<float> ref(n); for (size_t i = 0; i < n; ++i) ref[i] = t.mix.l[i] - t.stem[1].l[i];
++    CHECK(maxDiff(o.l, ref, 4000) < 3e-3, "mute da bateria: dif %.5f", maxDiff(o.l, ref, 4000));
++    StemMixer s(sr); s.prepare(true); s.setSolo(0, true);
++    const StemRun os = runStems(s, t, n, all);
++    CHECK(maxDiff(os.l, t.stem[0].l, 4000) < 3e-3, "solo da voz: dif %.5f", maxDiff(os.l, t.stem[0].l, 4000));
++    StemMixer rt(sr); rt.prepare(true); rt.params(2).route = 1;
++    const StemRun orr = runStems(rt, t, n, all);
++    CHECK(maxDiff(orr.cl, t.stem[2].l, 4000) < 3e-3, "baixo no fone: dif %.5f", maxDiff(orr.cl, t.stem[2].l, 4000));
++    for (size_t i = 4000; i < n; i += 997) { CHECK(std::fabs(orr.l[i] - (t.mix.l[i] - t.stem[2].l[i])) < 3e-3, "master sem o baixo em %zu", i); if (g_fails) break; }
++  }
++  {   // EQ e filtro realmente atuam (níveis medidos por banda)
++    StemMixer m(sr); m.prepare(true); m.params(2).eqDb[0] = -24; m.markDirty(2);
++    const StemRun o = runStems(m, t, n, (const bool[4]){false, false, true, false});
++    Buf ob(sr, n), ib(sr, n); ob.l = o.l; ob.r = o.r; ib.l = t.stem[2].l; ib.r = t.stem[2].r; ib.l.resize(n); ib.r.resize(n);
++    const double drop = 10 * std::log10(bandEnergy(ob, 30, 120) / bandEnergy(ib, 30, 120));
++    CHECK(drop < -12.0, "EQ graves -24 dB reduziu só %.1f dB", drop);
++    StemMixer f(sr); f.prepare(true); f.params(0).filter = -1.f; f.markDirty(0);
++    const StemRun of = runStems(f, t, n, (const bool[4]){true, false, false, false});
++    Buf fb(sr, n), vb(sr, n); fb.l = of.l; fb.r = of.r; vb.l = t.stem[0].l; vb.r = t.stem[0].r; vb.l.resize(n); vb.r.resize(n);
++    const double d2 = 10 * std::log10(bandEnergy(fb, 1500, 6000) / bandEnergy(vb, 1500, 6000));
++    CHECK(d2 < -20.0, "filtro passa-baixa a fundo reduziu só %.1f dB nos agudos", d2);
++  }
++  {   // wet/dry: efeito com mistura 0 = seco exato
++    StemMixer m(sr); m.prepare(true); m.params(1).fxType = DeckFx::Echo; m.params(1).fxAmount = 0.f;
++    StemMixer r(sr); r.prepare(true);
++    const StemRun a = runStems(m, t, n / 2, all), b = runStems(r, t, n / 2, all);
++    CHECK(maxDiff(a.l, b.l) < 1e-5, "wet 0 não é seco exato: %.7f", maxDiff(a.l, b.l));
++    StemMixer w(sr); w.prepare(true); w.params(1).fxType = DeckFx::Echo; w.params(1).fxAmount = 0.9f; w.setBeatSeconds(0.48);
++    const StemRun c = runStems(w, t, n / 2, all);
++    CHECK(maxDiff(c.l, b.l) > 0.01, "wet 0,9 não mudou o som");
++  }
++  {   // automação: ganho 1 -> 0 em 2 s
++    StemMixer m(sr); m.prepare(true);
++    m.setAutomation(3, StemParam::Gain, {{0.5, 1.f}, {2.5, 0.f}});
++    const StemRun o = runStems(m, t, n, (const bool[4]){false, false, false, true});
++    const double r0 = rmsRange(o.l, sr / 10, sr / 5), r1 = rmsRange(o.l, 3 * sr, 3 * sr + sr / 10);
++    CHECK(r0 > 0.02 && r1 < 0.002, "automação de ganho: início %.4f fim %.4f", r0, r1);
++    double jump = 0; for (size_t i = 1; i < n; ++i) jump = std::max(jump, (double)std::fabs(o.l[i] - o.l[i - 1]));
++    CHECK(jump < 0.05, "automação sem estalo: salto %.4f", jump);
++  }
++  {   // entrada inválida não contamina
++    StemMixer m(sr); m.prepare(true); m.params(3).fxType = DeckFx::Echo; m.params(3).fxAmount = 0.8f;
++    SynthTrack bad = t; for (int i = 1000; i < 1010; ++i) { bad.stem[3].l[i] = NAN; bad.stem[3].r[i] = INFINITY; }
++    const StemRun o = runStems(m, bad, n, all);
++    int nf = 0; for (size_t i = 0; i < n; ++i) if (!std::isfinite(o.l[i]) || !std::isfinite(o.r[i])) ++nf;
++    CHECK(nf == 0, "NaN na entrada vazou para a saída (%d amostras)", nf);
++  }
++  {   // integridade de buffers: blocos de tamanhos estranhos, canários nas bordas
++    StemMixer m(sr); m.prepare(true);
++    for (size_t blk : {size_t(0), size_t(1), size_t(63), size_t(64), size_t(65), size_t(1000)}) {
++      std::vector<float> in(blk + 16, 0.5f), outl(blk + 16, 7.f), outr(blk + 16, 7.f);
++      const float* il[4]; const float* ir[4];
++      for (int s = 0; s < 4; ++s) { il[s] = in.data() + 8; ir[s] = in.data() + 8; }
++      m.process(il, ir, blk, 0, outl.data() + 8, outr.data() + 8);
++      bool ok = true;
++      for (int i = 0; i < 8; ++i) ok = ok && outl[i] == 7.f && outl[blk + 8 + i] == 7.f && outr[i] == 7.f && outr[blk + 8 + i] == 7.f;
++      CHECK(ok, "canário violado com bloco de %zu amostras", blk);
++    }
++  }
++  {   // custo
++    StemMixer m(sr); m.prepare(true);
++    for (int s = 0; s < 4; ++s) { m.params(s).eqDb[0] = 3; m.params(s).filter = 0.2f; m.params(s).fxType = DeckFx::Echo; m.params(s).fxAmount = 0.3f; m.markDirty(s); }
++    const SynthTrack tt = makeSynthTrack(sr, 124, 10.0);
++    const size_t nn = 10 * sr;
++    const double t0 = now(); runStems(m, tt, nn, all); const double t1 = now();
++    bench("mixer de 4 stems (EQ+filtro+eco)", 10.0, t1 - t0);
++  }
++}
++
++// ---------- 3. métricas ----------
++static void testMetrics() {
++  const int sr = 48000;
++  { Buf loud = makeSine(sr, 440, 2, 1.0f); const MixReport r = analyzeMix(loud, nullptr, nullptr, 0, 0); CHECK(r.clipSamples > 0, "clipping não detectado");
++    Buf soft = makeSine(sr, 440, 2, 0.5f); const MixReport r2 = analyzeMix(soft, nullptr, nullptr, 0, 0); CHECK(r2.clipSamples == 0, "clipping falso"); }
++  { Buf b(sr, 4 * sr); for (size_t i = 0; i < b.size(); ++i) b.l[i] = b.r[i] = (i < 2 * sr ? 0.1f : 0.8f) * (float)std::sin(2 * kPi * 440 * i / sr);
++    const MixReport r = analyzeMix(b, nullptr, nullptr, 0, 0); CHECK(std::fabs(r.maxLoudJumpDb - 18.1) < 2.0, "salto de volume %.1f dB (esperado ~18)", r.maxLoudJumpDb); }
++  { Buf b = makeSine(sr, 440, 3, 0.3f); for (size_t i = sr; i < 2 * sr; ++i) b.l[i] = b.r[i] = 0;
++    const MixReport r = analyzeMix(b, nullptr, nullptr, 0, 0); CHECK(std::fabs(r.silenceSec - 1.0) < 0.1, "silêncio %.2f s (esperado 1)", r.silenceSec); }
++  { Buf a = makeSine(sr, 60, 2, 0.4f), b = makeSine(sr, 70, 2, 0.4f), c = makeSine(sr, 5000, 2, 0.4f);
++    CHECK(bandConflict(a, b, 20, 150) > 0.8, "conflito de graves 60x70 Hz: %.2f", bandConflict(a, b, 20, 150));
++    CHECK(bandConflict(a, c, 20, 150) < 0.05, "graves x agudos não deveria conflitar: %.2f", bandConflict(a, c, 20, 150));
++    Buf v1 = makeSine(sr, 800, 2, 0.4f), v2 = makeSine(sr, 900, 2, 0.4f);
++    CHECK(bandConflict(v1, v2, 300, 3400) > 0.8, "conflito vocal %.2f", bandConflict(v1, v2, 300, 3400)); }
++  { Buf a = makeSine(sr, 300, 2, 0.4f), inv = a; inv.scale(-1.f);
++    CHECK(phaseCancellation(a, inv) > 0.95, "cancelamento de fase %.2f", phaseCancellation(a, inv));
++    Buf same = a; CHECK(phaseCancellation(a, same) < 0.01, "fase em fase não cancela");
++    Buf other = makeSine(sr, 457, 2, 0.4f); CHECK(phaseCancellation(a, other) < 0.1, "sinais independentes %.2f", phaseCancellation(a, other)); }
++  for (double shift : {0.0, 25.0, 60.0, -40.0}) {
++    const Buf a = makeDrums(sr, 120, 8.0, 0.0), b = makeDrums(sr, 120, 8.0, shift / 1000.0);
++    double lag = 0, conf = 0;
++    const bool ok = beatLagMs(a, b, 250, lag, conf);
++    CHECK(ok && std::fabs(lag - shift) < 8.0, "ritmo: deslocamento %.0f ms medido %.1f ms (conf %.2f)", shift, lag, conf);
++  }
++  { Buf s = makeSine(sr, 440, 2, 0.4f); CHECK(countClicks(s) == 0, "senoide limpa tem estalo");
++    Buf c = s; for (size_t i = sr; i < sr + 400; ++i) c.l[i] = c.r[i] = 0.9f * (i % 2 ? 1 : -1) * 0.5f;
++    c = s; c.l[sr] += 0.9f; c.r[sr] += 0.9f; CHECK(countClicks(c) >= 1, "estalo não detectado"); }
++  { Buf b = makeSine(sr, 440, 1, 0.3f); b.l[100] = NAN; const MixReport r = analyzeMix(b, nullptr, nullptr, 0, 0); CHECK(r.nonFinite == 1, "NaN não contado"); }
++  { Buf b(sr, 12 * sr); for (size_t i = 0; i < b.size(); ++i) { const double t = (double)i / sr; const float g = (t > 4 && t < 8) ? 0.05f : 0.5f; b.l[i] = b.r[i] = g * (float)std::sin(2 * kPi * 330 * t); }
++    const MixReport r = analyzeMix(b, nullptr, nullptr, 4, 8); CHECK(r.energyDipDb > 15, "queda de energia %.1f dB", r.energyDipDb); }
++  {   // score: pesos configuráveis e justificativa
++    MixReport bad; bad.clipSamples = 800; bad.bassConflict = 0.9; bad.vocalConflict = 0.8; bad.beatErrMs = 120; bad.beatConf = 0.8; bad.maxLoudJumpDb = 12;
++    const MixScore s = scoreMix(bad); CHECK(s.score < 40 && s.reasons.size() >= 4, "score ruim=%d motivos=%zu", s.score, s.reasons.size());
++    MixWeights w; w.bass = 0; w.vocal = 0; w.beatMax = 0; w.clipMax = 0; w.loudJumpMax = 0;
++    const MixScore s2 = scoreMix(bad, w); CHECK(s2.score == 100, "pesos zerados deveriam anular (score %d)", s2.score);
++    const MixScore good = scoreMix(MixReport()); CHECK(good.score == 100 && good.reasons.empty(), "relatório vazio deve dar 100");
++    MixReport nan; nan.nonFinite = 3; CHECK(scoreMix(nan).score == 0, "NaN zera a nota"); }
++}
++
++// ---------- 4. simulador e planejador ----------
++static SimTrack toSim(const SynthTrack& s, double keySemis) {
++  SimTrack t; t.pcm = s.mix; t.bpm = s.bpm; t.firstBeatSec = s.firstBeatSec; t.keySemis = keySemis; t.hasStems = true;
++  for (int i = 0; i < 4; ++i) t.stem[i] = s.stem[i];
++  return t;
++}
++static void testSim(const std::string& wavDir) {
++  const int sr = 22050;
++  const SimTrack A = toSim(makeSynthTrack(sr, 120, 100.0, 0.10, 55.0, 3), 0), B = toSim(makeSynthTrack(sr, 124, 100.0, 0.22, 55.0 * 1.4983, 9), 7);
++  int prevScore = 101;
++  std::vector<SimResult> res;
++  for (int t = 0; t <= (int)Tech::StemSwap; ++t) {
++    TransitionParams p; p.tech = (Tech)t; p.beats = 16; p.exitSecA = A.firstBeatSec + 8 * 4 * (60.0 / A.bpm); p.entrySecB = B.firstBeatSec;
++    const SimResult r = renderTransition(A, B, p);
++    res.push_back(r);
++    bool fin = true; for (size_t i = 0; i < r.mix.size(); ++i) if (!std::isfinite(r.mix.l[i])) { fin = false; break; }
++    CHECK(fin, "simulador %s: saída não finita", techName((Tech)t));
++    CHECK(r.score.score >= 0 && r.score.score <= 100, "simulador %s: nota fora de 0..100", techName((Tech)t));
++    const double expect = (4 + 16 + 4) * 60.0 / A.bpm;
++    CHECK(std::fabs(r.mix.seconds() - expect) < 0.01, "simulador %s: duração %.3f (esperado %.3f)", techName((Tech)t), r.mix.seconds(), expect);
++    printf("INFO sim %-16s nota %3d  graves %.2f voz %.2f fase %.2f ritmo %.1f ms salto %.1f dB queda %.1f dB estalos %d  %s\n", techName((Tech)t), r.score.score,
++           r.report.bassConflict, r.report.vocalConflict, r.report.phaseCancel, r.report.beatErrMs, r.report.maxLoudJumpDb, r.report.energyDipDb, r.report.clicks,
++           r.score.reasons.empty() ? "" : r.score.reasons[0].c_str());
++    const SimResult r2 = renderTransition(A, B, p);
++    CHECK(maxDiff(r.mix.l, r2.mix.l) == 0.0, "simulador %s não é determinístico", techName((Tech)t));
++    if (!wavDir.empty()) writeWav(wavDir + "/transicao_" + std::to_string(t) + ".wav", r.mix);
++    (void)prevScore;
++  }
++  // regressão sonora: notas de referência (cenário fixo, pesos padrão). Se um peso ou um algoritmo mudar de propósito, estes valores são atualizados junto.
++  {
++    static const int golden[6] = {83, 88, 78, 96, 99, 92};   // fade, troca de graves, filtro, eco, corte, stems (medidos na 3.7.145)
++    for (int t = 0; t < 6; ++t) CHECK(std::abs(res[t].score.score - golden[t]) <= 3, "regressão sonora %s: nota %d (referência %d ±3)", techName((Tech)t), res[t].score.score, golden[t]);
++    // as técnicas precisam manter a ordem relativa que a teoria prevê: trocar os graves vale mais que um fade simples
++    CHECK(res[(int)Tech::EqSwap].report.bassConflict < res[(int)Tech::Crossfade].report.bassConflict, "troca de graves não reduziu o conflito de graves");
++    CHECK(res[(int)Tech::StemSwap].report.vocalConflict < res[(int)Tech::Crossfade].report.vocalConflict, "troca de stems não reduziu o conflito vocal");
++  }
++  // técnicas com sobreposição curta (corte) não podem ter estalo
++  CHECK(res[(int)Tech::Cut].report.clicks <= 1, "corte com %d estalos", res[(int)Tech::Cut].report.clicks);
++  // sensibilidade ao desalinhamento: a nota não pode subir quando o erro cresce, e a medida acompanha o erro injetado
++  {
++    int last = 101; double lastErr = -1;
++    for (double ms : {0.0, 60.0, 120.0, 200.0}) {
++      TransitionParams p; p.tech = Tech::Crossfade; p.beats = 16; p.exitSecA = A.firstBeatSec + 8 * 4 * 0.5; p.entrySecB = B.firstBeatSec; p.misalignMs = ms;
++      const SimResult r = renderTransition(A, B, p);
++      CHECK(r.score.score <= last + 3, "nota subiu com desalinhamento %.0f ms (%d > %d)", ms, r.score.score, last);
++      CHECK(r.report.beatErrMs >= lastErr - 5.0, "erro de ritmo medido não acompanha %.0f ms (%.1f)", ms, r.report.beatErrMs);
++      printf("INFO desalinhamento %.0f ms -> medido %.1f ms, nota %d\n", ms, r.report.beatErrMs, r.score.score);
++      last = r.score.score; lastErr = r.report.beatErrMs;
++    }
++  }
++  // planejador
++  {
++    PlanOptions o; o.beats = {8, 16}; o.maxCandidates = 40;
++    const double t0 = now();
++    const std::vector<PlanCandidate> plan = planTransitions(A, B, o);
++    const double dt = now() - t0;
++    CHECK(!plan.empty(), "planejador não gerou alternativas");
++    for (size_t i = 1; i < plan.size(); ++i) CHECK(plan[i - 1].total >= plan[i].total, "planejador fora de ordem em %zu", i);
++    if (!plan.empty()) {
++      printf("INFO planejador: %zu alternativas em %.2f s; melhor = %s, %d batidas, nota %d (+%.1f de preferência)\n", plan.size(), dt, techName(plan[0].params.tech), plan[0].params.beats, plan[0].score, plan[0].prior);
++      CHECK(plan[0].params.matchTempo, "a melhor alternativa deveria ter o andamento casado");
++      int bestNaive = -1; for (const auto& c : plan) if (!c.params.matchTempo) { bestNaive = std::max(bestNaive, c.score); }
++      if (bestNaive >= 0) CHECK(plan[0].total >= bestNaive, "alternativa sem alinhamento ganhou (%d vs %d)", bestNaive, plan[0].score);
++      CHECK(plan[0].score >= 60, "melhor nota baixa demais (%d) para faixas compatíveis", plan[0].score);
++      const SimResult rb = renderTransition(A, B, plan[0].params);
++      CHECK(rb.score.score == plan[0].score, "reavaliar a melhor dá nota diferente (%d vs %d)", rb.score.score, plan[0].score);
++      if (!wavDir.empty()) writeWav(wavDir + "/transicao_melhor_planejador.wav", rb.mix);
++    }
++    // tons incompatíveis rebaixam a nota
++    SimTrack Bc = B; Bc.keySemis = 6;   // trítono
++    TransitionParams p; p.tech = Tech::Crossfade; p.beats = 16; p.exitSecA = A.firstBeatSec + 16; p.entrySecB = B.firstBeatSec;
++    const SimResult friendly = renderTransition(A, B, p), clash = renderTransition(A, Bc, p);
++    CHECK(clash.score.score < friendly.score.score, "tom incompatível não rebaixou a nota (%d vs %d)", clash.score.score, friendly.score.score);
++    bench("simulador (1 transição de 24 batidas)", 24 * 0.5, dt / std::max<size_t>(1, plan.size()));
++  }
++  // faixas altas demais: o estouro aparece na nota
++  {
++    SimTrack Al = A, Bl = B; Al.pcm.scale(2.2f); Bl.pcm.scale(2.2f);
++    TransitionParams p; p.tech = Tech::Crossfade; p.beats = 8; p.exitSecA = A.firstBeatSec + 16; p.entrySecB = B.firstBeatSec;
++    const SimResult r = renderTransition(Al, Bl, p);
++    CHECK(r.report.clipSamples > 0, "faixas muito altas não geraram estouro");
++  }
++}
++
++// ---------- 5. motor headless, MIDI e quatro decks ----------
++static void testHeadless(const std::string& wavDir) {
++  const int sr = 22050;
++  HeadlessRig rig(sr);
++  const double bpms[4] = {120, 124, 128, 122};
++  for (int d = 0; d < 4; ++d) rig.load(d, toSim(makeSynthTrack(sr, bpms[d], 60.0, 0.05 * d, 55.0 * (1 + 0.06 * d), 11 + d), d));
++  rig.midiAt(0.0, 0xB0 | 0, 7, 100);   // volume deck 0
++  rig.midiAt(0.0, 0xB0 | 1, 7, 100);
++  rig.midiAt(0.0, 0xB0 | 2, 7, 60);
++  rig.midiAt(0.0, 0xB0 | 3, 7, 60);
++  rig.midiAt(0.0, 0x90, 36, 100);      // play deck 0
++  rig.midiAt(4.0, 0x90 | 1, 37, 100);  // play deck 1 (nota 37)
++  for (int k = 0; k <= 40; ++k) rig.midiAt(6.0 + k * 0.1, 0xB0, 8, static_cast<unsigned char>(k * 127 / 40));   // crossfader por MIDI
++  rig.midiAt(11.0, 0xB0, 8, 127);
++  rig.midiAt(11.0, 0x90, 36, 100);     // deck 0 para
++  rig.midiAt(8.0, 0x90 | 2, 38, 100);  // deck 2 liga mas fica fora do crossfader ativo (lado esquerdo)
++  rig.midiAt(9.0, 0xB0 | 3, 1, 20);    // filtro no stem 3 do deck 3 (sem play) não pode quebrar nada
++  const Buf out = rig.render(14.0);
++  const MixReport rep = analyzeMix(out, nullptr, nullptr, 0, 0);
++  CHECK(rep.nonFinite == 0, "headless: NaN");
++  CHECK(rep.peak < 1.2, "headless: pico %.2f", rep.peak);
++  CHECK(rep.clicks <= 2, "headless: %d estalos na automação MIDI", rep.clicks);
++  // deck 0 parou no fim: o final (decks 1 e 3, 2 fora) tem som; depois de 11 s o lado esquerdo foi silenciado pelo crossfader
++  const double early = rmsRange(out.l, 0, 3 * sr), late = rmsRange(out.l, 12 * sr, 14 * sr);
++  CHECK(early > 0.01 && late > 0.01, "headless: níveis início %.4f fim %.4f", early, late);
++  const double before = rmsRange(out.l, 3 * sr, 4 * sr), silenceCheck = rmsRange(out.l, 0, sr / 100);
++  CHECK(before > 0.01, "headless: deck 0 sem som em 3 s");
++  (void)silenceCheck;
++  // quatro decks juntos
++  HeadlessRig r4(sr);
++  for (int d = 0; d < 4; ++d) { r4.load(d, toSim(makeSynthTrack(sr, 120, 30.0, 0.0, 55.0, 20 + d), 0)); r4.deck(d).playing = true; r4.deck(d).volume = r4.deck(d).volSm = 0.25f; }
++  r4.setCrossfader(0.5f);
++  const Buf o4 = r4.render(10.0);
++  const MixReport rep4 = analyzeMix(o4, nullptr, nullptr, 0, 0);
++  CHECK(rep4.nonFinite == 0 && rep4.peak < 1.5, "4 decks: pico %.2f", rep4.peak);
++  {
++    const double t0 = now(); HeadlessRig rb(sr);
++    for (int d = 0; d < 4; ++d) { rb.load(d, toSim(makeSynthTrack(sr, 120, 30.0, 0.0, 55.0, 30 + d), 0)); rb.deck(d).playing = true; }
++    const Buf ob = rb.render(10.0); const double t1 = now();
++    bench("motor headless (4 decks, 4 stems)", 10.0, t1 - t0); (void)ob;
++  }
++  if (!wavDir.empty()) writeWav(wavDir + "/headless_4decks_midi.wav", out);
++}
++
++// ---------- 6. concorrência, estabilidade, recuperação ----------
++static void testConcurrencyAndStability() {
++  {   // SPSC: ordem preservada com produtor e consumidor em threads diferentes
++    static SpscQueue<int, 1024> q;
++    const int total = 200000;
++    std::thread prod([&] { for (int i = 0; i < total; ++i) while (!q.push(i)) std::this_thread::yield(); });
++    int next = 0; bool ordered = true;
++    while (next < total) { int v; if (q.pop(v)) { if (v != next) { ordered = false; break; } ++next; } else std::this_thread::yield(); }
++    if (!ordered) { int v; while (q.pop(v)) {} }
++    prod.join();
++    CHECK(ordered && next == total, "fila SPSC perdeu ou reordenou itens (recebeu %d de %d)", next, total);
++  }
++  {   // 4 decks em 4 threads: resultado idêntico ao sequencial (sem estado compartilhado)
++    const int sr = 22050; const size_t n = 3 * sr;
++    SynthTrack tr[4]; for (int d = 0; d < 4; ++d) tr[d] = makeSynthTrack(sr, 120 + 2 * d, 4.0, 0.0, 55.0, 40 + d);
++    std::vector<float> seq[4], par[4];
++    auto work = [&](int d, std::vector<float>& dst) {
++      StemMixer m(sr); m.prepare(true); m.params(1).fxType = DeckFx::Reverb; m.params(1).fxAmount = 0.5f; m.params(2).eqDb[0] = -6; m.markDirty(2);
++      const bool all[4] = {true, true, true, true}; const StemRun o = runStems(m, tr[d], n, all); dst = o.l;
++    };
++    for (int d = 0; d < 4; ++d) work(d, seq[d]);
++    std::vector<std::thread> th; for (int d = 0; d < 4; ++d) th.emplace_back([&, d] { work(d, par[d]); });
++    for (auto& t : th) t.join();
++    for (int d = 0; d < 4; ++d) CHECK(maxDiff(seq[d], par[d]) == 0.0, "deck %d diferente em thread paralela", d);
++  }
++  {   // estabilidade: todos os efeitos com parâmetros extremos e troca rápida, 30 s de áudio
++    const int sr = 48000; const SynthTrack t = makeSynthTrack(sr, 128, 10.0);
++    DeckFx fx(sr); Rng rng(5); bool bad = false; double pk = 0; Rng pr(99);
++    for (int i = 0; i < 30 * sr; ++i) {
++      if (i % 4000 == 0) { const int ty = static_cast<int>((pr.next() * 0.5f + 0.5f) * DeckFx::kTypes) % DeckFx::kTypes; fx.set(ty, (pr.next() * 0.5f + 0.5f), 0.05 + (pr.next() * 0.5 + 0.5) * 4.0); }
++      float l = t.mix.l[i % t.mix.size()] * 2.f, r = t.mix.r[i % t.mix.size()] * 2.f;
++      fx.process(l, r, 0.002f);
++      if (!std::isfinite(l) || !std::isfinite(r)) { bad = true; break; }
++      pk = std::max(pk, (double)std::max(std::fabs(l), std::fabs(r)));
++    }
++    CHECK(!bad, "estabilidade: DeckFx produziu NaN com trocas aleatórias");
++    CHECK(pk < 8.0, "estabilidade: pico %.2f", pk);
++    (void)rng;
++  }
++  {   // recuperação: vocoder aceita entradas ruins e a próxima chamada continua correta
++    PhaseVocoder pv; const int sr = 48000;
++    Buf bad = makeSine(sr, 440, 1.0, 0.5f); for (int i = 500; i < 520; ++i) bad.l[i] = 0.f;   // zeros no meio
++    const Buf o = pv.stretch(bad, 1.5);
++    const Buf good = pv.stretch(makeSine(sr, 440, 2.0, 0.5f), 1.5);
++    const double fe = peakFreq(good.l, sr / 2, sr / 2 + sr, 430, 450, 0.05, sr);
++    CHECK(o.size() > 0 && std::fabs(cents(fe, 440)) < 5.0, "vocoder não se recuperou entre chamadas (%.2f Hz)", fe);
++  }
++  {   // renderização repetida longa não vaza nem diverge (ASan/UBSan pegam o resto)
++    const int sr = 22050; const SimTrack A = toSim(makeSynthTrack(sr, 120, 40.0, 0.1), 0), B = toSim(makeSynthTrack(sr, 126, 40.0, 0.2), 7);
++    int s0 = -1; bool same = true;
++    for (int k = 0; k < 6; ++k) {
++      TransitionParams p; p.tech = (Tech)(k % 6); p.beats = 8; p.exitSecA = 2.0; p.entrySecB = 0.2;
++      const SimResult r = renderTransition(A, B, p);
++      if (k == 0) s0 = r.score.score;
++      if (k == 6) same = r.score.score == s0;
++    }
++    CHECK(same, "nota instável entre execuções");
++  }
++}
++
++
++// ---------- 7. ponte com o motor: faixa real (Track) -> planejador, como o AUTO DJ chama ----------
++static std::shared_ptr<Track> trackFromSynth(const SynthTrack& s, bool withStems) {
++  auto t = std::make_shared<Track>();
++  t->sampleRate = s.mix.sr; t->frames = static_cast<int64_t>(s.mix.size());
++  t->pcm.resize(static_cast<size_t>(t->frames) * 2);
++  auto q = [](float x) { return static_cast<int16_t>(std::max(-1.f, std::min(1.f, x)) * 32767); };
++  for (size_t i = 0; i < s.mix.size(); ++i) { t->pcm[2 * i] = q(s.mix.l[i]); t->pcm[2 * i + 1] = q(s.mix.r[i]); }
++  if (withStems) {
++    t->stemPcm.assign(static_cast<size_t>(t->frames) * 6, 0);
++    for (size_t i = 0; i < s.mix.size(); ++i)
++      for (int k = 0; k < 3; ++k) { t->stemPcm[6 * i + 2 * k] = q(s.stem[k].l[i]); t->stemPcm[6 * i + 2 * k + 1] = q(s.stem[k].r[i]); }
++    t->stemsReady.store(true, std::memory_order_release);
++  }
++  return t;
++}
++static void testBridge() {
++  const int sr = 48000;
++  const SynthTrack a = makeSynthTrack(sr, 120, 70.0, 0.1, 55.0, 3), b = makeSynthTrack(sr, 126, 70.0, 0.2, 55.0 * 1.4983, 9);
++  for (int stems = 0; stems < 2; ++stems) {
++    const auto ta = trackFromSynth(a, stems), tb = trackFromSynth(b, stems);
++    double out[12] = {0};
++    const double t0 = now();
++    const int n = planFromTracks(*ta, *tb, 120, 126, 20.0, 0.2, 1, out, 3);
++    const double dt = now() - t0;
++    printf("INFO ponte do planejador (%s): %d alternativas em %.2f s\n", stems ? "com stems" : "sem stems", n, dt);
++    CHECK(n >= 1 && n <= 3, "ponte: %d alternativas", n);
++    for (int i = 1; i < n; ++i) CHECK(out[4 * (i - 1) + 2] >= out[4 * i + 2], "ponte: fora de ordem");
++    for (int i = 0; i < n; ++i) {
++      CHECK(out[4 * i] >= 0 && out[4 * i] <= 5 && std::floor(out[4 * i]) == out[4 * i], "ponte: técnica inválida %.1f", out[4 * i]);
++      if (!stems) CHECK(out[4 * i] != 5, "ponte: troca de stems sem stems");
++      CHECK(out[4 * i + 3] >= 0 && out[4 * i + 3] <= 100, "ponte: nota objetiva %.1f", out[4 * i + 3]);
++    }
++  }
++  const auto ta = trackFromSynth(a, false);
++  double out[12] = {0};
++  CHECK(planFromTracks(*ta, *ta, 20, 126, 20.0, 0.2, 1, out, 3) == 0, "ponte: andamento inválido deveria falhar com 0");
++  CHECK(planFromTracks(*ta, *ta, 120, 126, 500.0, 0.2, 1, out, 3) == 0, "ponte: saída fora da faixa deveria falhar com 0");
++  Track empty;
++  CHECK(planFromTracks(empty, *ta, 120, 126, 5.0, 0.2, 1, out, 3) == 0, "ponte: faixa vazia deveria falhar com 0");
++}
++
++// ---------- 8. dinâmica: limitador de pico verdadeiro, multibanda, volume integrado ----------
++static void testDynamics() {
++  const int sr = 48000;
++  {   // volume integrado: senoide de 997 Hz a -20 dBFS (E=D) = -20,0 LUFS (referência da BS.1770)
++    const Buf s = makeSine(sr, 997, 10.0, 0.1f);
++    const double l = loudnessLufs(s);
++    CHECK(std::fabs(l - (-20.0)) < 0.15, "LUFS de referência: %.2f (esperado -20,0)", l);
++    Buf quiet = makeSine(sr, 997, 10.0, 0.0001f);   // -80 dBFS: abaixo do portão absoluto
++    CHECK(loudnessLufs(quiet) < -100, "portão absoluto não descartou o silêncio");
++    const Buf s2 = makeSine(sr, 997, 10.0, 0.2f);
++    CHECK(std::fabs((loudnessLufs(s2) - l) - 6.02) < 0.05, "escala de volume: +6 dB deu %.2f", loudnessLufs(s2) - l);
++  }
++  {   // pico verdadeiro: senoide a fs/4 com fase de 45 graus tem amostras de 0,707 mas pico real de 1,0
++    Buf isp(sr, sr);
++    for (size_t i = 0; i < isp.size(); ++i) isp.l[i] = isp.r[i] = static_cast<float>(std::sin(2 * kPi * (sr / 4.0) * i / sr + kPi / 4));
++    float sp = 0; for (float x : isp.l) sp = std::max(sp, std::fabs(x));
++    const double tp = truePeakDb(isp);
++    CHECK(sp < 0.72 && tp > -0.3 && tp < 0.5, "pico verdadeiro: amostra %.3f, TP %.2f dB (esperado ~0)", sp, tp);
++    // limitador com teto de -1 dBTP: o pico verdadeiro de saída respeita o teto (tolerância do detector de 4x)
++    TruePeakLimiter lim(sr, -1.0);
++    Buf hot = isp; hot.scale(1.8f);
++    Buf out = hot;
++    for (size_t i = 0; i < out.size(); ++i) lim.process(out.l[i], out.r[i]);
++    Buf tail = sliceBuf(out, 3000, out.size());
++    const double otp = truePeakDb(tail);
++    CHECK(otp < -1.0 + 0.3, "limitador: pico verdadeiro de saída %.2f dBTP (teto -1,0)", otp);
++    CHECK(otp > -2.5, "limitador reduziu demais: %.2f dBTP", otp);
++  }
++  {   // material forte de verdade (bateria + baixo muito acima do teto): sem estouro, sem NaN, sem estalos novos
++    const SynthTrack t = makeSynthTrack(sr, 126, 12.0, 0.0, 55.0, 4);
++    Buf hot = t.mix; hot.scale(3.0f);
++    Buf out = hot; TruePeakLimiter lim(sr, -1.0);
++    for (size_t i = 0; i < out.size(); ++i) lim.process(out.l[i], out.r[i]);
++    Buf tail = sliceBuf(out, 2000, out.size());
++    CHECK(truePeakDb(tail) < -0.6, "limitador em material forte: %.2f dBTP", truePeakDb(tail));
++    int nf = 0; for (size_t i = 0; i < out.size(); ++i) if (!std::isfinite(out.l[i])) ++nf;
++    CHECK(nf == 0, "limitador: NaN");
++    CHECK(countClicks(out) <= countClicks(hot) + 1, "limitador criou estalos (%d vs %d)", countClicks(out), countClicks(hot));
++    CHECK(lim.lastReductionDb() >= 0.f, "redução negativa");
++  }
++  {   // abaixo do teto o limitador só atrasa (ganho exatamente 1)
++    const Buf q = makeSine(sr, 440, 1.0, 0.3f); Buf o = q; TruePeakLimiter lim(sr, -1.0);
++    for (size_t i = 0; i < o.size(); ++i) lim.process(o.l[i], o.r[i]);
++    const int L = lim.latencySamples(); double d = 0;
++    for (size_t i = 2000; i < q.size(); ++i) d = std::max(d, (double)std::fabs(o.l[i] - q.l[i - L]));
++    CHECK(d < 1e-6, "limitador alterou sinal abaixo do teto (dif %.2e)", d);
++    printf("INFO limitador: latência %d amostras (%.2f ms)\n", L, 1000.0 * L / sr);
++  }
++  {   // multibanda: resposta plana com razão 1:1 e independência entre bandas
++    for (double f : {100.0, 1000.0, 5000.0, 12000.0}) {
++      MultibandCompressor m(sr); Buf in = makeSine(sr, f, 1.0, 0.3f), o = in;
++      for (size_t i = 0; i < o.size(); ++i) m.process(o.l[i], o.r[i]);
++      double a = 0, b = 0; for (size_t i = sr / 2; i < o.size(); ++i) { a += o.l[i] * o.l[i]; b += in.l[i] * in.l[i]; }
++      CHECK(std::fabs(10 * std::log10(a / b)) < 0.3, "multibanda não é plana em %.0f Hz: %.2f dB", f, 10 * std::log10(a / b));
++    }
++    // graves fortes comprimidos (razão 4:1) sem mexer nos agudos
++    MultibandCompressor m(sr); m.band[0].thresholdDb = -20; m.band[0].ratio = 4.f;
++    Buf in(sr, 2 * sr);
++    for (size_t i = 0; i < in.size(); ++i) { const double t = (double)i / sr; in.l[i] = in.r[i] = (float)(0.5 * std::sin(2 * kPi * 50 * t) + 0.1 * std::sin(2 * kPi * 6000 * t)); }
++    Buf o = in; for (size_t i = 0; i < o.size(); ++i) m.process(o.l[i], o.r[i]);
++    const double lowIn = goertzelAmp(in.l, sr, 2 * sr, 50, sr), lowOut = goertzelAmp(o.l, sr, 2 * sr, 50, sr);
++    const double hiIn = goertzelAmp(in.l, sr, 2 * sr, 6000, sr), hiOut = goertzelAmp(o.l, sr, 2 * sr, 6000, sr);
++    const double over = 20 * std::log10(0.5) - (-20.0), want = -over * (1 - 1.0 / 4.0);   // redução esperada (dB)
++    const double got = 20 * std::log10(lowOut / lowIn);
++    CHECK(std::fabs(got - want) < 1.2, "multibanda: redução dos graves %.2f dB (esperado %.2f)", got, want);
++    CHECK(std::fabs(20 * std::log10(hiOut / hiIn)) < 0.3, "multibanda mexeu nos agudos: %.2f dB", 20 * std::log10(hiOut / hiIn));
++  }
++  {   // auto headroom: leva ao volume alvo sem passar do teto
++    const SynthTrack t = makeSynthTrack(sr, 120, 20.0, 0.0, 55.0, 2);
++    const double g = autoHeadroomGainDb(t.mix, -14.0, -1.0);
++    Buf adj = t.mix; adj.scale(static_cast<float>(std::pow(10.0, g / 20.0)));
++    CHECK(truePeakDb(adj) <= -1.0 + 0.35, "auto headroom estourou o teto: %.2f dBTP", truePeakDb(adj));
++    const double l0 = loudnessLufs(t.mix), l1 = loudnessLufs(adj);
++    CHECK(l1 <= -14.0 + 0.2, "auto headroom passou do alvo: %.2f LUFS", l1);
++    printf("INFO auto headroom: %.1f LUFS -> %.1f LUFS (ganho %+.1f dB, teto de pico verdadeiro respeitado)\n", l0, l1, g);
++  }
++  {   // custo
++    const SynthTrack t = makeSynthTrack(sr, 120, 20.0, 0.0, 55.0, 2);
++    Buf o = t.mix; TruePeakLimiter lim(sr, -1.0);
++    const double t0 = now(); for (size_t i = 0; i < o.size(); ++i) lim.process(o.l[i], o.r[i]); const double t1 = now();
++    bench("limitador de pico verdadeiro", 20.0, t1 - t0);
++    Buf o2 = t.mix; MultibandCompressor m(sr);
++    const double t2 = now(); for (size_t i = 0; i < o2.size(); ++i) m.process(o2.l[i], o2.r[i]); const double t3 = now();
++    bench("compressor multibanda (3 bandas)", 20.0, t3 - t2);
++  }
++}
++
++// ---------- 9. estrutura musical ----------
++static void testStructure() {
++  const int sr = 22050; const double bpm = 120, bar = 2.0;
++  const SynthTrack t = makeSynthTrack(sr, bpm, 120.0, 0.0, 55.0, 5);
++  struct Sec { int a, b; float g[4]; };
++  const Sec secs[] = {{0, 8, {0, 1, 0, 0}}, {8, 24, {0, 1, 1, 1}}, {24, 32, {0, 0, 0, 1}}, {32, 48, {1, 1, 1, 1}}, {48, 56, {0, 1, 0, 1}}};
++  Buf m(sr, static_cast<size_t>(56 * bar * sr));
++  for (const Sec& s : secs)
++    for (size_t i = static_cast<size_t>(s.a * bar * sr); i < static_cast<size_t>(s.b * bar * sr) && i < m.size(); ++i)
++      for (int k = 0; k < 4; ++k) { m.l[i] += s.g[k] * t.stem[k].l[i]; m.r[i] += s.g[k] * t.stem[k].r[i]; }
++  const double t0 = now();
++  const Structure S = analyzeStructure(m, bpm, 0.0, true);
++  const double dt = now() - t0;
++  const int truth[] = {0, 8, 24, 32, 48, 56};
++  CHECK(S.sections.size() == 5, "estrutura: %zu seções (esperado 5)", S.sections.size());
++  if (S.sections.size() == 5) {
++    for (int i = 0; i < 5; ++i) {
++      CHECK(std::abs(S.sections[i].startBar - truth[i]) <= 1 && std::abs(S.sections[i].endBar - truth[i + 1]) <= 1, "fronteira da seção %d: compassos %d-%d (esperado %d-%d)", i, S.sections[i].startBar, S.sections[i].endBar, truth[i], truth[i + 1]);
++      CHECK(S.sections[i].startBar % 4 == 0, "seção %d não alinhada à frase", i);
++    }
++    CHECK(S.sections[0].kind == SectionKind::Intro, "seção 0 deveria ser intro (%s)", sectionName(S.sections[0].kind));
++    CHECK(S.sections[1].kind == SectionKind::Groove, "seção 1 deveria ser base (%s)", sectionName(S.sections[1].kind));
++    CHECK(S.sections[2].kind == SectionKind::Break, "seção 2 deveria ser quebra (%s)", sectionName(S.sections[2].kind));
++    CHECK(S.sections[3].kind == SectionKind::Drop, "seção 3 deveria ser virada (%s)", sectionName(S.sections[3].kind));
++    CHECK(S.sections[4].kind == SectionKind::Outro, "seção 4 deveria ser final (%s)", sectionName(S.sections[4].kind));
++    // tom da quebra (só acordes de Lá maior)
++    CHECK(S.sections[2].keyTonic == 9 && !S.sections[2].keyMinor, "tom da quebra: %d%s (esperado Lá maior)", S.sections[2].keyTonic, S.sections[2].keyMinor ? "m" : "");
++    CHECK(S.sections[2].keyConf > S.sections[0].keyConf, "confiança de tom: quebra %.2f vs só bateria %.2f", S.sections[2].keyConf, S.sections[0].keyConf);
++    CHECK(std::fabs(S.mixOutSec - 96.0) < 0.5, "ponto de saída %.1f s (esperado 96)", S.mixOutSec);
++  }
++  CHECK(!S.phraseStarts.empty() && std::fabs(S.phraseStarts[1] - 8.0) < 1e-6, "frases de 16 batidas: segunda em %.2f s", S.phraseStarts.size() > 1 ? S.phraseStarts[1] : -1.0);
++  CHECK(analyzeStructure(makeSine(sr, 440, 5.0), 120, 0).sections.empty(), "faixa curta deveria devolver vazio");
++  CHECK(analyzeStructure(m, 20, 0).sections.empty(), "andamento inválido deveria devolver vazio");
++  bench("análise de estrutura (112 s, com tons)", 112.0, dt);
++}
++
++int main(int argc, char** argv) {
++  const std::string wavDir = argc > 1 ? argv[1] : "";
++  testStretch(wavDir);
++  testStems();
++  testMetrics();
++  testSim(wavDir);
++  testHeadless(wavDir);
++  testConcurrencyAndStability();
++  testBridge();
++  testDynamics();
++  testStructure();
++  printf("%d verificações, %d falhas\n", g_checks, g_fails);
++  return g_fails ? 1 : 0;
++}

@@ -1,0 +1,62 @@
+name: Gerar pacote para a Play Store
+# Manual: GitHub › Actions › "Gerar pacote para a Play Store" › Run workflow.
+# Gera o .aab com a ASSINATURA MENSAL LIGADA e assinado com a SUA chave de envio (guardada nos Segredos do GitHub, nunca no código).
+# NÃO publica nada na Play Store: o arquivo sai como "artefato" e você mesmo envia na Play Console.
+# Segredos necessários (Settings › Secrets and variables › Actions): DJ_UPLOAD_KEYSTORE_B64, DJ_UPLOAD_PASS, DJ_UPLOAD_ALIAS, DJ_CERT_SHA256.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  aab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir segredos
+        env:
+          K: ${{ secrets.DJ_UPLOAD_KEYSTORE_B64 }}
+          P: ${{ secrets.DJ_UPLOAD_PASS }}
+          C: ${{ secrets.DJ_CERT_SHA256 }}
+        run: |
+          [ -n "$K" ] && [ -n "$P" ] || { echo "Faltam os segredos DJ_UPLOAD_KEYSTORE_B64 e DJ_UPLOAD_PASS (veja docs/SEGURANCA_E_LICENCA.md)"; exit 1; }
+          [ -n "$C" ] || echo "AVISO: DJ_CERT_SHA256 vazio: a conferência da assinatura do app ficará desligada."
+      - name: Abrir projeto
+        run: |
+          mkdir fonte && unzip -q projeto.zip -d fonte
+          for p in $(ls correcoes/*.patch | sort -V); do (cd fonte && patch -p1 -N < "../$p" > /dev/null 2>&1) || echo "AVISO: $p aplicou parcialmente"; done
+          V=$(ls correcoes/*.patch | sort -V | tail -1 | sed 's#.*/##; s#\.patch$##')
+          C=$(echo "$V" | awk -F. '{print $1*10000+$2*100+$3}')
+          sed -i "s/versionName = \"[0-9.]*\"/versionName = \"$V\"/; s/versionCode = [0-9]*/versionCode = $C/" fonte/app/build.gradle.kts
+          mkdir -p fonte/app/src/main/assets && cp dados/*.json fonte/app/src/main/assets/ 2>/dev/null || true
+          M=fonte/app/src/main/assets/modelos/spleeter4; mkdir -p "$M"
+          for n in vocals drums bass other; do
+            curl -fL --retry 4 --retry-delay 5 -s -o "$M/$n.fp16.onnx" "https://huggingface.co/Best-Practice/spleeter-4stems-onnx/resolve/486643021f18a4d057d282fff1d11b89a30e9887/$n.fp16.onnx" || echo "AVISO: não baixou $n"
+            S=$(stat -c%s "$M/$n.fp16.onnx" 2>/dev/null || echo 0)
+            if [ "$S" -lt 15000000 ] || [ "$S" -gt 60000000 ]; then rm -f "$M/$n.fp16.onnx"; echo "AVISO: modelo $n descartado"; fi
+          done
+          [ -d icones/res ] && cp -r icones/res/. fonte/app/src/main/res/ || true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Gerar o pacote (.aab)
+        working-directory: fonte
+        env:
+          DJ_LICENSE: "1"
+          DJ_ARM64_ONLY: "1"   # só arm64 na loja (APK menor); os testes automáticos continuam com x86_64
+          DJ_CERT_SHA256: ${{ secrets.DJ_CERT_SHA256 }}
+          DJ_UPLOAD_PASS: ${{ secrets.DJ_UPLOAD_PASS }}
+          DJ_UPLOAD_ALIAS: ${{ secrets.DJ_UPLOAD_ALIAS }}
+          K: ${{ secrets.DJ_UPLOAD_KEYSTORE_B64 }}
+        run: |
+          echo "$K" | base64 -d > "$GITHUB_WORKSPACE/upload.p12"
+          export DJ_UPLOAD_STORE="$GITHUB_WORKSPACE/upload.p12"
+          bash gradlew bundleRelease --console=plain 2>&1 | tail -30
+          rm -f "$GITHUB_WORKSPACE/upload.p12"
+          ls -la app/build/outputs/bundle/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pacote-play-store
+          path: fonte/app/build/outputs/bundle/release/*.aab
+          retention-days: 7

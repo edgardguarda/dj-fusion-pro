@@ -1,0 +1,362 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -1850,6 +1850,38 @@
+             if (vm.autoDj.state.value.active) tap("AUTO DJ: o programa", substring = true)
+             waitFor(3000, "desligar") { !vm.autoDj.state.value.active }
+         }
++        step("PLANEJADOR: o simulador nativo (JNI) planeja a troca com o áudio carregado e a chave liga e desliga") {
++            val loaded = vm.decks.value.withIndex().filter { it.value.loaded && it.value.hasBpm }.map { it.index }
++            if (loaded.size < 2) { log("info  planejador: menos de 2 decks com música analisada; passo só registra") } else {
++                val a = loaded[0]; val b = loaded[1]
++                val out = DoubleArray(12)
++                val t0 = System.nanoTime()
++                val n = app.djfusion.audio.NativeEngine.nativePlanTransition(a, b, vm.decks.value[a].bpm.coerceIn(60.0, 200.0), vm.decks.value[b].bpm.coerceIn(60.0, 200.0), 1.0, 0.5, 1, out)
++                val ms = (System.nanoTime() - t0) / 1_000_000L
++                log("info  planejador (JNI): $n alternativa(s) em $ms ms · ${(0 until n).joinToString(" | ") { "tec=${out[4 * it].toInt()} bat=${out[4 * it + 1].toInt()} nota=${out[4 * it + 3].toInt()}" }}")
++                check(n in 1..3, "o planejador não devolveu alternativas ($n)")
++                for (i in 0 until n) check(out[4 * i + 3] in 0.0..100.0 && out[4 * i].toInt() in 0..5, "alternativa $i inválida: ${out.toList()}")
++                for (i in 1 until n) check(out[4 * (i - 1) + 2] >= out[4 * i + 2], "alternativas fora de ordem")
++                check(app.djfusion.audio.NativeEngine.nativePlanTransition(a, a, 120.0, 120.0, 1.0, 0.5, 1, out) == 0, "mesmo deck deveria falhar com 0")
++            }
++            val before = vm.autoDj.planner.value
++            rule.runOnUiThread { vm.autoDj.togglePlanner() }
++            check(vm.autoDj.planner.value == !before, "a chave do planejador não mudou")
++            rule.runOnUiThread { vm.autoDj.togglePlanner() }
++            check(vm.autoDj.planner.value == before, "a chave do planejador não voltou")
++        }
++        step("AUTO DJ: ORDENAR MIXAGEM usa o planejador de set e mantém todas as músicas da fila") {
++            val rows = vm.tracks.value.filter { it.bpm > 0 }.take(6)
++            if (rows.size < 3) { log("info  ordenar fila: menos de 3 músicas analisadas; passo só registra") } else {
++                rule.runOnUiThread { vm.autoDj.clearQueue(); rows.forEach { vm.autoDj.toggleQueue(it) } }
++                val antes = vm.autoDj.queue.value.toSet()
++                rule.runOnUiThread { vm.autoDj.sortQueueByMix() }
++                val depois = vm.autoDj.queue.value
++                log("info  ordenar fila: ${depois.size} músicas na nova ordem")
++                check(depois.toSet() == antes && depois.size == antes.size, "a ordenação perdeu ou repetiu músicas: $antes -> $depois")
++                rule.runOnUiThread { vm.autoDj.clearQueue() }
++            }
++        }
+         val modeBefore = vm.autoDj.mode.value
+         val genreMode = vm.autoDj.modes.indexOfFirst { it.name == "POR GÊNERO" }
+         step("AUTO DJ: 12 modos (com POR GÊNERO) e perfis de energia") {
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -1472,12 +1472,39 @@
+         vm.say("${row.title}: $where (posição ${pos + 1} de ${_queue.value.size}).")
+     }
+ 
++    /** Ordem de menor custo das músicas (índices de items) pelo planejador nativo, ou null se falhar. */
++    private fun planOrderNative(items: List<TrackRow>, fixedFirst: Int): List<Int>? = try {
++        val n = items.size
++        if (n < 2) null else {
++            val bpm = DoubleArray(n) { items[it].bpm }
++            val pos = IntArray(n) { i ->
++                val r = items[i]
++                if (r.keyTonic in 0..11 && r.keyConf >= app.djfusion.harmony.Camelot.MIN_CONFIDENCE) (((if (r.keyMinor) (r.keyTonic + 3) % 12 else r.keyTonic) * 7) % 12) else -1
++            }
++            val minor = IntArray(n) { if (items[it].keyMinor) 1 else 0 }
++            val energy = DoubleArray(n) { items[it].energy.toDouble() }
++            val out = IntArray(n)
++            if (NativeEngine.nativePlanSet(bpm, pos, minor, energy, fixedFirst, if (n <= 60) 24 else 8, out) && out.toSet().size == n && out.all { it in 0 until n }) out.toList() else null
++        }
++    } catch (e: Throwable) { null }
++
+     /** Reordena a fila inteira para as músicas mixarem bem uma na outra (andamento, tom e energia), a partir da que está tocando. */
+     fun sortQueueByMix() {
+         val lib = runCatching { kotlinx.coroutines.runBlocking { libraryNow() } }.getOrDefault(emptyList())
+         val left = _queue.value.mapNotNull { id -> lib.firstOrNull { it.id == id } }.toMutableList()
+         if (left.size < 2) { vm.say("Coloque ao menos 2 músicas na fila para ordenar."); return }
+         var prev: TrackRow? = lib.firstOrNull { it.id == playingTrackId() }
++        // planejador de set (busca em feixe nativa, nunca pior que o guloso); se falhar, segue o método antigo abaixo
++        run {
++            val items = listOfNotNull(prev) + left
++            val order = planOrderNative(items, if (prev != null) 0 else -1)
++            if (order != null) {
++                val seq = order.map { items[it] }.let { if (prev != null) it.drop(1) else it }
++                _queue.value = seq.map { it.id }
++                vm.say("Fila ordenada pelo planejador de set: ${seq.size} músicas, trocas mais suaves (andamento, tom e energia).")
++                return
++            }
++        }
+         val out = ArrayList<TrackRow>()
+         if (prev == null) {
+             // sem nada tocando: começa pela de menor energia (aquecimento) e segue encadeando
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -161,6 +161,8 @@
+     /** PLANEJADOR: simula as transições entre os decks a (sai em exitSec) e b (entra em entrySec) com o áudio carregado; out = 4 valores por alternativa
+      *  (técnica, batidas, nota total, nota objetiva), mínimo 12. Devolve quantas alternativas (0 = sem resultado). */
+     @JvmStatic external fun nativePlanTransition(a: Int, b: Int, bpmA: Double, bpmB: Double, exitSec: Double, entrySec: Double, keyDist: Int, out: DoubleArray): Int
++    /** PLANEJADOR DE SET: devolve em out a ordem (índices) de menor custo de transição; fixedFirst >= 0 trava a primeira. false = falhou (use a ordenação antiga). */
++    @JvmStatic external fun nativePlanSet(bpm: DoubleArray, pos: IntArray, minor: IntArray, energy: DoubleArray, fixedFirst: Int, beam: Int, out: IntArray): Boolean
+     @JvmStatic external fun nativeDeckPeak(deck: Int): Float
+     @JvmStatic external fun nativeMasterPeak(): Float
+     @JvmStatic external fun nativeMasterLufs(): Float
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -21,6 +21,7 @@
+ #include "core/key.h"
+ #include "core/listen.h"
+ #include "core/plan_bridge.h"
++#include "core/setplan.h"
+ #include "core/samples.h"
+ #include "core/stems.h"
+ #include "core/track.h"
+@@ -602,6 +603,26 @@
+   if (n > 0) env->SetDoubleArrayRegion(out, 0, 4 * n, v);
+   return n;
+ }
++// PLANEJADOR DE SET: ordem das músicas (índices) que minimiza o custo das trocas. fixedFirst >= 0 trava a primeira. Devolve false se algo estiver errado.
++JNI(jboolean, nativePlanSet)(JNIEnv* env, jclass, jdoubleArray bpm, jintArray pos, jintArray minor, jdoubleArray energy, jint fixedFirst, jint beam, jintArray out) {
++  const jsize n = env->GetArrayLength(bpm);
++  if (n < 2 || n > 4000 || env->GetArrayLength(pos) != n || env->GetArrayLength(minor) != n || env->GetArrayLength(energy) != n || env->GetArrayLength(out) < n) return JNI_FALSE;
++  try {
++    std::vector<double> b(n), e(n);
++    std::vector<jint> p(n), m(n);
++    env->GetDoubleArrayRegion(bpm, 0, n, b.data()); env->GetDoubleArrayRegion(energy, 0, n, e.data());
++    env->GetIntArrayRegion(pos, 0, n, p.data()); env->GetIntArrayRegion(minor, 0, n, m.data());
++    std::vector<djf::lab::SetTrack> t(n);
++    for (jsize i = 0; i < n; ++i) { t[i].bpm = b[i]; t[i].pos = p[i]; t[i].minor = m[i] != 0; t[i].energy = e[i]; }
++    const std::vector<int> order = djf::lab::planSet(t, fixedFirst, std::max(1, std::min<int>(beam, 64)));
++    if (static_cast<jsize>(order.size()) != n) return JNI_FALSE;
++    std::vector<jint> o(order.begin(), order.end());
++    env->SetIntArrayRegion(out, 0, n, o.data());
++    return JNI_TRUE;
++  } catch (...) {
++    return JNI_FALSE;
++  }
++}
+ JNI(jfloat, nativeDeckPeak)(JNIEnv*, jclass, jint deck) { return engine().deckInfo(deck).peak; }
+ JNI(jfloat, nativeMasterPeak)(JNIEnv*, jclass) { return engine().masterPeak(); }
+ JNI(jfloat, nativeMasterLufs)(JNIEnv*, jclass) { return engine().masterLufs(); }
+diff --git a/app/src/main/cpp/core/setplan.h b/app/src/main/cpp/core/setplan.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/setplan.h
+@@ -0,0 +1,124 @@
++// Planejador de set: escolhe a ORDEM das músicas da fila para que cada troca combine (andamento, tom na roda Camelot, energia).
++// Busca em feixe (beam search) sobre o custo de transição, com a busca gulosa como piso (nunca devolve pior que ela).
++// Puro C++17, determinístico. Custos heurísticos e configuráveis em SetWeights.
++#pragma once
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++namespace djf {
++namespace lab {
++
++struct SetTrack {
++  double bpm = 0;        // 0 = desconhecido
++  int pos = -1;          // posição na roda das quintas da tonalidade relativa maior (0..11); -1 = desconhecida
++  bool minor = false;
++  double energy = -1;    // 0..1; -1 = desconhecida
++};
++
++struct SetWeights {
++  double tempoPerPct = 0.9, tempoFarPerPct = 3.0, tempoFreePct = 8.0, halfDoublePenalty = 2.0, tempoUnknown = 6.0;
++  double keyCost[7] = {0, 1, 3, 7, 12, 16, 20};
++  double modeSwitch = 1.0, keyUnknown = 5.0;
++  double energyFree = 0.15, energyPerUnit = 12.0, energyDropPerUnit = 3.0, energyUnknown = 2.0;
++  bool energyArc = false;            // true: o set sobe e desce (alvo 0,35 → 0,85 → 0,35) em vez de só suavizar
++  double energyArcPerUnit = 8.0;
++};
++
++inline int keyDistance(const SetTrack& a, const SetTrack& b) {
++  int d = std::abs(a.pos - b.pos);
++  d = std::min(d, 12 - d);
++  return d + ((a.minor != b.minor) ? 1 : 0);
++}
++
++inline double transitionCost(const SetTrack& a, const SetTrack& b, const SetWeights& w = SetWeights()) {
++  double c = 0;
++  if (a.bpm <= 0 || b.bpm <= 0) c += w.tempoUnknown;
++  else {
++    const double r = b.bpm / a.bpm;
++    double best = 1e9; int bm = 1;
++    for (double m : {1.0, 0.5, 2.0}) { const double pct = std::fabs(r / m - 1.0) * 100.0; if (pct < best - 1e-9) { best = pct; bm = static_cast<int>(m * 2); } }
++    c += best <= w.tempoFreePct ? best * w.tempoPerPct : w.tempoFreePct * w.tempoPerPct + (best - w.tempoFreePct) * w.tempoFarPerPct;
++    if (bm != 2) c += w.halfDoublePenalty;
++    if (c > 60) c = 60;
++  }
++  if (a.pos < 0 || b.pos < 0) c += w.keyUnknown;
++  else { const int d = keyDistance(a, b); c += w.keyCost[std::min(6, d)] + (a.minor != b.minor && a.pos != b.pos ? w.modeSwitch : 0.0); }
++  if (a.energy < 0 || b.energy < 0) c += w.energyUnknown;
++  else {
++    const double d = b.energy - a.energy;
++    c += w.energyPerUnit * std::max(0.0, std::fabs(d) - w.energyFree) + (d < 0 ? w.energyDropPerUnit * -d : 0.0);
++  }
++  return c;
++}
++
++inline double sequenceCost(const std::vector<SetTrack>& t, const std::vector<int>& order, const SetWeights& w = SetWeights()) {
++  double c = 0;
++  const size_t n = order.size();
++  for (size_t i = 1; i < n; ++i) c += transitionCost(t[order[i - 1]], t[order[i]], w);
++  if (w.energyArc && n > 1)
++    for (size_t i = 0; i < n; ++i) {
++      const double target = 0.35 + 0.5 * std::sin(3.14159265358979 * static_cast<double>(i) / static_cast<double>(n - 1));
++      if (t[order[i]].energy >= 0) c += w.energyArcPerUnit * std::fabs(t[order[i]].energy - target);
++    }
++  return c;
++}
++
++// Devolve a ordem (índices de t). fixedFirst >= 0 obriga essa faixa a ser a primeira (a que está tocando). beam >= 1.
++inline std::vector<int> planSet(const std::vector<SetTrack>& t, int fixedFirst = -1, int beam = 24, const SetWeights& w = SetWeights(), double* totalCost = nullptr) {
++  const int n = static_cast<int>(t.size());
++  std::vector<int> out;
++  if (n == 0) { if (totalCost) *totalCost = 0; return out; }
++  if (n == 1) { if (totalCost) *totalCost = 0; return {0}; }
++  beam = std::max(1, beam);
++  // custos de transição pré-calculados
++  std::vector<double> cost(static_cast<size_t>(n) * n);
++  for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) cost[static_cast<size_t>(i) * n + j] = i == j ? 0.0 : transitionCost(t[i], t[j], w);
++  auto arc = [&](int track, int idx) {
++    if (!w.energyArc || t[track].energy < 0) return 0.0;
++    const double target = 0.35 + 0.5 * std::sin(3.14159265358979 * static_cast<double>(idx) / static_cast<double>(n - 1));
++    return w.energyArcPerUnit * std::fabs(t[track].energy - target);
++  };
++  const size_t words = (static_cast<size_t>(n) + 63) / 64;
++  struct State { std::vector<uint64_t> used; std::vector<int> seq; double cost; };
++  auto mark = [&](State& s, int i) { s.used[static_cast<size_t>(i) / 64] |= (1ull << (i % 64)); };
++  auto isUsed = [&](const State& s, int i) { return (s.used[static_cast<size_t>(i) / 64] >> (i % 64)) & 1ull; };
++  std::vector<State> cur;
++  auto seed = [&](int first) { State s; s.used.assign(words, 0); s.seq = {first}; s.cost = arc(first, 0); mark(s, first); cur.push_back(s); };
++  if (fixedFirst >= 0 && fixedFirst < n) seed(fixedFirst); else for (int i = 0; i < n; ++i) seed(i);
++  // guloso (piso): a partir de cada seed, sempre a transição mais barata
++  std::vector<int> bestGreedy; double bestGreedyCost = 1e300;
++  for (const State& s0 : cur) {
++    State s = s0;
++    while (static_cast<int>(s.seq.size()) < n) {
++      int bj = -1; double bc = 1e300;
++      for (int j = 0; j < n; ++j) if (!isUsed(s, j)) { const double c = cost[static_cast<size_t>(s.seq.back()) * n + j] + arc(j, static_cast<int>(s.seq.size())); if (c < bc) { bc = c; bj = j; } }
++      s.cost += bc; s.seq.push_back(bj); mark(s, bj);
++    }
++    if (s.cost < bestGreedyCost) { bestGreedyCost = s.cost; bestGreedy = s.seq; }
++  }
++  for (int layer = 1; layer < n; ++layer) {
++    std::vector<State> next;
++    next.reserve(cur.size() * static_cast<size_t>(n - layer));
++    for (const State& s : cur) {
++      for (int j = 0; j < n; ++j) {
++        if (isUsed(s, j)) continue;
++        State ns = s; ns.cost += cost[static_cast<size_t>(s.seq.back()) * n + j] + arc(j, layer); ns.seq.push_back(j); mark(ns, j);
++        next.push_back(std::move(ns));
++      }
++    }
++    const size_t keep = std::min(next.size(), static_cast<size_t>(beam));
++    std::partial_sort(next.begin(), next.begin() + static_cast<long>(keep), next.end(), [](const State& a, const State& b) { return a.cost < b.cost; });
++    next.resize(keep);
++    cur.swap(next);
++  }
++  const State* best = &cur[0];
++  for (const State& s : cur) if (s.cost < best->cost) best = &s;
++  if (best->cost <= bestGreedyCost) { out = best->seq; if (totalCost) *totalCost = best->cost; }
++  else { out = bestGreedy; if (totalCost) *totalCost = bestGreedyCost; }
++  return out;
++}
++
++}  // namespace lab
++}  // namespace djf
+diff --git a/ci/e2e.sh b/ci/e2e.sh
+--- a/ci/e2e.sh
++++ b/ci/e2e.sh
+@@ -87,6 +87,16 @@
+ grep -E '^BENCH|^INFO' e2e/lab-normal-saida.txt | sed 's/^/info  /' >> e2e/relatorio.txt || true
+ LAB_ARGS="" run_lab asan_ubsan -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
+ LAB_ARGS="" run_lab tsan -O1 -g -fsanitize=thread
++# análise estática do código nativo novo e do teste (clang, avisos como erro)
++if command -v clang++ >/dev/null 2>&1; then
++  if clang++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror -pthread fonte/ci/dsp_lab_test.cpp > e2e/clang-lab.txt 2>&1 && clang++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror fonte/ci/fx_test.cpp >> e2e/clang-lab.txt 2>&1; then
++    echo "OK    ANÁLISE ESTÁTICA (clang -Wall -Wextra -Werror): módulos de DSP e testes sem avisos" >> e2e/relatorio.txt
++  else
++    echo "FALHA ANÁLISE ESTÁTICA (clang): $(head -c 500 e2e/clang-lab.txt | tr '\n' ' ')" >> e2e/relatorio.txt
++  fi
++else
++  echo "info  análise estática: clang++ não encontrado no executor; passo ignorado" >> e2e/relatorio.txt
++fi
+ # pacote da Play Store (.aab) junto com o resultado
+ cp fonte/app/build/outputs/bundle/release/*.aab e2e/ 2>/dev/null || true
+ set +x
+diff --git a/ci/dsp_lab_test.cpp b/ci/dsp_lab_test.cpp
+--- a/ci/dsp_lab_test.cpp
++++ b/ci/dsp_lab_test.cpp
+@@ -15,6 +15,7 @@
+ #include "../app/src/main/cpp/core/mixsim.h"
+ #include "../app/src/main/cpp/core/plan_bridge.h"
+ #include "../app/src/main/cpp/core/pvstretch.h"
++#include "../app/src/main/cpp/core/setplan.h"
+ #include "../app/src/main/cpp/core/spsc_queue.h"
+ #include "../app/src/main/cpp/core/stemfx.h"
+ #include "../app/src/main/cpp/core/structure.h"
+@@ -691,6 +692,58 @@
+   bench("análise de estrutura (112 s, com tons)", 112.0, dt);
+ }
+ 
++// ---------- 10. planejador de set (ordem das músicas) ----------
++static void testSetPlan() {
++  // cadeia ideal: andamento sobe 1 BPM por faixa, o tom anda uma casa na roda, a energia sobe devagar
++  const int N = 24;
++  std::vector<SetTrack> chain(N);
++  for (int i = 0; i < N; ++i) { chain[i].bpm = 120 + i * 0.8; chain[i].pos = (i * 1) % 12; chain[i].minor = false; chain[i].energy = 0.30 + 0.025 * i; }
++  std::vector<int> ident(N); for (int i = 0; i < N; ++i) ident[i] = i;
++  const double idealCost = sequenceCost(chain, ident);
++  // embaralha de forma determinística
++  std::vector<int> perm = ident; Rng rng(123);
++  for (int i = N - 1; i > 0; --i) { const int j = static_cast<int>((rng.next() * 0.5f + 0.5f) * (i + 1)) % (i + 1); std::swap(perm[i], perm[j]); }
++  std::vector<SetTrack> shuffled(N); for (int i = 0; i < N; ++i) shuffled[i] = chain[perm[i]];
++  std::vector<int> id2 = ident;
++  const double shuffledCost = sequenceCost(shuffled, id2);
++  double cost = 0;
++  const double t0 = now();
++  const std::vector<int> order = planSet(shuffled, -1, 24, SetWeights(), &cost);
++  const double dt = now() - t0;
++  CHECK(order.size() == static_cast<size_t>(N), "set: ordem com %zu itens", order.size());
++  { std::vector<int> seen(N, 0); for (int o : order) if (o >= 0 && o < N) ++seen[o]; bool ok = true; for (int s : seen) ok = ok && s == 1; CHECK(ok, "set: a ordem não é uma permutação"); }
++  CHECK(std::fabs(sequenceCost(shuffled, order) - cost) < 1e-6, "set: custo informado diferente do recalculado");
++  printf("INFO set de %d faixas: aleatório %.1f, planejado %.1f, ideal %.1f (%.3f s)\n", N, shuffledCost, cost, idealCost, dt);
++  CHECK(cost < shuffledCost * 0.4, "set: custo %.1f não ficou bem abaixo do aleatório %.1f", cost, shuffledCost);
++  CHECK(cost <= idealCost * 1.5 + 1e-6, "set: custo %.1f longe do ideal %.1f", cost, idealCost);
++  // nunca pior que o guloso (beam 1 = guloso)
++  double cg = 0; planSet(shuffled, -1, 1, SetWeights(), &cg);
++  CHECK(cost <= cg + 1e-9, "set: feixe %.2f pior que o guloso %.2f", cost, cg);
++  // primeira faixa fixa (a que está tocando)
++  for (int fixed : {0, 7, 15}) { const std::vector<int> o = planSet(shuffled, fixed, 24); CHECK(!o.empty() && o[0] == fixed, "set: faixa fixa %d não ficou em primeiro", fixed); }
++  // casos pequenos e desconhecidos
++  CHECK(planSet({}, -1).empty(), "set vazio");
++  CHECK(planSet({SetTrack()}, -1).size() == 1, "set de uma faixa");
++  { std::vector<SetTrack> u(6); const std::vector<int> o = planSet(u, 2, 8); CHECK(o.size() == 6 && o[0] == 2, "set com tudo desconhecido"); }
++  // metade e dobro do andamento contam como compatíveis; tons distantes custam mais
++  { SetTrack a, b; a.bpm = 70; b.bpm = 140; a.pos = b.pos = 0; a.energy = b.energy = 0.5;
++    SetTrack c = b; c.bpm = 100;
++    CHECK(transitionCost(a, b) < transitionCost(a, c), "metade/dobro deveria custar menos que 70→100");
++    SetTrack k1 = a, k2 = a; k1.bpm = k2.bpm = 120; k2.pos = 6;
++    CHECK(transitionCost(a, k1) < transitionCost(a, k2) + 100 && transitionCost(k1, k1) < transitionCost(k1, k2), "tom oposto deveria custar mais que o mesmo tom"); }
++  // arco de energia: com energyArc o meio do set tem as faixas mais fortes
++  { std::vector<SetTrack> e(15); for (int i = 0; i < 15; ++i) { e[i].bpm = 124; e[i].pos = 0; e[i].energy = 0.15 + 0.05 * i; }
++    SetWeights w; w.energyArc = true; const std::vector<int> o = planSet(e, -1, 16, w);
++    int posOfMax = 0; for (size_t i = 0; i < o.size(); ++i) if (o[i] == 14) posOfMax = static_cast<int>(i);
++    CHECK(posOfMax >= 4 && posOfMax <= 10, "arco de energia: a mais forte ficou na posição %d de 15", posOfMax); }
++  // escala: 200 faixas em tempo razoável
++  { std::vector<SetTrack> big(200); Rng r2(9); for (auto& x : big) { x.bpm = 100 + 40 * (r2.next() * 0.5 + 0.5); x.pos = static_cast<int>((r2.next() * 0.5 + 0.5) * 12) % 12; x.minor = r2.next() > 0; x.energy = r2.next() * 0.5 + 0.5; }
++    const double t1 = now(); const std::vector<int> o = planSet(big, 0, 8); const double d2 = now() - t1;
++    CHECK(o.size() == 200 && o[0] == 0, "set de 200 faixas");
++    printf("INFO set de 200 faixas (feixe 8): %.2f s\n", d2);
++    if (!kSan) CHECK(d2 < 20.0, "set de 200 faixas lento demais: %.1f s", d2); }
++}
++
+ int main(int argc, char** argv) {
+   const std::string wavDir = argc > 1 ? argv[1] : "";
+   testStretch(wavDir);
+@@ -702,6 +755,7 @@
+   testBridge();
+   testDynamics();
+   testStructure();
++  testSetPlan();
+   printf("%d verificações, %d falhas\n", g_checks, g_fails);
+   return g_fails ? 1 : 0;
+ }

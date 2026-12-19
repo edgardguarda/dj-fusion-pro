@@ -1,0 +1,48 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -997,7 +997,8 @@
+                 // a saída é mais curta que a duração pedida: começa mais cedo (num início de frase), por cima da parte final
+                 // da que sai, para a troca não ficar apertada em poucos segundos
+                 if (b < beatsWanted && beatsWanted >= 32) {
+-                    val early = ((totalBeats - beatsWanted - 2) / 16) * 16
++                    val early32 = ((totalBeats - beatsWanted - 2) / 32) * 32
++                    val early = if (early32 >= posBeat && early32 < outro) early32 else ((totalBeats - beatsWanted - 2) / 16) * 16
+                     if (early >= posBeat && early < outro) {
+                         return (first + early * beat).toLong() to minOf(beatsWanted, totalBeats - early - 1).coerceAtLeast(16)
+                     }
+@@ -1005,7 +1006,10 @@
+                 return (first + outro * beat).toLong() to b
+             }
+         }
+-        val phrase = ((totalBeats - beatsWanted - 2) / 16) * 16
++        // 3.7.186: com 32 batidas ou mais, começa num múltiplo de 32 (8 compassos, a frase da música de pista; EURASIP 2018 e mixagens reais);
++        // se não sobra uma assim depois de agora, cai para o múltiplo de 16 de antes
++        val phrase32 = if (beatsWanted >= 32) ((totalBeats - beatsWanted - 2) / 32) * 32 else -1
++        val phrase = if (phrase32 >= posBeat) phrase32 else ((totalBeats - beatsWanted - 2) / 16) * 16
+         val start = if (phrase >= posBeat) phrase else ((posBeat + 3) / 4) * 4
+         val beats = minOf(beatsWanted, totalBeats - start - 1).coerceAtLeast(4)
+         return (first + start * beat).toLong() to beats
+@@ -1248,10 +1252,13 @@
+                     val thin = ((tb - swapBeat) / (beats - tailLen - swapBeat).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+                     val xf = 0.5 * (inUp * inUp * (3 - 2 * inUp)) + 0.5 * outDown
+                     vm.setCrossfader(curSide + (nextSide - curSide) * xf.toFloat())
++                    // Vande Veire e De Bie (EURASIP 2018): na troca, só UMA música fica com graves E agudos; a que entra sobe com os dois
++                    // abafados e eles viram juntos no ponto da troca. Aqui os agudos da que entra partem de 35% (não zero) e os da que sai caem a 30%.
+                     vm.setEq(cur, 0, 0.5f - 0.5f * swap)
+                     vm.setEq(cur, 1, (0.5 - 0.3 * thin).toFloat())
+-                    vm.setEq(cur, 2, (0.5 - 0.25 * thin).toFloat())
++                    vm.setEq(cur, 2, (0.5 - 0.35 * swap - 0.1 * thin).toFloat().coerceAtLeast(0.05f))
+                     vm.setEq(other, 0, 0.5f * swap)
++                    vm.setEq(other, 2, 0.5f * (0.35f + 0.65f * swap))
+                 }
+                 Style.FILTER -> {
+                     vm.setCrossfader(curSide + (nextSide - curSide) * s)
+@@ -1398,6 +1405,7 @@
+         vm.setEq(cur, 1, 0.5f)
+         vm.setEq(cur, 2, 0.5f)
+         vm.setEq(other, 0, 0.5f)
++        vm.setEq(other, 2, 0.5f)
+         NativeEngine.nativeSetCrossfaderCurve(xfCurveBefore)
+         delay(400)   // deixa o deck que saiu parar de verdade antes de carregar a próxima faixa nele
+         status("Tocando: ${dn.title}")

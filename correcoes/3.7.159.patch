@@ -1,0 +1,20 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -28,6 +28,7 @@
+ import app.djfusion.data.SortOrder
+ import app.djfusion.data.TrackRow
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.async
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.coroutineScope
+ import kotlinx.coroutines.delay
+@@ -4107,7 +4108,7 @@
+         // lê as etiquetas de 6 em 6 ao mesmo tempo (a leitura do arquivo é o que demora); a gravação segue a ORDEM original
+         var i = -1
+         for (chunk in uris.chunked(6)) {
+-          val metas = kotlinx.coroutines.coroutineScope { chunk.map { u -> kotlinx.coroutines.async { readMetadata(u) } }.map { it.await() } }
++          val metas = kotlinx.coroutines.coroutineScope { chunk.map { u -> async { readMetadata(u) } }.map { it.await() } }
+           for ((j, uri) in chunk.withIndex()) {
+             i++
+             // música de pasta importada: a permissão da PASTA já vale para todas (o Android guarda no máximo

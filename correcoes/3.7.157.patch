@@ -1,0 +1,44 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -458,6 +458,7 @@
+ 
+     private suspend fun run() {
+         var library = libraryNow()
++        libSize = library.size
+         if (library.size < 2) {
+             vm.say("O AUTO DJ precisa de pelo menos 2 músicas na biblioteca. Toque em BIBLIOTECA e depois em IMPORTAR.")
+             return
+@@ -477,6 +478,8 @@
+             vm.say("O AUTO DJ não achou andamento em pelo menos 2 músicas.")
+             return
+         }
++        val semAndamento = library.count { it.analyzed && it.bpm <= 0.0 }
++        if (semAndamento > 0) vm.say("$semAndamento música(s) sem andamento claro ficam fora do AUTO DJ (ele só mixa o que tem andamento detectado).")
+         var cur = firstDeck()
+         val d0 = vm.decks.value[cur]
+         val p0 = pool
+@@ -511,6 +514,7 @@
+             if (!_keepTempo.value) easeRateToNormal(cur)
+ 
+             library = libraryNow()
++            libSize = library.size
+             _plan.value = Plan()   // não mostra a previsão da troca anterior enquanto escolhe a próxima
+             status("Escolhendo a próxima música…")
+             // com set harmonizado, segue a ordem dele; senão escolhe a melhor agora
+@@ -1378,9 +1382,14 @@
+     /** Artista da música anterior à atual (para não repetir artista). */
+     private var lastArtist = ""
+ 
++    /** Tamanho da biblioteca na última consulta (usado para decidir quantas músicas lembrar). */
++    @Volatile private var libSize = 0
++
+     private fun remember(id: Long) {
+         history.addLast(id)
+-        while (history.size > 12) history.removeFirst()
++        // lembra mais músicas em bibliotecas grandes (60% dela, de 12 a 200), para não repetir na mesma noite
++        val cap = (libSize * 0.6).toInt().coerceIn(12, 200)
++        while (history.size > cap) history.removeFirst()
+     }
+ 
+     /** O fator (1, 2 ou 1/2) que deixa o andamento da faixa mais perto do alvo, se ficar a menos de 12%. */

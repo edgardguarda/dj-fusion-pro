@@ -1,0 +1,25 @@
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -185,10 +185,7 @@
+             SortChip("Título", sort == SortOrder.TITLE) { vm.setSort(SortOrder.TITLE) }
+             SortChip("Artista", sort == SortOrder.ARTIST) { vm.setSort(SortOrder.ARTIST) }
+             SortChip("BPM", sort == SortOrder.BPM) { vm.setSort(SortOrder.BPM) }
+-            SortChip("Tom + BPM", sort == SortOrder.KEY) { vm.setSort(SortOrder.KEY) }
+-            SortChip("Importação", sort == SortOrder.IMPORT) { vm.setSort(SortOrder.IMPORT) }
+-            val autoOrder by vm.autoOrder.collectAsStateWithLifecycle()
+-            SortChip(if (autoOrder) "AUTO: TOM+BPM ✓" else "AUTO: MANTER ORDEM", autoOrder, "Ao importar músicas: ligado ordena por tom (Camelot) e BPM; desligado mantém a ordem em que entraram") { vm.toggleAutoOrder() }
++            SortChip("Tom", sort == SortOrder.KEY) { vm.setSort(SortOrder.KEY) }
+             if (setOrder.isNotEmpty()) SortChip("Set", sort == SortOrder.SET) { vm.setSort(SortOrder.SET) }
+             SortChip("Artistas", group == 1, "Ver a biblioteca agrupada por artista") { if (group == 1) { group = 0; groupSel = null } else { group = 1; groupSel = null } }
+             SortChip("Gêneros", group == 2, "Ver a biblioteca agrupada por gênero") { if (group == 2) { group = 0; groupSel = null } else { group = 2; groupSel = null } }
+@@ -199,6 +196,9 @@
+             SortChip("Tom que combina", quick and 1 != 0, "Mostrar só músicas com tom que combina com o deck tocando (pode juntar com os outros filtros)") { quick = quick xor 1 }
+             SortChip("BPM parecido", quick and 2 != 0, "Mostrar só músicas com andamento até 6% de diferença do deck tocando (pode juntar com os outros filtros)") { quick = quick xor 2 }
+             SortChip("Não tocadas", quick and 4 != 0, "Mostrar só músicas que ainda não tocaram hoje (pode juntar com os outros filtros)") { quick = quick xor 4 }
++            SortChip("Importação", sort == SortOrder.IMPORT) { vm.setSort(SortOrder.IMPORT) }
++            val autoOrder by vm.autoOrder.collectAsStateWithLifecycle()
++            SortChip(if (autoOrder) "AUTO: TOM+BPM ✓" else "AUTO: MANTER ORDEM", autoOrder, "Ao importar músicas: ligado ordena por tom (Camelot) e BPM; desligado mantém a ordem em que entraram") { vm.toggleAutoOrder() }
+         }
+ 
+         if (group != 0 && groupSel == null) {

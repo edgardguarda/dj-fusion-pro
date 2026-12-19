@@ -1,0 +1,59 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -201,6 +201,14 @@
+ 
+     /** Aprendizado: pares (tocando → próxima) que o DJ trocou ficam menos prováveis. */
+     private val rejections: MutableSet<String> = HashSet(prefs.getStringSet("rejections", emptySet()) ?: emptySet())
++    /** Estilos de transição que o DJ marcou como ruins (nome do estilo → quantas vezes). Com 2 marcas o estilo deixa de ser escolhido sozinho. */
++    private val badStyles: MutableMap<String, Int> = HashMap<String, Int>().also { m ->
++        for (e in prefs.getStringSet("badStyles", emptySet()) ?: emptySet()) {
++            val i = e.indexOf(':'); if (i > 0) e.substring(i + 1).toIntOrNull()?.let { m[e.substring(0, i)] = it }
++        }
++    }
++    @Volatile private var lastStyleName = ""
++    private fun saveBadStyles() { prefs.edit().putStringSet("badStyles", badStyles.map { "${it.key}:${it.value}" }.toSet()).apply() }
+     private val _learned = MutableStateFlow(rejections.size)
+     val learned: StateFlow<Int> = _learned.asStateFlow()
+     private fun rememberRejection(a: Long, b: Long) {
+@@ -219,11 +227,17 @@
+         val secs = (System.nanoTime() - lastMixStartNs) / 1_000_000_000L
+         trace("VOCÊ marcou ESSA TROCA COMO RUIM (${secs} s depois do início da mixagem) · $lastMixInfo · ${decksNow()}")
+         rememberRejection(pr.first, pr.second)
++        if (lastStyleName.isNotEmpty()) {
++            val n = (badStyles[lastStyleName] ?: 0) + 1
++            badStyles[lastStyleName] = n; saveBadStyles()
++            trace("estilo $lastStyleName marcado como ruim $n vez(es)" + if (n >= 2) " → o AUTO DJ deixa de escolher esse estilo sozinho" else "")
++        }
+         vm.say("Anotado: essa troca ficou ruim. O AUTO DJ evita esse par e o relatório guarda o momento exato.")
+     }
+     fun forgetLearning() {
+         rejections.clear()
+-        prefs.edit().remove("rejections").apply()
++        badStyles.clear()
++        prefs.edit().remove("rejections").remove("badStyles").apply()
+         _learned.value = 0
+         vm.say("Aprendizado do AUTO DJ apagado (a biblioteca não foi mexida).")
+     }
+@@ -617,6 +631,13 @@
+                         }
+                     } else st
+                 }
++                .let { st ->
++                    // aprendizado de estilo: com 2 ou mais trocas ruins marcadas nesse estilo, troca por outro seguro (só no automático e com o par compatível)
++                    if (pairOv.second == 0 && styleNow == 0 && k != null && !shaky && dist < 3 && (badStyles[st.name] ?: 0) >= 2) {
++                        val alt = listOf(Style.EQ, Style.FILTER, Style.ECHO).firstOrNull { it != st && (badStyles[it.name] ?: 0) < 2 }
++                        if (alt != null) { trace("estilo ${st.name} evitado (você marcou trocas ruins com ele) → ${alt.name}"); alt } else st
++                    } else st
++                }
+             // o que vai acontecer, com o porquê (tela AUTO DJ)
+             val nextRow: TrackRow = next
+             val ranked = rank(cur, library)
+@@ -828,6 +849,7 @@
+         lastPair = dc.trackId to dn.trackId
+         lastMixStartNs = System.nanoTime()
+         lastMixInfo = "${dc.title} → ${dn.title} · estilo $style · $beats batidas"
++        lastStyleName = style.name
+         trace("mixagem começa (${style}, $beats batidas) · ${decksNow()}")
+         run {
+             // pontos da mixagem em minutos:segundos de cada música (o diagnóstico mostra onde a virada caiu na mixagem)
