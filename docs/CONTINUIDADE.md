@@ -100,6 +100,10 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.193 (LOCAL → enviada agora): barra de rolagem fora dos botões
+
+- `scrollWithBar()`: a barra ficava POR CIMA dos botões/textos. Agora o conteúdo ganha uma calha de 10 dp à direita (`padding(end = 10.dp)` dentro da rolagem) e a barra desenha só nela (4 dp, trilho cinza translúcido).
+- Auditoria estática de UI feita só por leitura de código (sem tela): menor fonte em uso 10 sp (24 usos, áreas densas do DJ LIVE/biblioteca), restante 11–28 sp. NÃO foi possível conferir enquadramento de textos/botões em aparelho; isso exige prints do dono (cada tela) ou revisão num aparelho.
 ## 3.7.192 (LOCAL → enviada agora): AUTO DJ mixa de verdade (construção, degraus, troca de graves, filtros)
 
 Diagnóstico (pedido do dono, 19/12 13:04): EQ só trocava os graves em 2 batidas sem filtro, com crossfader suave contínuo e médios/agudos das duas quase cheios; FILTER era crossfade suave + passa-alta na que sai; rodízio de baixa confiança incluía FADE.
