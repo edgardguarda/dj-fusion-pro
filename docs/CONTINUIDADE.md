@@ -100,6 +100,14 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.192 (LOCAL → enviada agora): AUTO DJ mixa de verdade (construção, degraus, troca de graves, filtros)
+
+Diagnóstico (pedido do dono, 19/12 13:04): EQ só trocava os graves em 2 batidas sem filtro, com crossfader suave contínuo e médios/agudos das duas quase cheios; FILTER era crossfade suave + passa-alta na que sai; rodízio de baixa confiança incluía FADE.
+- `MixRules.proFrame(tb, beats, swapBeat)` (testado): CONSTRUÇÃO até a troca (a que entra sobe em DEGRAUS de 4 batidas até 55%, sem graves, abafada por passa-baixa que abre; a que sai afina), TROCA dos graves (`bassSwap`, 1,5 batida em mistura ≥32) e SAÍDA (passa-alta varre até 0,92 na que sai).
+- Estilos EQ e FILTER usam o mesmo quadro (FILTER troca os graves aos 60%); resets de filtro/EQ no fim.
+- Escolha de estilo: FADE só com `k==null && shaky`; baixa confiança → rodízio ECHO/FILTER/WASH; voz forte nas duas (`vocal≥0,35`) → STEMS (ou FILTER sem stems).
+- Não feito: "intenção" por energia (tensão/liberação) além do que já existia; valores (55%, 60%, 1,5 batida) são estimativas. NADA ouvido nem testado em aparelho.
+
 ## 3.7.191 (LOCAL → enviada com o próximo push): rolagem, duração da mixagem visível, aviso falso de controladora
 
 Pedidos do dono (print de 19/12 12:07): (1) barra de rolagem; ao rolar com o dedo em cima dos botões eles disparavam; (2) "não foi incluído quantos tempos de mixagem no AUTO DJ: 4,8,16,32,64,128"; (3) aviso ⚠ ao abrir.
