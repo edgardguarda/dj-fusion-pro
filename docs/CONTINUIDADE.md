@@ -100,6 +100,16 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.191 (LOCAL → enviada com o próximo push): rolagem, duração da mixagem visível, aviso falso de controladora
+
+Pedidos do dono (print de 19/12 12:07): (1) barra de rolagem; ao rolar com o dedo em cima dos botões eles disparavam; (2) "não foi incluído quantos tempos de mixagem no AUTO DJ: 4,8,16,32,64,128"; (3) aviso ⚠ ao abrir.
+- `ScrollBar.kt`: `Modifier.scrollWithBar()` (barra fina sempre visível) aplicado em AJUSTES, AUTO DJ, CONTROLADORA e BIBLIOTECA.
+- `TapOnRelease` (Components.kt): nas telas AJUSTES, AUTO DJ e CONTROLADORA o botão só age ao SOLTAR (toque), não ao encostar; assim dá para rolar arrastando sobre ele. DJ LIVE continua agindo no toque (latência).
+- AUTO DJ: a linha de duração (AUTO 4 8 16 32 64 128) já existia, mas ficava no fim de um painel longo; agora é painel próprio "DURAÇÃO DA MIXAGEM" logo no topo.
+- Aviso "Controladora quase sem mapa" com "Chordality": era app de MIDI virtual (TYPE_VIRTUAL). Dispositivos virtuais saem da lista/avisos (`MidiHub.refreshDevices`).
+- Cabeçalho: "EDGARD GUARDA" sumia nos skins claros (cor fixa clara); botões do painel VERIFICAR cortavam "CONTROLADORA" (fonte 12, sem padding).
+- NÃO testado em aparelho. "AUTO DJ não funciona/mixagem precária": sem causa identificada; precisa do RELATÓRIO logo após o problema.
+
 ## 3.7.190 (LOCAL — vai junto com a 3.7.189 no mesmo envio): estrutura musical, confiança, ranking e troca de graves
 
 O que muda (tudo no AUTO DJ; nada visível na tela além do texto do "porquê" da sugestão):

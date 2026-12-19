@@ -1,0 +1,262 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -53,7 +53,7 @@
+     val plan by vm.autoDj.plan.collectAsStateWithLifecycle()
+     val decks by vm.decks.collectAsStateWithLifecycle()
+     val folderPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) vm.autoDjFolder(uri) }
+-    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++    Column(modifier.scrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+         Panel("AUTO DJ") {
+             Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                 MetalButton(if (auto.active) "Parar o AUTO DJ" else "Ligar o AUTO DJ", { vm.autoDj.toggle() }, led = Metal.Success, ledOn = auto.active, modifier = Modifier.weight(1f).fillMaxHeight()) {
+@@ -213,7 +213,17 @@
+     val energySet by a.energySet.collectAsStateWithLifecycle()
+     val em = energySet.sorted().first()
+     val learned by a.learned.collectAsStateWithLifecycle()
+-    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++    Column(modifier.scrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++        Panel("DURAÇÃO DA MIXAGEM (batidas)") {
++            Row(Modifier.fillMaxWidth().height(42.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
++                for ((label, v) in listOf("AUTO" to 0, "4" to 4, "8" to 8, "16" to 16, "32" to 32, "64" to 64, "128" to 128)) {
++                    MetalButton("Duração da transição do AUTO DJ: $label", { a.toggleBeats(v) }, led = Metal.Success, ledOn = v in beatsSet, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                        Text(label, color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                    }
++                }
++            }
++            Text("Quantas batidas dura a troca de uma música para a outra: 4 é corte rápido, 128 é mistura bem longa. Várias marcadas: alterna a cada música. AUTO: o app escolhe.", color = Metal.TextMuted, fontSize = 11.sp)
++        }
+         Panel("MODO") {
+             Text("MODO ATUAL: " + modeSet.sorted().joinToString(" + ") { a.modes[it].name }, color = Metal.Success, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2)
+             Text("Põe o AUTO DJ no melhor ajuste conhecido: estilo e duração automáticos, tom, co-piloto, mistura de andamento, anti-choque, PLANEJADOR e LIMITADOR DE PICO ligados. MULTIBANDA e VOCODER ficam desligados (mudam o timbre; ligue se gostar).", color = Metal.TextMuted, fontSize = 11.sp)
+@@ -248,14 +258,6 @@
+                 }
+                 for (k in row.size until 4) Box(Modifier.weight(1f))
+             }
+-            Text("DURAÇÃO (batidas)", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+-            Row(Modifier.fillMaxWidth().height(36.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+-                for ((label, v) in listOf("AUTO" to 0, "4" to 4, "8" to 8, "16" to 16, "32" to 32, "64" to 64, "128" to 128)) {
+-                    MetalButton("Duração da transição do AUTO DJ: $label", { a.toggleBeats(v) }, led = Metal.Success, ledOn = v in beatsSet, modifier = Modifier.weight(1f).fillMaxHeight()) {
+-                        Text(label, color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+-                    }
+-                }
+-            }
+             Text("Com várias opções marcadas (transição, duração, energia), o AUTO DJ alterna entre elas a cada música. Sem compatibilidade de tom ou andamento, ele usa uma transição segura (eco) em vez de forçar.", color = Metal.TextMuted, fontSize = 11.sp)
+         }
+         Panel("EDITOR DE TRANSIÇÃO") {
+diff --git a/app/src/main/java/app/djfusion/ui/ScrollBar.kt b/app/src/main/java/app/djfusion/ui/ScrollBar.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/ui/ScrollBar.kt
+@@ -0,0 +1,34 @@
++package app.djfusion.ui
++
++import androidx.compose.foundation.ScrollState
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.composed
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.unit.dp
++
++/** Barra de rolagem SEMPRE visível (fina, à direita): mostra que há mais conteúdo abaixo e onde você está. */
++fun Modifier.drawScrollbar(state: ScrollState): Modifier = drawWithContent {
++    drawContent()
++    val max = state.maxValue
++    if (max > 0) {
++        val view = size.height
++        val total = view + max
++        val thumb = (view * view / total).coerceAtLeast(36.dp.toPx()).coerceAtMost(view)
++        val top = (view - thumb) * (state.value.toFloat() / max)
++        val w = 5.dp.toPx()
++        drawRoundRect(Color.White.copy(alpha = 0.10f), Offset(size.width - w - 1.dp.toPx(), 0f), Size(w, view), CornerRadius(w / 2))
++        drawRoundRect(Color(0xFF8FA3B8).copy(alpha = 0.85f), Offset(size.width - w - 1.dp.toPx(), top), Size(w, thumb), CornerRadius(w / 2))
++    }
++}
++
++/** Rolagem vertical com a barra visível. */
++fun Modifier.scrollWithBar(): Modifier = composed {
++    val st = rememberScrollState()
++    this.drawScrollbar(st).verticalScroll(st)
++}
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -58,7 +58,7 @@
+     // começou a ensinar (assistente ou um controle): mostra a lista de mapeamento
+     androidx.compose.runtime.LaunchedEffect(learning) { if (learning != null) section = 1 }
+     Row(Modifier.fillMaxSize().background(Metal.Bg).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+-        Column(Modifier.width(210.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
++        Column(Modifier.width(210.dp).fillMaxHeight().scrollWithBar(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+             for ((i, sec) in MIDI_SECTIONS.withIndex()) {
+                 MetalButton(
+                     description = "Seção da controladora ${sec.first}: ${sec.second}",
+@@ -74,17 +74,17 @@
+             }
+         }
+         when (section) {
+-            0 -> Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++            0 -> Column(Modifier.weight(1f).fillMaxHeight().scrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                 ConnectedPanel(vm)
+                 PresetsPanel(vm)
+                 MonitorPanel(vm)
+             }
+             1 -> MapSection(vm, Modifier.weight(1f).fillMaxHeight())
+-            2 -> Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++            2 -> Column(Modifier.weight(1f).fillMaxHeight().scrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                 JogPanel(vm, vm.midi.mapped.collectAsStateWithLifecycle().value.size)
+                 BendPanel(vm)
+             }
+-            else -> Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++            else -> Column(Modifier.weight(1f).fillMaxHeight().scrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                 OptionsPanel(vm)
+             }
+         }
+@@ -350,7 +350,7 @@
+     val caught by hub.caught.collectAsStateWithLifecycle()
+     var group by remember { mutableStateOf(0) }
+     Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+-        Column(Modifier.weight(0.85f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++        Column(Modifier.weight(0.85f).fillMaxHeight().scrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+             Panel("MAPEAR QUALQUER CONTROLADORA") {
+                 val cur = learning?.let { MidiTargets.get(it) }
+                 if (cur != null) {
+diff --git a/app/src/main/java/app/djfusion/ui/StatusUi.kt b/app/src/main/java/app/djfusion/ui/StatusUi.kt
+--- a/app/src/main/java/app/djfusion/ui/StatusUi.kt
++++ b/app/src/main/java/app/djfusion/ui/StatusUi.kt
+@@ -120,10 +120,10 @@
+         // os botões ficam todos lado a lado, na mesma linha
+         confirmButton = {
+             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+-                TextButton(onClick = { vm.exportDiagnostics() }, modifier = Modifier.weight(1f)) { Text("RELATÓRIO", fontSize = 13.sp, maxLines = 1) }
+-                if (problems.isNotEmpty()) TextButton(onClick = { vm.dismissAllProblems() }, modifier = Modifier.weight(1f)) { Text("LIMPAR TUDO", fontSize = 13.sp, maxLines = 1) }
+-                if (devices.isNotEmpty()) TextButton(onClick = { vm.openMidiScreen(); onClose() }, modifier = Modifier.weight(1f)) { Text("CONTROLADORA", fontSize = 13.sp, maxLines = 1) }
+-                TextButton(onClick = onClose, modifier = Modifier.weight(1f)) { Text("FECHAR", fontSize = 13.sp, maxLines = 1) }
++                TextButton(onClick = { vm.exportDiagnostics() }, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp)) { Text("RELATÓRIO", fontSize = 12.sp, maxLines = 1, softWrap = false) }
++                if (problems.isNotEmpty()) TextButton(onClick = { vm.dismissAllProblems() }, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp)) { Text("LIMPAR TUDO", fontSize = 12.sp, maxLines = 1, softWrap = false) }
++                if (devices.isNotEmpty()) TextButton(onClick = { vm.openMidiScreen(); onClose() }, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp)) { Text("CONTROLADORA", fontSize = 12.sp, maxLines = 1, softWrap = false) }
++                TextButton(onClick = onClose, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp)) { Text("FECHAR", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+             }
+         },
+     )
+diff --git a/app/src/main/java/app/djfusion/ui/Logo.kt b/app/src/main/java/app/djfusion/ui/Logo.kt
+--- a/app/src/main/java/app/djfusion/ui/Logo.kt
++++ b/app/src/main/java/app/djfusion/ui/Logo.kt
+@@ -54,7 +54,7 @@
+         EgMark(Modifier.size(markSize))
+         androidx.compose.foundation.layout.Box(Modifier.size(width = 1.dp, height = markSize * 0.72f).background(Metal.Border))
+         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+-            Text("EDGARD GUARDA", color = Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.2.sp, maxLines = 1)
++            Text("EDGARD GUARDA", color = androidx.compose.ui.graphics.Color(0xFFE6EBF2), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.2.sp, maxLines = 1)
+             Text("DJ STUDIO", color = Metal.DeckA, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.6.sp, maxLines = 1)
+         }
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -397,7 +397,7 @@
+         containerColor = Metal.Surface,
+         title = { Text("PLAYLISTS", color = Metal.Text, fontWeight = FontWeight.ExtraBold) },
+         text = {
+-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++            Column(Modifier.scrollWithBar(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                 Text(
+                     "Playlist atual: ${setOrder.size} música(s)" + (active?.let { " · \"$it\"" } ?: " (sem nome)") +
+                         ". Use + nas músicas para montar. O AUTO DJ segue a ordem; HARMONIZAR reordena só ela.",
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -146,12 +146,12 @@
+                                     androidx.compose.runtime.key(screen) { ScreenEnter {
+                                     when (screen) {
+                                         Screen.LIBRARY -> LibraryScreen(vm)
+-                                        Screen.MIDI -> MidiScreen(vm)
++                                        Screen.MIDI -> TapOnRelease { MidiScreen(vm) }
+                                         Screen.SAMPLER -> SamplerScreen(vm)
+                                         Screen.FX -> FxScreen(vm)
+                                         Screen.STACK -> StackedWavesScreen(vm)
+-                                        Screen.AUTODJ -> AutoDjScreen(vm)
+-                                        Screen.SETTINGS -> SettingsScreen(vm)
++                                        Screen.AUTODJ -> TapOnRelease { AutoDjScreen(vm) }
++                                        Screen.SETTINGS -> TapOnRelease { SettingsScreen(vm) }
+                                         else -> {}
+                                     }
+                                     } }
+@@ -231,12 +231,12 @@
+                 when (screen) {
+                     Screen.LIVE -> DjLiveScreen(vm)
+                     Screen.LIBRARY -> LibraryScreen(vm)
+-                    Screen.MIDI -> MidiScreen(vm)
++                    Screen.MIDI -> TapOnRelease { MidiScreen(vm) }
+                     Screen.SAMPLER -> SamplerScreen(vm)
+                     Screen.FX -> FxScreen(vm)
+                     Screen.STACK -> StackedWavesScreen(vm)
+-                    Screen.AUTODJ -> AutoDjScreen(vm)
+-                    Screen.SETTINGS -> SettingsScreen(vm)
++                    Screen.AUTODJ -> TapOnRelease { AutoDjScreen(vm) }
++                    Screen.SETTINGS -> TapOnRelease { SettingsScreen(vm) }
+                 }
+                 } }
+                 browser?.let { QuickBrowser(vm, it) }
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -55,7 +55,7 @@
+     // tela baixa (celular deitado): a lista da esquerda mostra só o título, para caber sem rolar
+     val compact = maxHeight < 520.dp
+     Row(Modifier.fillMaxSize().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+-        Column(Modifier.width(if (compact) 168.dp else 210.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
++        Column(Modifier.width(if (compact) 168.dp else 210.dp).fillMaxHeight().scrollWithBar(), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
+             for ((i, sec) in SETTINGS_SECTIONS.withIndex()) {
+                 MetalButton(
+                     description = "Seção de ajustes ${sec.first}: ${sec.second}",
+@@ -71,7 +71,7 @@
+             }
+         }
+         Column(
+-            Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
++            Modifier.weight(1f).fillMaxHeight().scrollWithBar(),
+             verticalArrangement = Arrangement.spacedBy(10.dp),
+         ) {
+             when (section) {
+diff --git a/app/src/main/java/app/djfusion/ui/Components.kt b/app/src/main/java/app/djfusion/ui/Components.kt
+--- a/app/src/main/java/app/djfusion/ui/Components.kt
++++ b/app/src/main/java/app/djfusion/ui/Components.kt
+@@ -159,6 +159,8 @@
+ ) {
+     var pressed by remember { mutableStateOf(false) }
+     val view = androidx.compose.ui.platform.LocalView.current
++    // telas de rolagem (AJUSTES, AUTO DJ, CONTROLADORA): o botão só age ao SOLTAR, para rolar a tela com o dedo sobre ele sem acioná-lo
++    val fireOnPress = fireOnPress && !LocalTapOnRelease.current
+     val latest = rememberUpdatedState(onPress)
+     val releaseCb = rememberUpdatedState(onRelease)
+     val disabledCb = rememberUpdatedState(onDisabledPress)
+@@ -1350,3 +1352,11 @@
+     val rise = with(LocalDensity.current) { 10.dp.toPx() }
+     Box(Modifier.fillMaxSize().graphicsLayer { alpha = t.value; translationY = (1f - t.value) * rise }) { content() }
+ }
++
++/** Verdadeiro dentro de telas de rolagem: os botões agem ao soltar o dedo (toque), não ao encostar. */
++val LocalTapOnRelease = androidx.compose.runtime.staticCompositionLocalOf { false }
++
++@Composable
++fun TapOnRelease(content: @Composable () -> Unit) {
++    androidx.compose.runtime.CompositionLocalProvider(LocalTapOnRelease provides true, content = content)
++}
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -105,7 +105,8 @@
+ 
+     private fun refreshDevices() {
+         val m = manager ?: return
+-        _devices.value = m.devices.filter { it.outputPortCount > 0 }.map { name(it) }
++        // apps de MIDI virtual (sintetizadores, teclados na tela) não são controladora: não entram na lista nem nos avisos
++        _devices.value = m.devices.filter { it.outputPortCount > 0 && it.type != MidiDeviceInfo.TYPE_VIRTUAL }.map { name(it) }
+     }
+ 
+     private fun openDevice(info: MidiDeviceInfo) {
