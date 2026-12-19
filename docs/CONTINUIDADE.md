@@ -100,6 +100,12 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.187 (drop swap, da pesquisa de mixagem)
+
+- No estilo EQ (troca de graves), quando a música que entra tem um drop claro (`dropOf`), a entrada é calculada para o drop cair exatamente na troca dos graves ("drop swap"/double drop do artigo EURASIP 2018). Sem drop claro, ou com ponto de entrada marcado à mão (hot cue 7), nada muda.
+- **NÃO feito:** escolher a próxima música pelo "estilo do som" (descritor espectral). Exige análise nova no C++ e coluna nova no banco da biblioteca; sem aparelho para medir, ficou de fora. Hoje a escolha segue tom, andamento, energia, gênero e modo.
+- Nada ouvido nem medido em aparelho.
+
 ## 3.7.186 (pesquisa de mixagem: EURASIP 2018, Zehren 2020, Kim 2020, cursos e guias; ver docs/TECNICAS_DE_MIXAGEM.md)
 
 - **Troca de graves E agudos** no estilo EQ (como no artigo EURASIP): a que entra sobe com agudos a 35% e abre junto com os graves no ponto da troca; os da que sai caem a 30%. Os agudos da que entrou voltam ao normal no fim.
