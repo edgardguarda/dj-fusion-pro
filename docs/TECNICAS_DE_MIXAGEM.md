@@ -25,6 +25,6 @@ Casar andamento e fase; início em frase de 16 batidas pela saída da música (T
 - 3.7.187: drop swap no estilo EQ (o drop da que entra cai na troca dos graves).
 
 ## Ainda NÃO feito
-- Escolha por estilo do som (veja 3.7.187).
+- Escolha por estilo do som: só o brilho do timbre (3.7.188); estilo completo não.
 - Escolha da próxima música pelo estilo do som.
 - Nada ouvido nem medido em aparelho.

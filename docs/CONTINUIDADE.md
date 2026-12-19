@@ -100,6 +100,13 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.188 (escolha da próxima música por estilo do som)
+
+- **Brilho do timbre** (0 a 1; 0 = som escuro/grave, 1 = agudo/brilhante): função nativa `analyzeBrightness` (energy.h) + JNI `nativeAnalyzeBrightness`; coluna nova `bright` na biblioteca (banco v8, só ACRESCENTA coluna, nada é apagado nem reanalisado em massa). Faixas novas medem na análise; faixas antigas medem ao serem carregadas num deck (e ficam gravadas).
+- **AUTO DJ:** a nota de cada candidata é multiplicada por 0,85–1,00 conforme a diferença de brilho para a música que toca (só quando as duas têm medida; sem medida = neutro). Peso máximo de 15%.
+- Teste nativo `test_brightness` (seno de 110 Hz → 0,00; 6 kHz → 0,79).
+- **Limite:** brilho é uma medida simples (agudos em relação ao volume), não um "estilo" completo como o do artigo; não medido em música real.
+
 ## 3.7.187 (drop swap, da pesquisa de mixagem)
 
 - No estilo EQ (troca de graves), quando a música que entra tem um drop claro (`dropOf`), a entrada é calculada para o drop cair exatamente na troca dos graves ("drop swap"/double drop do artigo EURASIP 2018). Sem drop claro, ou com ponto de entrada marcado à mão (hot cue 7), nada muda.

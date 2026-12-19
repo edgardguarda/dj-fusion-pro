@@ -1,0 +1,261 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -1559,6 +1559,8 @@
+             // o que a média não pode esconder: tom que choca e andamento sem nada em comum derrubam a nota
+             if (curKey != null && ck != null) score *= MixRules.keyGate(keyFit, prof.wKey, prof.wBpm, prof.wEnergy)
+             score *= MixRules.bpmGate(k != null, err)
++            // som parecido (EURASIP 2018 escolhe por estilo): brilho do timbre muito diferente pesa até 15% da nota; sem medida nos dois, neutro
++            if (c.bright >= 0f && dc.bright >= 0f) score *= 0.85 + 0.15 * (1.0 - abs((c.bright - dc.bright).toDouble()) / 0.5).coerceIn(0.0, 1.0)
+             val sameArtist = c.artist.isNotBlank() && (c.artist.equals(dc.artist, true) || c.artist.equals(lastArtist, true))
+             if (sameArtist) score *= 0.7
+             val rejected = "${dc.trackId}>${c.id}" in rejections
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -138,6 +138,7 @@
+     val rollBeats: Float = 0f,
+     /** Energia da faixa de 0 a 1 (-1 = não medida). */
+     val energy: Float = -1f,
++    val bright: Float = -1f,
+     /** Stems: -2 = indisponíveis (música longa/pouca memória), -1 = não separados, 0..1 = separando, 1 = prontos. */
+     val stemProgress: Float = -1f,
+     /** Ganho de voz, bateria, baixo e melodia (0..1). */
+@@ -1694,6 +1695,7 @@
+                         else a.copy(keyTonic = 0, keyMinor = false, keyConf = 0f)
+                     }
+                     if (a.energy < 0f) a = a.copy(energy = NativeEngine.nativeAnalyzeEnergy(r.trackHandle).coerceAtLeast(0f))
++                    if (a.bright < 0f) a = a.copy(bright = NativeEngine.nativeAnalyzeBrightness(r.trackHandle))
+                     db.saveAnalysis(row.id, a)
+                 }
+             } finally {
+@@ -4348,7 +4350,7 @@
+                             bpm = a0.bpm, firstBeatFrame = a0.firstBeatFrame,
+                             bpmConfidence = a0.confidence, rate = 1f, loopBeats = 0, hotcues = hot, hotcueNames = hotNames,
+                             keyTonic = a0.keyTonic, keyMinor = a0.keyMinor, keyConf = a0.keyConf,
+-                            energy = a0.energy, tempoSections = emptyList(), tempoIdx = -1, loudness = loud0,
++                            energy = a0.energy, bright = a0.bright, tempoSections = emptyList(), tempoIdx = -1, loudness = loud0,
+                         )
+                     }
+                     applyTrim(deck)
+@@ -4372,6 +4374,11 @@
+                             else a.copy(keyTonic = 0, keyMinor = false, keyConf = 0f)
+                         }
+                         if (a.energy < 0f) a = a.copy(energy = NativeEngine.nativeAnalyzeEnergy(h).coerceAtLeast(0f))
++                        if (a.bright < 0f) {
++                            // faixa antiga (analisada antes do brilho existir): mede agora e guarda; não mexe no resto da análise
++                            a = a.copy(bright = NativeEngine.nativeAnalyzeBrightness(h))
++                            if (a.bright >= 0f) db.saveBrightness(row.id, a.bright)
++                        }
+                         val fin: Analysis = a
+                         if (!complete) db.saveAnalysis(row.id, fin)
+                         val tm = try { tempoMapOf(row.id, h, fin) } catch (_: Exception) { emptyList() }
+@@ -4381,7 +4388,7 @@
+                     setDeck(deck) {
+                         if (it.trackId != row.id) it else it.copy(
+                             analyzing = false, bpm = a.bpm, firstBeatFrame = a.firstBeatFrame, bpmConfidence = a.confidence,
+-                            keyTonic = a.keyTonic, keyMinor = a.keyMinor, keyConf = a.keyConf, energy = a.energy, loudness = loud,
++                            keyTonic = a.keyTonic, keyMinor = a.keyMinor, keyConf = a.keyConf, energy = a.energy, bright = a.bright, loudness = loud,
+                             tempoSections = tempo, tempoIdx = -1,
+                         )
+                     }
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -105,6 +105,7 @@
+     @JvmStatic external fun nativeLoadBuiltinSamples(): Int
+     /** Energia da faixa de 0 a 1 (-1 = não medida). */
+     @JvmStatic external fun nativeAnalyzeEnergy(track: Long): Float
++    @JvmStatic external fun nativeAnalyzeBrightness(track: Long): Float
+     /** Toca o pad depois de [delayFrames] quadros (para cair na batida). */
+     @JvmStatic external fun nativeTriggerSampleAt(slot: Int, loop: Boolean, delayFrames: Long)
+     /** Velocidade do pad (1 = original), para seguir o andamento do deck. */
+diff --git a/app/src/main/java/app/djfusion/data/LibraryDb.kt b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+--- a/app/src/main/java/app/djfusion/data/LibraryDb.kt
++++ b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+@@ -29,6 +29,8 @@
+     val favorite: Boolean = false,
+     /** Volume em LUFS (0 = ainda não medido). */
+     val loudness: Float = 0f,
++    /** Brilho do timbre de 0 a 1 (-1 = não medido). Usado pelo AUTO DJ para escolher músicas de som parecido. */
++    val bright: Float = -1f,
+ ) {
+     /** Energia de 1 a 10, como no Mixed In Key (0 = não medida). */
+     val energyLevel: Int get() = if (energy < 0f) 0 else (1 + Math.round(energy * 9f)).coerceIn(1, 10)
+@@ -44,6 +46,8 @@
+     val keyTonic: Int = -1, val keyMinor: Boolean = false, val keyConf: Float = 0f,
+     /** Energia de 0 a 1 (-1 = ainda não medida). */
+     val energy: Float = -1f,
++    /** Brilho do timbre de 0 a 1 (-1 = não medido). */
++    val bright: Float = -1f,
+ )
+ 
+ enum class SortOrder { TITLE, ARTIST, RECENT, BPM, KEY, SET, IMPORT }
+@@ -53,7 +57,7 @@
+  * Só guarda o endereço (content://) de arquivos que o usuário escolheu, nunca cópias dos arquivos.
+  * Guarda também o andamento detectado e as hot cues de cada faixa. Playlists e tom entram depois, com migração.
+  */
+-class LibraryDb(context: Context) : SQLiteOpenHelper(context, "library.db", null, 7) {
++class LibraryDb(context: Context) : SQLiteOpenHelper(context, "library.db", null, 8) {
+ 
+     override fun onCreate(db: SQLiteDatabase) {
+         db.execSQL(
+@@ -65,7 +69,7 @@
+                 "duration_ms INTEGER NOT NULL, " +
+                 "created_at INTEGER NOT NULL, " +
+                 "bpm REAL, first_beat INTEGER, bpm_conf REAL, " +
+-                "key_tonic INTEGER, key_minor INTEGER, key_conf REAL, energy REAL, genre TEXT, fav INTEGER NOT NULL DEFAULT 0, loudness REAL)",
++                "key_tonic INTEGER, key_minor INTEGER, key_conf REAL, energy REAL, genre TEXT, fav INTEGER NOT NULL DEFAULT 0, loudness REAL, bright REAL)",
+         )
+         db.execSQL("CREATE INDEX idx_tracks_title ON tracks (title)")
+         db.execSQL("CREATE INDEX idx_tracks_artist ON tracks (artist)")
+@@ -102,6 +106,8 @@
+         }
+         // volume medido em LUFS (v7): só acrescenta uma coluna
+         if (oldVersion < 7) db.execSQL("ALTER TABLE tracks ADD COLUMN loudness REAL")
++        // brilho do timbre (v8): só acrescenta uma coluna; faixas antigas ficam sem valor e ganham um ao serem carregadas num deck
++        if (oldVersion < 8) db.execSQL("ALTER TABLE tracks ADD COLUMN bright REAL")
+     }
+ 
+     /** Liga/desliga a estrela da faixa. */
+@@ -160,7 +166,7 @@
+     /** Análise já feita desta faixa, ou null se o andamento ainda não foi analisado. A tonalidade pode faltar (-1). */
+     fun analysis(trackId: Long): Analysis? {
+         readableDatabase.query(
+-            "tracks", arrayOf("bpm", "first_beat", "bpm_conf", "key_tonic", "key_minor", "key_conf", "energy"),
++            "tracks", arrayOf("bpm", "first_beat", "bpm_conf", "key_tonic", "key_minor", "key_conf", "energy", "bright"),
+             "id = ? AND bpm IS NOT NULL", arrayOf(trackId.toString()), null, null, null,
+         ).use { c ->
+             if (c.moveToFirst()) {
+@@ -168,6 +174,7 @@
+                 return Analysis(
+                     c.getDouble(0), c.getLong(1), c.getFloat(2), tonic, !c.isNull(4) && c.getInt(4) == 1,
+                     if (c.isNull(5)) 0f else c.getFloat(5), if (c.isNull(6)) -1f else c.getFloat(6),
++                    if (c.isNull(7)) -1f else c.getFloat(7),
+                 )
+             }
+         }
+@@ -182,6 +189,11 @@
+         return 0f
+     }
+ 
++    fun saveBrightness(trackId: Long, bright: Float) {
++        val v = ContentValues().apply { put("bright", bright.toDouble()) }
++        writableDatabase.update("tracks", v, "id = ?", arrayOf(trackId.toString()))
++    }
++
+     fun saveLoudness(trackId: Long, lufs: Float) {
+         val v = ContentValues().apply { put("loudness", lufs.toDouble()) }
+         writableDatabase.update("tracks", v, "id = ?", arrayOf(trackId.toString()))
+@@ -198,6 +210,7 @@
+                 put("key_conf", a.keyConf.toDouble())
+             }
+             if (a.energy >= 0f) put("energy", a.energy.toDouble())
++            if (a.bright >= 0f) put("bright", a.bright.toDouble())
+         }
+         writableDatabase.update("tracks", values, "id = ?", arrayOf(trackId.toString()))
+     }
+@@ -235,11 +248,12 @@
+             genre = if (c.isNull(11)) "" else c.getString(11),
+             favorite = !c.isNull(12) && c.getInt(12) == 1,
+             loudness = if (c.isNull(13)) 0f else c.getFloat(13),
++            bright = if (c.isNull(14)) -1f else c.getFloat(14),
+         )
+     }
+ 
+     private companion object {
+-        val ROW_COLS = arrayOf("id", "uri", "title", "artist", "duration_ms", "bpm", "bpm_conf", "key_tonic", "key_minor", "key_conf", "energy", "genre", "fav", "loudness")
++        val ROW_COLS = arrayOf("id", "uri", "title", "artist", "duration_ms", "bpm", "bpm_conf", "key_tonic", "key_minor", "key_conf", "energy", "genre", "fav", "loudness", "bright")
+     }
+ 
+     /** Hot cues da faixa: posição em quadros de cada uma das 4 posições, -1 quando vazia. */
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -428,6 +428,13 @@
+   try { return djf::analyzeEnergy(**t); } catch (...) { return -1.f; }
+ }
+ 
++// Brilho do timbre da faixa de 0 a 1 (-1 se não deu para medir).
++JNI(jfloat, nativeAnalyzeBrightness)(JNIEnv*, jclass, jlong track) {
++  auto* t = reinterpret_cast<TrackPtr*>(track);
++  if (!t) return -1.f;
++  try { return djf::analyzeBrightness(**t); } catch (...) { return -1.f; }
++}
++
+ JNI(void, nativeTriggerSampleAt)(JNIEnv*, jclass, jint slot, jboolean loop, jlong delayFrames) {
+   engine().triggerSample(slot, loop == JNI_TRUE, delayFrames);
+ }
+diff --git a/app/src/main/cpp/core/energy.h b/app/src/main/cpp/core/energy.h
+--- a/app/src/main/cpp/core/energy.h
++++ b/app/src/main/cpp/core/energy.h
+@@ -50,6 +50,30 @@
+   return static_cast<float>(0.55 * L + 0.25 * D + 0.20 * B);
+ }
+ 
++// Brilho (timbre) da faixa de 0 a 1: quanto do som está nos agudos (variação rápida do sinal em relação ao volume).
++// 0 = som escuro/grave (baixo, pad), 1 = som brilhante/agudo (hi-hats, sintetizadores abertos). -1 se não deu para medir.
++inline float analyzeBrightness(const Track& t) {
++  const int sr = t.sampleRate > 0 ? t.sampleRate : 48000;
++  if (t.frames < static_cast<int64_t>(sr) * 5) return -1.f;
++  const int64_t a = t.frames * 15 / 100, b = t.frames * 85 / 100;
++  const float k = 1.f / 32768.f;
++  const int64_t step = 4;                           // amostra 1 de cada 4 quadros em blocos: barato e suficiente
++  double e = 0, d = 0;
++  float prev = 0.f;
++  for (int64_t i = a; i < b; ++i) {
++    const float m = 0.5f * (t.pcm[static_cast<size_t>(2 * i)] + t.pcm[static_cast<size_t>(2 * i + 1)]) * k;
++    if (((i / 256) % step) == 0) {
++      e += static_cast<double>(m) * m;
++      const float df = m - prev;
++      d += static_cast<double>(df) * df;
++    }
++    prev = m;
++  }
++  if (e < 1e-9) return -1.f;
++  const double ratio = std::sqrt(d / e);            // ~0,05 (só grave) .. ~1,4 (ruído branco)
++  return static_cast<float>(std::clamp((ratio - 0.05) / 0.9, 0.0, 1.0));
++}
++
+ // Volume da faixa em LUFS (norma ITU-R BS.1770): filtro "K" (realça agudos e corta graves muito baixos, como o
+ // ouvido), blocos de 400 ms, porta absoluta de -45 e relativa de -10 dB. Assim uma faixa cheia de grave não parece
+ // mais baixa do que é, e todas ficam no mesmo volume de verdade. Devolve 0 se não deu para medir.
+diff --git a/tests/native/test_core_extra.cpp b/tests/native/test_core_extra.cpp
+--- a/tests/native/test_core_extra.cpp
++++ b/tests/native/test_core_extra.cpp
+@@ -8,6 +8,7 @@
+ #include <thread>
+ #include <vector>
+ 
++#include "../../app/src/main/cpp/core/energy.h"
+ #include "../../app/src/main/cpp/core/engine.h"
+ #include "../../app/src/main/cpp/core/key.h"
+ #include "../../app/src/main/cpp/core/resampler.h"
+@@ -475,7 +476,27 @@
+   std::printf("  C maior: conf %.2f  A menor: conf %.2f\n", a.confidence, b.confidence);
+ }
+ 
++// brilho do timbre: seno grave < seno agudo; faixa curta não mede
++static void test_brightness() {
++  auto mk = [](double hz, int secs) {
++    auto t = std::make_shared<djf::Track>();
++    t->sampleRate = 48000; t->frames = 48000LL * secs;
++    t->pcm.resize(static_cast<size_t>(t->frames) * 2);
++    for (int64_t i = 0; i < t->frames; ++i) {
++      const int16_t v = static_cast<int16_t>(9000.0 * std::sin(2.0 * 3.14159265358979 * hz * static_cast<double>(i) / 48000.0));
++      t->pcm[static_cast<size_t>(2 * i)] = v; t->pcm[static_cast<size_t>(2 * i + 1)] = v;
++    }
++    return t;
++  };
++  const float dark = djf::analyzeBrightness(*mk(110, 30));
++  const float bright = djf::analyzeBrightness(*mk(6000, 30));
++  std::printf("  brilho: 110 Hz %.2f, 6 kHz %.2f\n", dark, bright);
++  CHECK(dark >= 0.f && dark < 0.1f && bright > dark + 0.4f);
++  CHECK(djf::analyzeBrightness(*mk(220, 2)) < 0.f);
++}
++
+ int main() {
++  test_brightness();
+   test_queue();
+   test_key();
+   test_resampler();
