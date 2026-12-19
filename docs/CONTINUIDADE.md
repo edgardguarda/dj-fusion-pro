@@ -100,6 +100,13 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.185 (o que ainda faltava do pedido de 18/12 18:16)
+
+- **Tempo da mixagem em BATIDAS:** as setas ao lado do crossfader (antes em segundos) agora percorrem AUTO, 4, 8, 16, 32, 64 e 128 batidas ("MIX 16"). Também aparecem na tela em pé (retrato), onde não existiam. Preferência nova `mixBeats`; o AUTO DJ usa esse valor por cima das durações marcadas.
+- **Samplers:** laser (duas vozes), 808 (estalo e saturação), tom (harmônico e clique) e palma (mais corpo e cauda) refeitos, além dos cinco da 3.7.184. Não ouvido; teste nativo de nível/pico passou.
+- Correção de registro: BLOQUEAR música no AUTO DJ, MONTAR NOITE (fila com curva de energia) e faixas de pitch até ±100% JÁ existiam; estavam listados como "não feito" por engano.
+- **Continua NÃO feito:** onda colorida por stems, efeito por stem, ensaio de transição com duas faixas, ~97 textos longos ainda só em português nos outros idiomas, idioma russo (a pedido, fica de fora), layout de tablet, causa real da travadinha (sem medição), loop de saída de 16/32 batidas no AUTO DJ.
+
 ## 3.7.184 (pedido de 18/12 18:16: mixagem de verdade, 128 batidas, travadinha, visual, samplers)
 
 - **AUTO DJ, DURAÇÃO:** voltou a opção **128** (4, 8, 16, 32, 64, 128 e AUTO). A lista salva aceita 128.

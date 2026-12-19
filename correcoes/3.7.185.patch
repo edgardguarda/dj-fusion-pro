@@ -1,0 +1,140 @@
+diff --git a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+@@ -182,10 +182,13 @@
+                 }
+             }
+         }
+-        MetalFader(
+-            value = xf, onChange = vm::setCrossfader, accent = Color(0xFFE6E9EC),
+-            description = "Crossfader (retrato)", modifier = Modifier.fillMaxWidth().height(36.dp), vertical = false,
+-        )
++        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++            MetalFader(
++                value = xf, onChange = vm::setCrossfader, accent = Color(0xFFE6E9EC),
++                description = "Crossfader (retrato)", modifier = Modifier.weight(1f).height(36.dp), vertical = false,
++            )
++            MixTimeArrows(vm)   // duração da mixagem do AUTO DJ em batidas: AUTO, 4, 8, 16, 32, 64, 128
++        }
+     }
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1236,19 +1236,19 @@
+     }
+ }
+ 
+-/** Setas ao lado do crossfader: duração da mixagem do AUTO DJ por tempo (AUTO, 8, 15, 20, 30, 45, 60 s). ◀ mais rápida, ▶ mais lenta. */
++/** Setas ao lado do crossfader: duração da mixagem do AUTO DJ em batidas (AUTO, 4, 8, 16, 32, 64, 128). ◀ mais curta, ▶ mais longa. */
+ @Composable
+-private fun MixTimeArrows(vm: AppViewModel) {
+-    val sec by vm.autoDj.mixSeconds.collectAsStateWithLifecycle()
++internal fun MixTimeArrows(vm: AppViewModel) {
++    val beats by vm.autoDj.mixBeats.collectAsStateWithLifecycle()
+     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 6.dp)) {
+-        MixArrowKey("◀", "Mixagem do AUTO DJ mais rápida: menos segundos") { vm.autoDj.stepMixSeconds(-1) }
++        MixArrowKey("◀", "Mixagem do AUTO DJ mais curta: menos batidas") { vm.autoDj.stepMixBeats(-1) }
+         Text(
+-            if (sec == 0) "MIX AUTO" else "MIX ${sec}s",
+-            color = if (sec == 0) Metal.TextMuted else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
++            if (beats == 0) "MIX AUTO" else "MIX $beats",
++            color = if (beats == 0) Metal.TextMuted else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
+             modifier = Modifier.padding(horizontal = 4.dp)
+-                .semantics { contentDescription = if (sec == 0) "Duração da mixagem do AUTO DJ: automática" else "Duração da mixagem do AUTO DJ: cerca de $sec segundos" },
++                .semantics { contentDescription = if (beats == 0) "Duração da mixagem do AUTO DJ: automática" else "Duração da mixagem do AUTO DJ: $beats batidas" },
+         )
+-        MixArrowKey("▶", "Mixagem do AUTO DJ mais lenta: mais segundos") { vm.autoDj.stepMixSeconds(1) }
++        MixArrowKey("▶", "Mixagem do AUTO DJ mais longa: mais batidas") { vm.autoDj.stepMixBeats(1) }
+     }
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -218,17 +218,17 @@
+ 
+     /** Trocar a próxima música por outra (o AUTO DJ aprende que não gostou da escolha anterior). */
+     @Volatile private var replaceWith: Long? = null
+-    private val mixSecondsSteps = listOf(0, 8, 15, 20, 30, 45, 60)
+-    private val _mixSeconds = MutableStateFlow(prefs.getInt("mixSeconds", 0).let { if (it in mixSecondsSteps) it else 0 })
+-    /** Duração da mixagem do AUTO DJ em segundos (0 = automática: o app decide pela compatibilidade das duas músicas). */
+-    val mixSeconds: StateFlow<Int> = _mixSeconds.asStateFlow()
+-    /** Setas ao lado do crossfader: [dir] -1 = mixagem mais rápida (menos segundos), +1 = mais lenta. */
+-    fun stepMixSeconds(dir: Int) {
+-        val i = mixSecondsSteps.indexOf(_mixSeconds.value).coerceAtLeast(0)
+-        val n = (i + dir).coerceIn(0, mixSecondsSteps.size - 1)
+-        _mixSeconds.value = mixSecondsSteps[n]
+-        prefs.edit().putInt("mixSeconds", _mixSeconds.value).apply()
+-        vm.say(if (_mixSeconds.value == 0) "Mixagem do AUTO DJ: automática (o app decide pela compatibilidade)." else "Mixagem do AUTO DJ: cerca de ${_mixSeconds.value} segundos (acompanha o andamento).")
++    private val mixBeatsSteps = listOf(0, 4, 8, 16, 32, 64, 128)
++    private val _mixBeats = MutableStateFlow(prefs.getInt("mixBeats", 0).let { if (it in mixBeatsSteps) it else 0 })
++    /** Duração da mixagem do AUTO DJ em BATIDAS (4, 8, 16, 32, 64, 128; 0 = automática: o app decide pela compatibilidade das duas músicas). */
++    val mixBeats: StateFlow<Int> = _mixBeats.asStateFlow()
++    /** Setas ao lado do crossfader: [dir] -1 = mixagem mais curta (menos batidas), +1 = mais longa. */
++    fun stepMixBeats(dir: Int) {
++        val i = mixBeatsSteps.indexOf(_mixBeats.value).coerceAtLeast(0)
++        val n = (i + dir).coerceIn(0, mixBeatsSteps.size - 1)
++        _mixBeats.value = mixBeatsSteps[n]
++        prefs.edit().putInt("mixBeats", _mixBeats.value).apply()
++        vm.say(if (_mixBeats.value == 0) "Mixagem do AUTO DJ: automática (o app decide pela compatibilidade)." else "Mixagem do AUTO DJ: ${_mixBeats.value} batidas.")
+     }
+ 
+     /** Para a tela: quantas músicas já tocaram neste set e o tamanho da noite usado pela curva NOITE PROFISSIONAL. */
+@@ -659,8 +659,8 @@
+             if (dn.energy >= 0f && dc.energy >= 0f && abs(dn.energy - dc.energy) > 0.25f) beatsWanted = minOf(beatsWanted, 32)
+             val prof = profile()
+             // várias opções marcadas: sorteia uma por música (alterna na ordem)
+-            // duração escolhida por TEMPO (setas ao lado do crossfader) vale por cima das batidas marcadas
+-            beatsNow = if (_mixSeconds.value > 0) MixRules.beatsForSeconds(_mixSeconds.value, dc.playedBpm) else rotate(_beatsSet.value)
++            // duração escolhida em BATIDAS (setas ao lado do crossfader) vale por cima das batidas marcadas
++            beatsNow = if (_mixBeats.value > 0) _mixBeats.value else rotate(_beatsSet.value)
+             styleNow = rotate(_styleSet.value)
+             if (prof.beats > 0 && k != null && dist <= 1) beatsWanted = prof.beats
+             if (beatsNow > 0) beatsWanted = beatsNow
+diff --git a/app/src/main/cpp/core/builtin_samples.h b/app/src/main/cpp/core/builtin_samples.h
+--- a/app/src/main/cpp/core/builtin_samples.h
++++ b/app/src/main/cpp/core/builtin_samples.h
+@@ -89,14 +89,18 @@
+       case 2: {  // laser: queda rápida de frequência
+         const double f = 2500 * std::exp(-tt * 9) + 120;
+         ph[0] += f / sr;
+-        v = 0.5 * sawBL(ph[0] - std::floor(ph[0]), f / sr) * std::exp(-tt * 5);
++        ph[0] -= std::floor(ph[0]);
++        ph[1] += f * 1.012 / sr;
++        ph[1] -= std::floor(ph[1]);
++        v = (0.4 * sawBL(ph[0], f / sr) + 0.25 * sqBL(ph[1], f * 1.012 / sr)) * std::exp(-tt * 5);
+         break;
+       }
+       case 3: {  // bumbo 808: senoide com queda de altura e cauda longa
+         const double f = 48 + 110 * std::exp(-tt * 22);
+         ph[0] += f / sr;
+-        v = 0.9 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 3.2);
+-        v = std::tanh(v * 1.4);
++        lp += 0.25 * (noise() - lp);
++        v = 0.9 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 3.2) + 0.12 * std::sin(4 * pi * ph[0]) * std::exp(-tt * 9) + 0.25 * lp * std::exp(-tt * 500);
++        v = std::tanh(v * 1.6);
+         break;
+       }
+       case 4: {  // palma: rajadas de ruído filtrado
+@@ -105,7 +109,8 @@
+         env += 0.5 * std::exp(-tt * 18);
+         const double x = noise();
+         bp += 0.35 * (x - bp);
+-        v = 0.7 * (x - bp) * env * 0.6;
++        lp += 0.12 * (x - lp);
++        v = (0.7 * (x - bp) + 0.5 * lp) * env * 0.6 + 0.12 * (x - bp) * std::exp(-tt * 9);
+         break;
+       }
+       case 5: {  // subida: ruído com filtro abrindo + tom subindo
+@@ -172,7 +177,8 @@
+       case 12: {  // tom
+         const double f = 95 + 90 * std::exp(-tt * 14);
+         ph[0] += f / sr;
+-        v = 0.85 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 8);
++        lp += 0.3 * (noise() - lp);
++        v = 0.85 * std::sin(2 * pi * ph[0]) * std::exp(-tt * 8) + 0.15 * std::sin(3 * pi * ph[0]) * std::exp(-tt * 14) + 0.3 * lp * std::exp(-tt * 400);
+         break;
+       }
+       case 13: {  // rim: estalo curtíssimo com corpo de madeira e um clique de ruído
