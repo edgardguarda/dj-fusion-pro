@@ -100,6 +100,11 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.189 (LOCAL, ainda NÃO enviada ao GitHub — acumular com o próximo lote)
+
+- Grade de batida entre 30% e 45% de confiança: a fase pode estar errada, então a mistura fica curta (máx. 16 batidas) e usa FILTRO (perdoa batida meio fora) em vez de troca de graves precisa. Reverte em parte a 3.7.184 (que usava EQ de até 32 batidas); motivo: análise externa (colada pelo dono em 19/12) e risco de batidas desencontradas. Não medido.
+- Ideias da análise externa AINDA NÃO feitas: detecção de estrutura por fluxo espectral/novidade (introEnd/drop/outro/phraseLength no banco), correção de fase do beatgrid em segunda passagem, fator de confiança de batida da candidata no `rank` (TrackRow não guarda a confiança), penalidade de gênero recente, instrumentação de callback/xrun com log.
+
 ## 3.7.188 (escolha da próxima música por estilo do som)
 
 - **Brilho do timbre** (0 a 1; 0 = som escuro/grave, 1 = agudo/brilhante): função nativa `analyzeBrightness` (energy.h) + JNI `nativeAnalyzeBrightness`; coluna nova `bright` na biblioteca (banco v8, só ACRESCENTA coluna, nada é apagado nem reanalisado em massa). Faixas novas medem na análise; faixas antigas medem ao serem carregadas num deck (e ficam gravadas).

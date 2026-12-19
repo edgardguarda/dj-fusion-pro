@@ -1,0 +1,20 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -670,7 +670,7 @@
+             val shaky = false   // (3.7.184) grade de 30–45% não força mais ECHO/fade: mistura com batida e graves trocados, só mais curta
+             val softGrid = dc.bpmConfidence < AppViewModel.GRID_TRUST || dn.bpmConfidence < AppViewModel.GRID_TRUST
+             val pairOv = overrideOf(dc.trackId, next.id)
+-            if (softGrid && beatsNow == 0) beatsWanted = minOf(beatsWanted, 32)
++            if (softGrid && beatsNow == 0) beatsWanted = minOf(beatsWanted, 16)   // 3.7.189: grade de 30–45% pode ter a fase errada: mistura curta
+             // música de andamento variável: a grade troca de trecho; transição mais curta para não atravessar a troca
+             if ((dc.tempoVariable || dn.tempoVariable) && beatsNow == 0) beatsWanted = minOf(beatsWanted, 32)
+             if (pairOv.first > 0) beatsWanted = pairOv.first
+@@ -694,6 +694,7 @@
+                 16 -> Style.RISER
+                 else -> when {
+                     k == null || shaky -> Style.ECHO      // sem andamento compatível: transição segura
++                    softGrid -> Style.FILTER       // 3.7.189: grade pouco confiável: filtro (perdoa batida meio fora) em vez de troca de graves precisa
+                     dist >= 3 -> Style.FILTER      // tons que chocam, mas no mesmo andamento: batida casada e filtro (não eco/fade)
+                     prof.styles.isNotEmpty() -> {
+                         // estilos do modo: o CRIATIVO alterna; os outros usam o primeiro que serve para o par
