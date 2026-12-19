@@ -100,6 +100,19 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.190 (LOCAL — vai junto com a 3.7.189 no mesmo envio): estrutura musical, confiança, ranking e troca de graves
+
+O que muda (tudo no AUTO DJ; nada visível na tela além do texto do "porquê" da sugestão):
+- **Fase 1 – estrutura (`TrackShape.structure`)**: curva de NOVIDADE por compasso usando as 3 bandas (graves/médios/agudos, em escala log), comparando 4 compassos de depois com 4 de antes. Acha a **frase dominante (8/16/32 batidas) e o deslocamento dela** na própria música (não assume que a frase começa na batida 0), as batidas de mudança, o início da parte principal (`mainBeat`) e se há um **drop** (`hasDrop`: energia salta ≥35% depois de trecho fraco). `Structure.snapNear/snapDown` encaixam um ponto na grade de frases; `exitBeat` acha a última mudança onde a energia cai (<80%) nas últimas 96 batidas.
+  - `planStart`: se a saída por graves/queda não achou nada, usa `exitBeat` da estrutura; a saída e o início de mistura caem no início de frase REAL da música que sai.
+  - `mix`: a entrada da que chega é encaixada no início de frase dela (só se a 8 batidas ou menos do ponto já escolhido, só quando a música tem folga).
+  - Música curta (<24 compassos), plana ou sem grade: devolve null e tudo segue como antes. Confiança < 0,25 também ignora.
+- **Fase 2 – confiança da grade**: < 30% (ou andamento incompatível) agora faz rodízio ECHO/FILTER/WASH/FADE em vez de sempre ECHO; 30–45% segue FILTER e ≤16 batidas (3.7.189). Nova `TrackShape.refinePhase`: em análise NOVA com confiança < 45% afina a fase da grade (até ±80 ms) pelos ataques dos graves, só se melhorar >10%.
+- **Fase 3 – rank**: voz sobre voz (as duas ≥35% cantadas) tira até 25%; bônus de 4% se a próxima tem drop claro; tira 15% se as 3 últimas já eram do mesmo gênero; sorteio pequeno já existia. Colunas novas no banco (v9): `vocal` (média da voz separada, gravada quando os stems da faixa ficam prontos) e `dropy` (calculado na análise / na primeira carga). Faixas antigas ficam neutras até serem carregadas.
+- **Fase 4 – troca de graves**: `MixRules.bassSwap` (mistura ≥32 batidas troca em 1,5 batida com curva mais íngreme; curta mantém 2) e `bassDuck` (graves da que sai caem 8% nas 4 batidas antes da troca). Estilo STEMS também é escolhido quando os tons chocam (dist≥3) e os dois decks têm stems.
+- Testes novos: `TrackShapeTest` (estrutura, snap, saída, drop, fase), `MixRulesTest` (curvas). Banco v8→v9 só acrescenta colunas.
+- **NÃO testado em aparelho nem ouvido**: nada disso foi validado em som real; a estrutura foi conferida só com músicas sintéticas. Limiares (0,25 de confiança, 1,3×, 35%) são estimativas.
+
 ## 3.7.189 (LOCAL, ainda NÃO enviada ao GitHub — acumular com o próximo lote)
 
 - Grade de batida entre 30% e 45% de confiança: a fase pode estar errada, então a mistura fica curta (máx. 16 batidas) e usa FILTRO (perdoa batida meio fora) em vez de troca de graves precisa. Reverte em parte a 3.7.184 (que usava EQ de até 32 batidas); motivo: análise externa (colada pelo dono em 19/12) e risco de batidas desencontradas. Não medido.

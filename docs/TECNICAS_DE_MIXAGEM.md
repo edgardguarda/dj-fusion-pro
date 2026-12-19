@@ -28,3 +28,6 @@ Casar andamento e fase; início em frase de 16 batidas pela saída da música (T
 - Escolha por estilo do som: só o brilho do timbre (3.7.188); estilo completo não.
 - Escolha da próxima música pelo estilo do som.
 - Nada ouvido nem medido em aparelho.
+
+## Implementado na 3.7.190
+- Estrutura por novidade espectral (frase dominante com deslocamento, drop, saída), rodízio de estilos perdoadores com grade fraca, ranking com voz/gênero/drop, troca de graves "na marcação do um". Ver docs/CONTINUIDADE.md. Ainda sem teste auditivo.
