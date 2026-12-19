@@ -1,0 +1,95 @@
+diff --git a/app/src/test/java/app/djfusion/MixRulesTest.kt b/app/src/test/java/app/djfusion/MixRulesTest.kt
+--- a/app/src/test/java/app/djfusion/MixRulesTest.kt
++++ b/app/src/test/java/app/djfusion/MixRulesTest.kt
+@@ -115,7 +115,7 @@
+             val ini = MixRules.proFrame(0.0, beats, sb)
+             assertEquals(0f, ini.xf, 0f)
+             assertEquals(0f, ini.inLow, 0f)               // a que entra começa sem graves
+-            assertEquals(0.08f, ini.inFilter, 0.001f)     // e abafada
++            assertEquals(0.15f, ini.inFilter, 0.001f)     // e abafada
+             val fim = MixRules.proFrame(beats.toDouble(), beats, sb)
+             assertEquals(1f, fim.xf, 0.001f)
+             assertEquals(0.92f, fim.outFilter, 0.001f)    // a que sai terminou na passa-alta
+diff --git a/app/src/main/java/app/djfusion/ui/MixRules.kt b/app/src/main/java/app/djfusion/ui/MixRules.kt
+--- a/app/src/main/java/app/djfusion/ui/MixRules.kt
++++ b/app/src/main/java/app/djfusion/ui/MixRules.kt
+@@ -125,7 +125,7 @@
+         val outMid = (0.5 - 0.3 * ramp(tb, swapBeat * 0.5, beats.toDouble())).toFloat()
+         val outHigh = (0.5 - 0.35 * swap - 0.1 * post).toFloat().coerceAtLeast(0.05f)
+         val outFilter = (0.5 + 0.12 * build + 0.30 * post).toFloat()
+-        val inFilter = (0.08 + 0.42 * ramp(tb, 0.0, swapBeat * 0.9)).toFloat()
++        val inFilter = (0.15 + 0.35 * ramp(tb, 0.0, swapBeat * 0.9)).toFloat()   // começa abafada mas audível (~340 Hz), abre até o normal
+         return ProFrame(xf.toFloat(), outLow, outMid, outHigh, outFilter, 0.5f * swap, inFilter)
+     }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -742,7 +742,8 @@
+                     lastPredicted = -1
+                     if (!_planner.value || k == null) st else {
+                         val adv = askPlanner(cur, other, k, dist, beatsWanted)
+-                        val mapped = adv?.let { styleFromTech(it.tech) }
++                        // 3.7.194: o planejador só escolhe entre técnicas de MIXAGEM (graves, filtro, eco, stems); FADE e CORTE nunca no automático
++                        val mapped = adv?.let { styleFromTech(it.tech) }?.takeIf { it == Style.EQ || it == Style.FILTER || it == Style.ECHO || it == Style.STEMS }
+                         val auto = pairOv.second == 0 && styleNow == 0 && prof.styles.isEmpty()
+                         if (adv == null || mapped == null) st
+                         else if (auto && !shaky && dist < 3 && adv.score >= 70 && (mapped != Style.STEMS || bothStems) && (badStyles[mapped.name] ?: 0) < 2) {
+@@ -1075,7 +1076,8 @@
+         val xfCurveBefore = vm.xfCurve.value
+         // 3.7.191: onde cai a troca principal dos graves (metade da mixagem; com drop da que entra, o drop cai nela — ver "drop swap" abaixo)
+         val eqSwapBeat = (Math.round(beats / 8.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4)).toDouble()
+-        if (style == Style.EQ || style == Style.FILTER) { vm.setFilter(other, 0.08f); vm.setEq(other, 0, 0f) }
++        if (style == Style.EQ || style == Style.FILTER) { vm.setFilter(other, 0.15f); vm.setEq(other, 0, 0f) }
++        if (style == Style.ECHO) vm.setEq(other, 0, 0f)
+         NativeEngine.nativeSetCrossfaderCurve(1)
+         lastPair = dc.trackId to dn.trackId
+         lastMixStartNs = System.nanoTime()
+@@ -1311,9 +1313,14 @@
+                     vm.setEq(other, 0, 0.5f)
+                 }
+                 Style.ECHO -> {
++                    // 3.7.194: eco com trabalho de frequência: a que entra sobe SEM graves, a que sai perde graves pelo filtro (passa-alta)
++                    // enquanto ecoa; os graves trocam aos 60% (nunca duas músicas com graves juntas)
+                     val fast = (t / 0.8).coerceIn(0.0, 1.0)
+                     vm.setCrossfader(curSide + (nextSide - curSide) * (fast * fast * fast * (fast * (fast * 6 - 15) + 10)).toFloat())
+-                    vm.setEq(other, 0, 0.5f)
++                    val sw = MixRules.bassSwap(t * beats, Math.round(beats * 0.6 / 4.0) * 4.0, beats)
++                    vm.setEq(cur, 0, 0.5f - 0.5f * sw)
++                    vm.setEq(other, 0, 0.5f * sw)
++                    vm.setFilter(cur, (0.5 + 0.4 * ((t - 0.3) / 0.6).coerceIn(0.0, 1.0)).toFloat())
+                 }
+                 Style.REVERB -> {
+                     // a que sai vai ganhando reverb e se afasta; a que entra sobe na segunda metade
+@@ -1412,9 +1419,9 @@
+         if (outLooped && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (style == Style.ROLL && vm.decks.value[cur].loopBeats != 0) vm.toggleLoop(cur, vm.decks.value[cur].loopBeats)
+         if (style == Style.ECHO || style == Style.REVERB || style == Style.WASH || style == Style.RISER) vm.restoreFx(cur)   // volta o efeito que o DJ tinha escolhido
+-        if (style == Style.EQ || style == Style.FILTER || style == Style.DROP || style == Style.FILTERX || style == Style.WASH || style == Style.RISER) vm.setFilter(cur, 0.5f)
++        if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO || style == Style.DROP || style == Style.FILTERX || style == Style.WASH || style == Style.RISER) vm.setFilter(cur, 0.5f)
+         if (style == Style.FILTERX || style == Style.EQ || style == Style.FILTER) vm.setFilter(other, 0.5f)
+-        if (style == Style.EQ || style == Style.FILTER) { for (b in 0..2) { vm.setEq(cur, b, 0.5f); vm.setEq(other, b, 0.5f) } }
++        if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO) { for (b in 0..2) { vm.setEq(cur, b, 0.5f); vm.setEq(other, b, 0.5f) } }
+         if (style == Style.LOOP && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (guardVoice) { vm.setStemGain(other, 0, 1f); vm.stemPreset(cur, 0) }
+         vm.setCrossfader(nextSide)
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -3255,6 +3255,8 @@
+ 
+     fun setEq(deck: Int, band: Int, v: Float) {
+         val x = snapCenter(v)
++        // o AUTO DJ chama isto ~30 vezes por segundo: valor igual não redesenha a tela (só reenvia ao motor)
++        if (_decks.value.getOrNull(deck)?.eq?.getOrNull(band) == x) { NativeEngine.nativeSetEq(deck, band, x); return }
+         setDeck(deck) { d -> d.copy(eq = d.eq.mapIndexed { i, old -> if (i == band) x else old }) }
+         NativeEngine.nativeSetEq(deck, band, x)
+     }
+@@ -3273,6 +3275,7 @@
+ 
+     fun setFilter(deck: Int, v: Float) {
+         val x = snapCenter(v)
++        if (_decks.value.getOrNull(deck)?.filter == x) { NativeEngine.nativeSetFilter(deck, x); return }
+         setDeck(deck) { it.copy(filter = x) }
+         NativeEngine.nativeSetFilter(deck, x)
+     }

@@ -100,6 +100,13 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.194 (enviada): varredura + causas reais de "AUTO DJ soa como fade"
+
+- **PLANEJADOR (ligado por padrão) podia trocar a mixagem por FADE ou CORTE** quando a nota prevista ≥70 (styleFromTech 0/4). Agora só pode escolher EQ, FILTER, ECHO ou STEMS.
+- **Estilo ECO tocava as duas com graves juntos** e era só crossfade. Agora: a que entra sem graves, troca de graves aos 60% (`bassSwap`), passa-alta na que sai; reset de EQ/filtro no fim.
+- `proFrame`: a que entra começa abafada mas audível (filtro 0,15 ≈ 340 Hz, antes 0,08 ≈ 150 Hz, quase muda com os graves cortados).
+- `setEq/setFilter`: valor igual não atualiza o estado da tela (o AUTO DJ chama ~30×/s) — menos trabalho na UI durante a mixagem.
+- Varredura: testes nativos OK (225.630); log do CI 3.7.193 sem exceções/ANR/JNI; só avisos de API MIDI obsoleta (sem efeito). Nada ouvido em aparelho.
 ## 3.7.193 (LOCAL → enviada agora): barra de rolagem fora dos botões
 
 - `scrollWithBar()`: a barra ficava POR CIMA dos botões/textos. Agora o conteúdo ganha uma calha de 10 dp à direita (`padding(end = 10.dp)` dentro da rolagem) e a barra desenha só nela (4 dp, trilho cinza translúcido).
