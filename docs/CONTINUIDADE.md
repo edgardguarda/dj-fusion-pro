@@ -100,6 +100,16 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.195 (LOCAL, NÃO commitada — aguardando o dono pedir o envio): itens do roteiro "EG MIX" que faltavam
+
+Conferido contra o roteiro colado pelo dono (19/12 22:28). JÁ EXISTIA: trava de fase durante a mixagem; "ouvido" de bumbo (janela 2,2 s, corrige só com medidas concordando); estilos por contexto com motivo no relatório; curvas por batida (3.7.192); filtro com varredura logarítmica (o botão do motor já é exponencial em Hz); FADE só em último caso (3.7.194).
+ACRESCENTADO:
+- `BeatThis.fitGrid`: período inicial = média dos intervalos a ±25% da mediana + busca fina (±3%, passo 0,05%) por coerência de fase + contagem ABSOLUTA recalculada a cada passada. Simulação (400 batidas, quantização 20 ms, 6% perdidas, 15 falsas): confiança antiga 3–19% (o app caía calado na grade DSP), nova 96–98%, período exato de 60 a 199 BPM. Teste E2E existente conferido em Python (120 BPM, "1" em 57 739 vs 57 600 esperado).
+- Ouvido: com as duas grades ≥ 0,60, correção pequena (≤ 60 ms) não é aplicada (só registra); erro grande (meia batida, 3 medidas) ainda corrige.
+- Andamento variável → até 16 batidas, FILTRO/ECO (antes 32 com graves). Tons distantes (≥3) → até 16 batidas, FILTRO/ECO alternando (STEMS se prontos).
+- Voz (médios) da que entra protegida (−16 dB) até a troca no `proFrame` (EQ/FILTRO) e no DROP.
+- `tools/lab_curvas.py` + teste `nuncaDuasAbertasSemFiltro`: batidas com as duas audíveis (≥50%) e nenhuma filtrada — antiga 5,75/11,25/22,25 (16/32/64 batidas), nova 0.
+NÃO FEITO (precisa das músicas do dono e/ou outro computador): laboratório de áudio real (render offline do set, madmom, HTDemucs, BS.1770, Audiobox), MP3 antes/depois, grade local no cue de entrada, penalidade de mistura curta no simulador (o planejador só escolhe a técnica, não a duração), Demucs na janela da transição (o app usa Spleeter na faixa inteira).
 ## 3.7.194 (enviada): varredura + causas reais de "AUTO DJ soa como fade"
 
 - **PLANEJADOR (ligado por padrão) podia trocar a mixagem por FADE ou CORTE** quando a nota prevista ≥70 (styleFromTech 0/4). Agora só pode escolher EQ, FILTER, ECHO ou STEMS.
