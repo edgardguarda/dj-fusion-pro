@@ -100,6 +100,20 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.197 (LOCAL, NÃO enviada — o dono pede o envio): ciclo DJ Ouvinte com 20 músicas reais
+
+- Laboratório no formato do dj-ouvinte (`--ouvinte`, `--ordem-bpm`), `app_choices.h` (cópia de TrackShape + planStart + entrada do mix),
+  `beat_this_port.py` (cópia de BeatThis.kt). Avaliador independente: madmom, HTDemucs ONNX público (adowu/htdemucs-onnx), BS.1770.
+- **Grade (bpm.h)**: comparada ao madmom na música inteira, a fase caía no contratempo/quarto de batida em 5/20 (chimbal e acordes fortes no
+  contratempo). Em 110–150 BPM a fase agora vem da curva dos GRAVES (+0,2 agudos): 15/20 → 18/20 certas; s06 (95 BPM, hip-hop) intacta.
+  Sem acerto ainda: s12 e s18. Teste nativo `test_phase_offbeat` (antes 232 ms, agora -3 ms).
+- **Drop na troca (AutoDj.dropOf)**: procurava o drop mais forte da música inteira — a que entra começava nas batidas 400–716 (pulava 3–5 min).
+  Agora o primeiro drop (até 128 batidas depois de a música pegar).
+- Notas: v0 72,7 → v1 76,1. v2 (parte cheia de B na troca) baixou a 75,6 e foi revertida.
+- Achados SEM correção: a rede Beat This (small0.onnx) dá confiança 0,35–0,48 nessas músicas (o app exige 0,6) ou falha em 9/20: no celular
+  a grade é quase sempre a comum. Buracos de volume quando B entra na intro (t04, t06 com drop novo, t17). t16 (B 9% mais rápida) 170 ms.
+  t19 é FADE (118 → 95 BPM): legítimo.
+- NADA testado em aparelho; o laboratório não reproduz a escolha da próxima música, a trava de fase e o ouvido em tempo real.
 ## 3.7.196 (enviada): reparo de áudio danificado, laboratório do AUTO DJ com áudio real, curva corrigida por medição, GRAVAR
 
 Pedidos do dono (24/12): texto some do GRAVAR; não corrige áudio danificado; mixagem precisa de afinação; "forma de você tocar, escutar e ajustar".
