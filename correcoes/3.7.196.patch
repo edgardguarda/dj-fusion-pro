@@ -1,0 +1,854 @@
+diff --git a/app/src/test/java/app/djfusion/MixRulesTest.kt b/app/src/test/java/app/djfusion/MixRulesTest.kt
+--- a/app/src/test/java/app/djfusion/MixRulesTest.kt
++++ b/app/src/test/java/app/djfusion/MixRulesTest.kt
+@@ -115,7 +115,7 @@
+             val ini = MixRules.proFrame(0.0, beats, sb)
+             assertEquals(0f, ini.xf, 0f)
+             assertEquals(0f, ini.inLow, 0f)               // a que entra começa sem graves
+-            assertEquals(0.15f, ini.inFilter, 0.001f)     // e abafada
++            assertEquals(0.32f, ini.inFilter, 0.001f)     // e abafada (passa-baixa ~2,3 kHz)
+             val fim = MixRules.proFrame(beats.toDouble(), beats, sb)
+             assertEquals(1f, fim.xf, 0.001f)
+             assertEquals(0.92f, fim.outFilter, 0.001f)    // a que sai terminou na passa-alta
+@@ -133,11 +133,28 @@
+             // o crossfader é em degraus (não linear): no meio da construção a diferença para a reta é grande em algum ponto
+             var maxDev = 0.0
+             t = 0.0
+-            while (t <= sb) { maxDev = maxOf(maxDev, Math.abs(MixRules.proFrame(t, beats, sb).xf - 0.55 * t / sb)); t += 0.25 }
++            while (t <= sb) { maxDev = maxOf(maxDev, Math.abs(MixRules.proFrame(t, beats, sb).xf - 0.5 * t / sb)); t += 0.25 }
+             if (sb >= 8) assertTrue("degraus", maxDev > 0.02)
+         }
+     }
+ 
++    @Test fun botaoDeEqInversoDaCurvaDoMotor() {
++        // curva do motor (engine.cpp eqDb): 0,5 = 0 dB; 0,08..0,5 = -40..0 dB em reta; abaixo, até -70 dB
++        fun eqDb(v: Float): Double = if (v >= 0.5f) 6.0 * (2 * v - 1) else if (v >= 0.08f) -40.0 * (1 - 2 * v) else -33.6 - 36.4 * (1 - v / 0.08)
++        for (db in listOf(-3.0, -6.0, -12.0, -20.0, -33.0, -40.0, -60.0)) {
++            val k = MixRules.eqKnobForGain(Math.pow(10.0, db / 20.0))
++            assertEquals("botão para $db dB", db, eqDb(k), 0.05)
++        }
++        assertEquals(0.5f, MixRules.eqKnobForGain(1.0), 0f)
++        assertEquals(0f, MixRules.eqKnobForGain(0.0), 0f)
++        // potência constante: no meio da troca, cada uma a -3 dB (antes: as duas a -20 dB, um vale de graves)
++        val (a, b) = MixRules.bassKnobs(0.5f)
++        assertEquals(-3.0, eqDb(a), 0.1)
++        assertEquals(-3.0, eqDb(b), 0.1)
++        assertEquals(0.5f to 0f, MixRules.bassKnobs(0f))
++        assertEquals(0f to 0.5f, MixRules.bassKnobs(1f))
++    }
++
+     /** Laboratório de curvas: nenhum instante com as duas músicas audíveis (>= 50% na curva MIXAGEM do motor) e as duas sem filtro. */
+     @Test fun nuncaDuasAbertasSemFiltro() {
+         for (beats in listOf(16, 32, 64, 128)) {
+@@ -146,8 +163,10 @@
+             while (t <= beats) {
+                 val f = MixRules.proFrame(t, beats, sb)
+                 val gOut = minOf(1f, 2f * (1f - f.xf)); val gIn = minOf(1f, 2f * f.xf)
+-                val semFiltro = Math.abs(f.outFilter - 0.5f) < 0.05f && Math.abs(f.inFilter - 0.5f) < 0.05f
+-                assertTrue("$beats batidas, t=$t: as duas abertas sem filtro", !(gOut >= 0.5f && gIn >= 0.5f && semFiltro))
++                // "aberta" = sem filtro E com graves e médios inteiros (EQ cortando grave/voz também é trabalho de mixagem)
++                val outAberta = Math.abs(f.outFilter - 0.5f) < 0.05f && f.outLow >= 0.45f && f.outMid >= 0.45f
++                val inAberta = Math.abs(f.inFilter - 0.5f) < 0.05f && f.inLow >= 0.45f && f.inMid >= 0.45f
++                assertTrue("$beats batidas, t=$t: as duas abertas sem trabalho", !(gOut >= 0.5f && gIn >= 0.5f && outAberta && inAberta))
+                 if (t < sb - 0.01) assertEquals("voz da que entra protegida até a troca", 0.3f, f.inMid, 0.001f)
+                 t += 0.25
+             }
+diff --git a/app/src/main/java/app/djfusion/ui/MixRules.kt b/app/src/main/java/app/djfusion/ui/MixRules.kt
+--- a/app/src/main/java/app/djfusion/ui/MixRules.kt
++++ b/app/src/main/java/app/djfusion/ui/MixRules.kt
+@@ -100,35 +100,57 @@
+         val inMid: Float = 0.5f,
+     )
+ 
++    /**
++     * Botão de EQ (0 a 1, 0,5 = neutro) que dá o ganho [g] (0 a 1) — inverso exato da curva do motor (engine.cpp eqDb):
++     * de 0,08 a 0,5 vale -40 a 0 dB em linha reta; abaixo de 0,08 desce até -70 dB (corte).
++     */
++    fun eqKnobForGain(g: Double): Float {
++        if (g >= 1.0) return 0.5f
++        if (g <= 3.2e-4) return 0f
++        val db = 20.0 * kotlin.math.log10(g)
++        return if (db >= -33.6) (0.5 + db / 80.0).toFloat() else (0.08 * (1.0 - (-33.6 - db) / 36.4)).coerceIn(0.0, 0.08).toFloat()
++    }
++
++    /** Troca de graves de POTÊNCIA CONSTANTE (no meio, cada uma a -3 dB): [s] 0..1 → (botão da que sai, botão da que entra). */
++    fun bassKnobs(s: Float): Pair<Float, Float> {
++        val a = Math.PI / 2 * s.coerceIn(0f, 1f)
++        return eqKnobForGain(kotlin.math.cos(a)) to eqKnobForGain(kotlin.math.sin(a))
++    }
++
+     private fun sm(x: Double): Double { val c = x.coerceIn(0.0, 1.0); return c * c * (3 - 2 * c) }
+     private fun ramp(tb: Double, a: Double, b: Double): Double = if (b <= a) (if (tb >= b) 1.0 else 0.0) else sm((tb - a) / (b - a))
+ 
+     /**
+      * Mixagem de DJ de verdade, em batidas ([tb] de 0 a [beats], troca principal dos graves em [swapBeat]):
+-     *  1) CONSTRUÇÃO (até a troca): a que entra sobe em DEGRAUS a cada 4 batidas (até 55%), sem graves e abafada (passa-baixa que vai abrindo);
++     *  1) CONSTRUÇÃO (até a troca): a que entra sobe em DEGRAUS a cada 4 batidas (de 25% a 50% do crossfader), sem graves, voz baixa e com passa-baixa que vai abrindo;
+      *     a que sai já vai afinando (passa-alta leve, médios caindo). Nunca duas músicas com graves ao mesmo tempo.
+      *  2) TROCA: os graves passam de uma para a outra (bassSwap), a que entra abre o filtro por completo, a que sai perde agudos.
+      *  3) SAÍDA: a que sai varre a passa-alta até sumir enquanto a que entra toma o resto do crossfader.
+      */
+     fun proFrame(tb: Double, beats: Int, swapBeat: Double): ProFrame {
++        // 3.7.196 (medido no laboratório): a que entra precisa ser OUVIDA na construção. Degraus de 4 batidas de 25% a 50% do crossfader
++        // (na curva MIXAGEM do motor = metade do volume até volume cheio), cada degrau subindo em 1 batida; a que sai segue cheia
+         val steps = maxOf(1, (swapBeat / 4.0).toInt())
++        fun level(i: Int): Double = if (i < 0) 0.0 else if (steps == 1) 0.5 else 0.25 + 0.25 * i / (steps - 1)
+         val xf: Double = if (tb < swapBeat) {
+             val i = minOf(steps - 1, (tb / 4.0).toInt())
+-            val frac = tb - 4.0 * i
+-            0.55 * (i + sm(frac / 1.0)) / steps
++            level(i - 1) + (level(i) - level(i - 1)) * sm(tb - 4.0 * i)
+         } else {
+-            0.55 + 0.45 * ramp(tb, swapBeat, beats - 1.0)
++            0.5 + 0.5 * ramp(tb, swapBeat, beats - 1.0)
+         }
+         val swap = bassSwap(tb, swapBeat, beats)
+         val duck = bassDuck(tb, swapBeat, beats)
+         val build = ramp(tb, 0.0, swapBeat)
+         val post = ramp(tb, swapBeat, beats.toDouble())
+-        val outLow = (0.5f - 0.5f * swap - 0.08f * duck * (1f - swap)).coerceAtLeast(0f)
+-        val outMid = (0.5 - 0.3 * ramp(tb, swapBeat * 0.5, beats.toDouble())).toFloat()
++        // 3.7.196 (medido no laboratório): a troca linear dos botões abria um vale de -20 dB nas DUAS no meio da troca (o botão é em dB).
++        // Agora é de potência constante, convertida para a curva real do botão; a abertura de espaço tira até -2 dB antes da troca.
++        val (kOut, kIn) = bassKnobs(swap)
++        val outLow = eqKnobForGain(Math.pow(10.0, -2.0 * duck * (1f - swap) / 20.0)).let { d -> minOf(kOut, d) }
++        val outMid = (0.5 - 0.3 * ramp(tb, swapBeat, beats.toDouble())).toFloat()   // médios da que sai só caem DEPOIS da troca (antes abria buraco de -8 dB)
+         val outHigh = (0.5 - 0.35 * swap - 0.1 * post).toFloat().coerceAtLeast(0.05f)
+-        val outFilter = (0.5 + 0.12 * build + 0.30 * post).toFloat()
+-        val inFilter = (0.15 + 0.35 * ramp(tb, 0.0, swapBeat * 0.9)).toFloat()   // começa abafada mas audível (~340 Hz), abre até o normal
++        val outFilter = (0.5 + 0.06 * build + 0.36 * post).toFloat()   // antes da troca só tira o subgrave (~40 Hz); depois varre até ~3 kHz
++        val inFilter = (0.32 + 0.18 * ramp(tb, 0.0, swapBeat * 0.75)).toFloat()   // começa com passa-baixa em ~2,3 kHz (ouve-se caixa e médios), abre até o normal
+         val inMid = (0.3f + 0.2f * swap)
+-        return ProFrame(xf.toFloat(), outLow, outMid, outHigh, outFilter, 0.5f * swap, inFilter, inMid)
++        return ProFrame(xf.toFloat(), outLow, outMid, outHigh, outFilter, kIn, inFilter, inMid)
+     }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -362,9 +362,10 @@
+     ) {
+         val label = if (since != null) {
+             val s = ((now - since) / 1000).coerceAtLeast(0)
+-            "● " + String.format(java.util.Locale.ROOT, "%d:%02d", s / 60, s % 60)
++            "● REC " + String.format(java.util.Locale.ROOT, "%d:%02d", s / 60, s % 60)
+         } else "GRAVAR"
+-        Text(label, color = if (since != null) Metal.DeckA else Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++        // aceso, o botão já fica vermelho: o texto vai em branco (antes era vermelho sobre vermelho e sumia)
++        Text(label, color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+     }
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -1079,7 +1079,7 @@
+         val xfCurveBefore = vm.xfCurve.value
+         // 3.7.191: onde cai a troca principal dos graves (metade da mixagem; com drop da que entra, o drop cai nela — ver "drop swap" abaixo)
+         val eqSwapBeat = (Math.round(beats / 8.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4)).toDouble()
+-        if (style == Style.EQ || style == Style.FILTER) { vm.setFilter(other, 0.15f); vm.setEq(other, 0, 0f) }
++        if (style == Style.EQ || style == Style.FILTER) { vm.setFilter(other, 0.32f); vm.setEq(other, 0, 0f) }
+         if (style == Style.ECHO) vm.setEq(other, 0, 0f)
+         NativeEngine.nativeSetCrossfaderCurve(1)
+         lastPair = dc.trackId to dn.trackId
+@@ -1326,8 +1326,9 @@
+                     val fast = (t / 0.8).coerceIn(0.0, 1.0)
+                     vm.setCrossfader(curSide + (nextSide - curSide) * (fast * fast * fast * (fast * (fast * 6 - 15) + 10)).toFloat())
+                     val sw = MixRules.bassSwap(t * beats, Math.round(beats * 0.6 / 4.0) * 4.0, beats)
+-                    vm.setEq(cur, 0, 0.5f - 0.5f * sw)
+-                    vm.setEq(other, 0, 0.5f * sw)
++                    val (kOut, kIn) = MixRules.bassKnobs(sw)   // 3.7.196: potência constante (sem vale de graves no meio)
++                    vm.setEq(cur, 0, kOut)
++                    vm.setEq(other, 0, kIn)
+                     vm.setFilter(cur, (0.5 + 0.4 * ((t - 0.3) / 0.6).coerceIn(0.0, 1.0)).toFloat())
+                 }
+                 Style.REVERB -> {
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -4352,7 +4352,16 @@
+                     val h = result.trackHandle
+                     val frames = NativeEngine.nativeTrackFrames(h)
+                     val wave = NativeEngine.nativeTrackPeaks(h)
++                    val rep = NativeEngine.nativeTrackRepair(h)
+                     val ok = NativeEngine.nativeLoad(deck, h)
++                    if (rep.size >= 4 && (rep[0] + rep[1] + rep[2] + rep[3]) > 0) {
++                        val parts = ArrayList<String>()
++                        if (rep[0] > 0) parts.add("${rep[0]} estalo(s)")
++                        if (rep[1] > 0) parts.add("${rep[1]} trecho(s) estourado(s)")
++                        if (rep[2] > 0) parts.add("${rep[2]} falha(s) de silêncio")
++                        if (rep[3] > 0) parts.add("desvio DC")
++                        say("Áudio danificado reparado em ${row.title}: " + parts.joinToString(", ") + ".")
++                    }
+                     if (!ok) {
+                         setDeck(deck) { it.copy(loading = false, title = current.title, artist = current.artist) }
+                         say("O motor de áudio recusou a faixa.")
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -54,6 +54,8 @@
+     /** A faixa inteira em mono, 22 050 Hz, de -1 a 1 (entrada da rede de batidas). */
+     @JvmStatic external fun nativeTrackMono22k(track: Long): FloatArray?
+     @JvmStatic external fun nativeTrackPeaks(track: Long): ByteArray
++    /** O que o reparo de áudio danificado consertou ao carregar: [estalos, trechos estourados, falhas de silêncio, desvio DC 0/1]. */
++    @JvmStatic external fun nativeTrackRepair(track: Long): IntArray
+     @JvmStatic external fun nativeFreeTrack(track: Long)
+     /** Volume da voz por trecho de 320 quadros (0 a 255), só depois dos stems; vazio se não houver. */
+     @JvmStatic external fun nativeVocalEnv(track: Long): ByteArray
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -198,6 +198,16 @@
+   return arr;
+ }
+ 
++// O que o reparo de áudio consertou ao carregar: [estalos, trechos estourados, falhas de silêncio, desvio DC (0/1)].
++JNI(jintArray, nativeTrackRepair)(JNIEnv* env, jclass, jlong track) {
++  auto* t = reinterpret_cast<TrackPtr*>(track);
++  jint v[4] = {0, 0, 0, 0};
++  if (t) { const auto& r = (*t)->repair; v[0] = r.clicks; v[1] = r.clipRuns; v[2] = r.dropouts; v[3] = r.dc ? 1 : 0; }
++  jintArray arr = env->NewIntArray(4);
++  if (arr) env->SetIntArrayRegion(arr, 0, 4, v);
++  return arr;
++}
++
+ JNI(jbyteArray, nativeTrackPeaks)(JNIEnv* env, jclass, jlong track) {
+   auto* t = reinterpret_cast<TrackPtr*>(track);
+   const size_t n = t ? (*t)->peaks.size() : 0;
+diff --git a/app/src/main/cpp/core/track.h b/app/src/main/cpp/core/track.h
+--- a/app/src/main/cpp/core/track.h
++++ b/app/src/main/cpp/core/track.h
+@@ -9,6 +9,7 @@
+ #include <vector>
+ 
+ #include "resampler.h"
++#include "repair.h"
+ 
+ namespace djf {
+ 
+@@ -23,6 +24,8 @@
+   mutable std::vector<int16_t> stemPcm;
+   mutable std::atomic<bool> stemsReady{false};
+ 
++  RepairReport repair;            // o que o reparo de áudio danificado consertou ao carregar
++
+   double durationSec() const { return sampleRate > 0 ? static_cast<double>(frames) / sampleRate : 0.0; }
+   int64_t peakBins() const { return static_cast<int64_t>(peaks.size() / 3); }
+ };
+@@ -82,6 +85,9 @@
+     out_.clear();
+     rs_.flush(out_);
+     consume();
++    // reparo de áudio danificado (estalos, estouro, falhas de silêncio, desvio DC), uma vez, fora do áudio em tempo real
++    if (!tooLong_ && track_->frames > 0 && track_->pcm.size() >= static_cast<size_t>(track_->frames) * 2)
++      track_->repair = repairAudio(track_->pcm, track_->frames, outRate_);
+     float maxv = 0.f;
+     for (float v : bandPeaks_) maxv = std::max(maxv, v);
+     track_->peaks.resize(bandPeaks_.size());
+diff --git a/app/src/main/cpp/core/repair.h b/app/src/main/cpp/core/repair.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/core/repair.h
+@@ -0,0 +1,177 @@
++// Reparo de áudio danificado, feito UMA vez na faixa inteira logo depois de decodificar (fora do áudio em tempo real).
++// Corrige só o que é claramente defeito, para não mexer em música boa:
++//  - desvio DC (o som inteiro deslocado do zero);
++//  - falhas de silêncio digital no meio da música (1 a 50 ms de zeros cercados de som): preenche com o trecho anterior, com transição suave;
++//  - estalos (picos isolados de até 0,5 ms, muito acima do normal daquele trecho): interpola por cima;
++//  - trechos estourados (clipping: 3 ou mais amostras grudadas no máximo): abaixa a faixa 3 dB e reconstrói o topo da onda.
++#pragma once
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++namespace djf {
++
++struct RepairReport {
++  int clicks = 0;       // estalos removidos
++  int clipRuns = 0;     // trechos estourados reconstruídos
++  int dropouts = 0;     // falhas de silêncio preenchidas
++  bool dc = false;      // desvio DC corrigido
++  bool any() const { return clicks > 0 || clipRuns > 0 || dropouts > 0 || dc; }
++};
++
++namespace repair_detail {
++
++inline int16_t clamp16(double v) { return static_cast<int16_t>(std::max(-32768.0, std::min(32767.0, std::lround(v) * 1.0))); }
++
++// Interpolação cúbica de Hermite entre a (valor ya, inclinação ma) e b (yb, mb), t de 0 a 1, intervalo de n amostras.
++inline double hermite(double ya, double ma, double yb, double mb, double t, double n) {
++  const double t2 = t * t, t3 = t2 * t;
++  return (2 * t3 - 3 * t2 + 1) * ya + (t3 - 2 * t2 + t) * n * ma + (-2 * t3 + 3 * t2) * yb + (t3 - t2) * n * mb;
++}
++
++// Substitui as amostras de [s, e] (inclusive) do canal c por uma curva suave apoiada nos vizinhos.
++inline void bridge(std::vector<int16_t>& pcm, int64_t frames, int c, int64_t s, int64_t e) {
++  const int64_t a = s - 1, b = e + 1;
++  if (a < 1 || b >= frames - 1) return;
++  auto at = [&](int64_t i) { return static_cast<double>(pcm[static_cast<size_t>(i * 2 + c)]); };
++  const double ya = at(a), yb = at(b);
++  const double ma = ya - at(a - 1), mb = at(b + 1) - yb;
++  const double n = static_cast<double>(b - a);
++  for (int64_t i = s; i <= e; ++i) pcm[static_cast<size_t>(i * 2 + c)] = clamp16(hermite(ya, ma, yb, mb, (i - a) / n, n));
++}
++
++}  // namespace repair_detail
++
++inline RepairReport repairAudio(std::vector<int16_t>& pcm, int64_t frames, int sampleRate) {
++  using namespace repair_detail;
++  RepairReport rep;
++  if (frames < sampleRate) return rep;   // menos de 1 s: não mexe
++  // 1) desvio DC
++  for (int c = 0; c < 2; ++c) {
++    double sum = 0;
++    for (int64_t i = 0; i < frames; ++i) sum += pcm[static_cast<size_t>(i * 2 + c)];
++    const double mean = sum / static_cast<double>(frames);
++    if (std::fabs(mean) > 160.0) {   // ~0,5% do máximo
++      for (int64_t i = 0; i < frames; ++i) { auto& v = pcm[static_cast<size_t>(i * 2 + c)]; v = clamp16(v - mean); }
++      rep.dc = true;
++    }
++  }
++  // 2) falhas de silêncio digital no meio da música (os dois canais zerados de 1 a 50 ms, com som forte antes e depois)
++  {
++    const int64_t minRun = sampleRate / 1000, maxRun = sampleRate / 20, ctx = sampleRate / 50;
++    auto rms = [&](int64_t from, int64_t to) {
++      double s = 0; int64_t n = 0;
++      for (int64_t i = std::max<int64_t>(0, from); i < std::min(frames, to); ++i) {
++        const double l = pcm[static_cast<size_t>(i * 2)], r = pcm[static_cast<size_t>(i * 2 + 1)];
++        s += l * l + r * r; n += 2;
++      }
++      return n > 0 ? std::sqrt(s / n) : 0.0;
++    };
++    int64_t i = 0;
++    while (i < frames) {
++      if (pcm[static_cast<size_t>(i * 2)] != 0 || pcm[static_cast<size_t>(i * 2 + 1)] != 0) { ++i; continue; }
++      int64_t j = i;
++      while (j < frames && pcm[static_cast<size_t>(j * 2)] == 0 && pcm[static_cast<size_t>(j * 2 + 1)] == 0) ++j;
++      const int64_t len = j - i;
++      if (len >= minRun && len <= maxRun && i - ctx - len >= 0 && j + ctx <= frames && rms(i - ctx, i) > 1000.0 && rms(j, j + ctx) > 1000.0) {
++        // copia o trecho imediatamente anterior, com transição de 2 ms nas duas pontas
++        const int64_t fade = std::min<int64_t>(sampleRate / 500, len / 2);
++        for (int64_t k = 0; k < len; ++k) {
++          double w = 1.0;
++          if (k < fade) w = static_cast<double>(k) / fade;
++          else if (k >= len - fade) w = static_cast<double>(len - 1 - k) / fade;
++          for (int c = 0; c < 2; ++c) {
++            const double src = pcm[static_cast<size_t>((i - len + k) * 2 + c)];
++            pcm[static_cast<size_t>((i + k) * 2 + c)] = clamp16(src * (0.5 + 0.5 * w));
++          }
++        }
++        ++rep.dropouts;
++      }
++      i = j;
++    }
++  }
++  // 3) estalos: segunda diferença muito acima do normal do trecho (blocos de 256 amostras, mediana de 9 blocos vizinhos)
++  {
++    const int B = 256, maxLen = std::max(4, sampleRate / 2000);   // até 0,5 ms
++    const int64_t nb = frames / B;
++    if (nb >= 9) {
++      for (int c = 0; c < 2; ++c) {
++        auto x = [&](int64_t i) { return static_cast<double>(pcm[static_cast<size_t>(i * 2 + c)]); };
++        std::vector<float> blk(static_cast<size_t>(nb));
++        for (int64_t b = 0; b < nb; ++b) {
++          double s = 0;
++          for (int64_t i = std::max<int64_t>(2, b * B); i < (b + 1) * B; ++i) s += std::fabs(x(i) - 2 * x(i - 1) + x(i - 2));
++          blk[static_cast<size_t>(b)] = static_cast<float>(s / B);
++        }
++        std::vector<float> win(9), med(static_cast<size_t>(nb));
++        for (int64_t b = 0; b < nb; ++b) {   // mediana de 9 blocos vizinhos, calculada uma vez por bloco
++          const int64_t b0 = std::max<int64_t>(0, std::min(nb - 9, b - 4));
++          for (int k = 0; k < 9; ++k) win[static_cast<size_t>(k)] = blk[static_cast<size_t>(b0 + k)];
++          std::nth_element(win.begin(), win.begin() + 4, win.end());
++          med[static_cast<size_t>(b)] = win[4];
++        }
++        int clicksC = 0;
++        int64_t i = 2;
++        while (i < frames - 2) {
++          const double scale = std::max(30.0, static_cast<double>(med[static_cast<size_t>(std::min(nb - 1, i / B))]));
++          const double d = std::fabs(x(i) - 2 * x(i - 1) + x(i - 2));
++          if (d > 25.0 * scale && d > 6000.0) {
++            // o estalo termina quando a segunda diferença volta ao normal; só conta se for curto (isolado)
++            int64_t e = i;
++            while (e < frames - 2 && e - i < maxLen + 2 && std::fabs(x(e + 1) - 2 * x(e) + x(e - 1)) > 6.0 * scale) ++e;
++            // estalo de verdade: o som volta ao que era. Ataque de caixa/chimbal NÃO volta (o ruído continua depois), então exige que o
++            // trecho de 1 ms antes E o de 1 ms depois sejam lisos (aspereza muito menor que o pico)
++            auto rough = [&](int64_t from, int64_t to) {
++              double s = 0; int64_t n = 0;
++              for (int64_t k = std::max<int64_t>(2, from); k < std::min(frames, to); ++k) { s += std::fabs(x(k) - 2 * x(k - 1) + x(k - 2)); ++n; }
++              return n > 0 ? s / n : 1e9;
++            };
++            const int64_t w = sampleRate / 1000;
++            const double rb = rough(i - 2 - w, i - 2), ra = rough(e + 3, e + 3 + w);
++            if (e - i <= maxLen && i - 3 - w > 0 && e + 3 + w < frames && d > 20.0 * std::max(rb, ra)) {
++              repair_detail::bridge(pcm, frames, c, i - 1, e);
++              ++clicksC;
++              i = e + 3;
++              continue;
++            }
++            i = e + 1;
++            continue;
++          }
++          ++i;
++        }
++        rep.clicks = std::max(rep.clicks, clicksC);
++      }
++    }
++  }
++  // 4) estouro (clipping): 3+ amostras seguidas no máximo absoluto do canal (>= 32000)
++  {
++    int16_t mx = 0;
++    for (auto v : pcm) mx = std::max<int16_t>(mx, static_cast<int16_t>(v == -32768 ? 32767 : std::abs(v)));
++    if (mx >= 32000) {
++      const int lim = mx - 2;
++      std::vector<std::pair<int64_t, int64_t>> runs[2];
++      for (int c = 0; c < 2; ++c) {
++        int64_t i = 0;
++        while (i < frames) {
++          const int v = pcm[static_cast<size_t>(i * 2 + c)];
++          if (std::abs(v) < lim) { ++i; continue; }
++          const int sg = v > 0 ? 1 : -1;
++          int64_t j = i;
++          while (j < frames && pcm[static_cast<size_t>(j * 2 + c)] * sg >= lim) ++j;
++          if (j - i >= 3 && j - i <= sampleRate / 200) runs[c].push_back({i, j - 1});   // até 5 ms
++          i = j;
++        }
++      }
++      if (!runs[0].empty() || !runs[1].empty()) {
++        const double g = 0.7071;   // -3 dB de folga para o topo reconstruído
++        for (auto& v : pcm) v = clamp16(v * g);
++        for (int c = 0; c < 2; ++c)
++          for (auto& r : runs[c]) { repair_detail::bridge(pcm, frames, c, r.first, r.second); ++rep.clipRuns; }
++      }
++    }
++  }
++  return rep;
++}
++
++}  // namespace djf
+diff --git a/tests/lab/gen_songs.cpp b/tests/lab/gen_songs.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/lab/gen_songs.cpp
+@@ -0,0 +1,48 @@
++// Gera músicas sintéticas (WAV 44,1 kHz) com estrutura de pista para testar o laboratório: intro (só bumbo e chimbal, 32 batidas),
++// parte cheia (bumbo, baixo, acordes, palmas, 64), quebra (sem bumbo, 32), parte cheia (64), outro (bumbo e chimbal, 32).
++#include <cmath>
++#include <cstdio>
++#include <cstdint>
++#include <random>
++#include <string>
++#include <vector>
++int main(int argc, char** argv) {
++  const std::string dir = argc > 1 ? argv[1] : ".";
++  const double bpms[] = {124, 126, 125, 128, 122};
++  const double roots[] = {55.0, 61.74, 49.0, 58.27, 65.41};
++  const int sr = 44100;
++  for (int s = 0; s < 5; ++s) {
++    std::mt19937 rng(s + 1); std::normal_distribution<double> nd(0, 1);
++    const double bpm = bpms[s], beat = 60.0 / bpm * sr, root = roots[s];
++    const int totalBeats = 224;
++    const int64_t n = static_cast<int64_t>(totalBeats * beat + sr * 0.5) + static_cast<int64_t>(sr * 0.3);
++    std::vector<int16_t> pcm(static_cast<size_t>(n) * 2);
++    const int64_t off = static_cast<int64_t>(sr * 0.3);   // começa com 0,3 s de silêncio
++    for (int64_t i = off; i < n; ++i) {
++      const double pos = (i - off) / beat; const int b = static_cast<int>(pos); const double ib = (pos - b) * beat / sr;
++      const bool intro = b < 32, main1 = b >= 32 && b < 96, brk = b >= 96 && b < 128, main2 = b >= 128 && b < 192, outro = b >= 192;
++      double v = 0;
++      if (!brk) v += std::exp(-ib * 16) * std::sin(2 * M_PI * (48 + 110 * std::exp(-ib * 35)) * ib) * 0.55;
++      const double ih = std::fmod(pos + 0.5, 1.0) * beat / sr;
++      v += std::exp(-ih * 70) * nd(rng) * 0.10;
++      if (main1 || main2) {
++        const double t = (i - off) / static_cast<double>(sr);
++        const double ibb = std::fmod(pos + 0.5, 1.0) * beat / sr;
++        v += 0.22 * std::sin(2 * M_PI * root * t) * std::exp(-ibb * 4) ;
++        v += 0.05 * (std::sin(2 * M_PI * root * 4 * t) + std::sin(2 * M_PI * root * 5.04 * t) + std::sin(2 * M_PI * root * 6 * t));
++        if (b % 2 == 1) v += std::exp(-ib * 30) * nd(rng) * 0.22;
++      }
++      if (brk) { const double t = (i - off) / static_cast<double>(sr); v += 0.09 * (std::sin(2 * M_PI * root * 4 * t) + std::sin(2 * M_PI * root * 6 * t)) * (0.5 + 0.5 * (b - 96) / 32.0); }
++      (void)intro; (void)outro;
++      const int16_t x = static_cast<int16_t>(std::max(-1.0, std::min(1.0, v * 0.8)) * 32767);
++      pcm[static_cast<size_t>(i) * 2] = x; pcm[static_cast<size_t>(i) * 2 + 1] = x;
++    }
++    char name[256]; std::snprintf(name, sizeof name, "%s/sint_%d_%.0fbpm.wav", dir.c_str(), s + 1, bpm);
++    FILE* f = std::fopen(name, "wb");
++    const uint32_t bytes = static_cast<uint32_t>(pcm.size() * 2);
++    auto w32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); }; auto w16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
++    std::fwrite("RIFF", 1, 4, f); w32(36 + bytes); std::fwrite("WAVEfmt ", 1, 8, f); w32(16); w16(1); w16(2); w32(sr); w32(sr * 4); w16(4); w16(16);
++    std::fwrite("data", 1, 4, f); w32(bytes); std::fwrite(pcm.data(), 2, pcm.size(), f); std::fclose(f);
++    std::printf("%s\n", name);
++  }
++}
+diff --git a/tests/lab/LEIA-ME.md b/tests/lab/LEIA-ME.md
+new file mode 100644
+--- /dev/null
++++ b/tests/lab/LEIA-ME.md
+@@ -0,0 +1,22 @@
++# Laboratório do AUTO DJ (computador, sem celular)
++
++Toca transições com o MESMO motor de áudio do app (engine.cpp), o mesmo decodificador + reparo de áudio, a mesma análise de
++batida e de volume, e a curva de mixagem do AUTO DJ (cópia fiel de `MixRules.proFrame` — manter as duas iguais).
++Grava cada transição (`mix.wav`, `so_A.wav`, `so_B.wav`) e mede: desencontro dos bumbos (ms), batidas com graves das duas juntos,
++batidas com as duas abertas, buraco e pico de volume (dB) e uma nota de 0 a 100. **Mede; não ouve.**
++
++    C=../../app/src/main/cpp/core
++    g++ -O2 -std=c++17 autodj_lab.cpp $C/engine.cpp $C/file_decoder.cpp -o labbin -pthread
++    ./labbin saida 32 musica1.mp3 musica2.mp3 musica3.mp3      # transições na ordem dada, 32 batidas
++    ./labbin --antiga saida_antiga 32 ...                       # curva antiga (3.7.192–3.7.195), para comparar
++    g++ -O2 -std=c++17 gen_songs.cpp -o gen && ./gen pasta      # 5 músicas sintéticas de teste (122–128 BPM)
++
++Limites: não reproduz a escolha da próxima música nem o ponto de saída do app (sai numa frase de 16 antes do fim) e só usa o
++estilo EQ. As músicas sintéticas têm quase toda a energia nos graves: servem para achar defeitos de curva, não para julgar o gosto.
++
++## Resultados (músicas sintéticas, média de 4 transições)
++| batidas | 3.7.195 (antiga) | 3.7.196 (nova) | o que mudou |
++|---|---|---|---|
++| 16 | 57,8 | 94,4 | buraco de -12 dB → -3,5 dB |
++| 32 | 80,5 | 95,0 | buraco de -7 dB → -3,5 dB; a que entra passou a ser ouvida na construção |
++| 64 | 92,5 | 87,4 | buraco de -3,6 dB → 0 dB; 1 batida de graves acima de -6 dB no instante da troca (cruzamento de potência constante) |
+diff --git a/tests/lab/autodj_lab.cpp b/tests/lab/autodj_lab.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/lab/autodj_lab.cpp
+@@ -0,0 +1,275 @@
++// LABORATÓRIO DO AUTO DJ (computador, sem Android): toca transições de verdade com o MESMO motor do app (engine.cpp), o mesmo
++// decodificador (file_decoder.cpp + reparo), a mesma análise de batida (bpm.h) e de volume (energy.h), e a curva de mixagem do
++// AUTO DJ (cópia fiel de MixRules.proFrame/bassSwap/bassDuck). Grava cada transição (mix, só A, só B) e mede, com análises
++// próprias do laboratório:
++//   lag   = desencontro entre os bumbos de A e B na sobreposição (ms; correlação dos ataques de graves)
++//   graves= batidas com os graves das duas cheios ao mesmo tempo (cada uma >= -6 dB do próprio normal)
++//   abertas= batidas com as duas em volume cheio (>= -3 dB do próprio normal)
++//   buraco= queda de volume do som geral durante a troca em relação a antes (dB)
++//   pico  = subida de volume do som geral (dB)
++// Uso: autodj_lab <pasta_saida> <batidas> arquivo1 arquivo2 [arquivo3 ...]   (MP3, FLAC ou WAV; transições na ordem dada)
++// O laboratório NÃO ouve: mede. Quem ouve é o dono (MP3 de cada transição).
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "../../app/src/main/cpp/core/bpm.h"
++#include "../../app/src/main/cpp/core/energy.h"
++#include "../../app/src/main/cpp/core/engine.h"
++#include "../../app/src/main/cpp/core/file_decoder.h"
++
++using namespace djf;
++static const int kSr = 48000;
++
++// ---- cópia fiel de MixRules.kt (Kotlin): manter igual ----
++static double sm(double x) { x = std::min(1.0, std::max(0.0, x)); return x * x * (3 - 2 * x); }
++static double ramp(double tb, double a, double b) { return b <= a ? (tb >= b ? 1.0 : 0.0) : sm((tb - a) / (b - a)); }
++static float bassSwap(double tb, double sb, int beats) {
++  const double len = beats >= 32 ? 1.5 : 2.0;
++  const double s = sm((tb - sb) / len);
++  return static_cast<float>(beats >= 32 ? s * s * (3 - 2 * s) : s);
++}
++static float bassDuck(double tb, double sb, int beats) { return beats < 16 ? 0.f : static_cast<float>(sm((tb - (sb - 4.0)) / 4.0)); }
++static float eqKnobForGain(double g) {
++  if (g >= 1.0) return 0.5f;
++  if (g <= 3.2e-4) return 0.f;
++  const double db = 20.0 * std::log10(g);
++  return db >= -33.6 ? static_cast<float>(0.5 + db / 80.0) : static_cast<float>(std::max(0.0, std::min(0.08, 0.08 * (1.0 - (-33.6 - db) / 36.4))));
++}
++struct Frame { float xf, outLow, outMid, outHigh, outFilter, inLow, inFilter, inMid; };
++static Frame proFrame(double tb, int beats, double sb) {
++  const int steps = std::max(1, static_cast<int>(sb / 4.0));
++  auto level = [&](int i) { return i < 0 ? 0.0 : steps == 1 ? 0.5 : 0.25 + 0.25 * i / (steps - 1); };
++  double xf;
++  if (tb < sb) { const int i = std::min(steps - 1, static_cast<int>(tb / 4.0)); xf = level(i - 1) + (level(i) - level(i - 1)) * sm(tb - 4.0 * i); }
++  else xf = 0.5 + 0.5 * ramp(tb, sb, beats - 1.0);
++  const float sw = bassSwap(tb, sb, beats), duck = bassDuck(tb, sb, beats);
++  const double build = ramp(tb, 0, sb), post = ramp(tb, sb, beats);
++  Frame f;
++  f.xf = static_cast<float>(std::max(0.0, std::min(1.0, xf)));
++  const double ang = 1.5707963267948966 * std::max(0.f, std::min(1.f, sw));
++  f.outLow = std::min(eqKnobForGain(std::cos(ang)), eqKnobForGain(std::pow(10.0, -2.0 * duck * (1.f - sw) / 20.0)));
++  f.outMid = static_cast<float>(0.5 - 0.3 * ramp(tb, sb, beats));
++  f.outHigh = std::max(0.05f, static_cast<float>(0.5 - 0.35 * sw - 0.1 * post));
++  f.outFilter = static_cast<float>(0.5 + 0.06 * build + 0.36 * post);
++  f.inFilter = static_cast<float>(0.32 + 0.18 * ramp(tb, 0, sb * 0.75));
++  f.inLow = eqKnobForGain(std::sin(ang));
++  f.inMid = 0.3f + 0.2f * sw;
++  return f;
++}
++// ---- fim da cópia ----
++
++// Curva ANTIGA (3.7.192 a 3.7.195), só para comparar antes/depois no laboratório (opção --antiga)
++static bool gOld = false;
++static Frame proFrameOld(double tb, int beats, double sb) {
++  const int steps = std::max(1, static_cast<int>(sb / 4.0));
++  double xf;
++  if (tb < sb) { const int i = std::min(steps - 1, static_cast<int>(tb / 4.0)); xf = 0.55 * (i + sm(tb - 4.0 * i)) / steps; }
++  else xf = 0.55 + 0.45 * ramp(tb, sb, beats - 1.0);
++  const float sw = bassSwap(tb, sb, beats), duck = bassDuck(tb, sb, beats);
++  const double build = ramp(tb, 0, sb), post = ramp(tb, sb, beats);
++  Frame f;
++  f.xf = static_cast<float>(xf);
++  f.outLow = std::max(0.f, 0.5f - 0.5f * sw - 0.08f * duck * (1.f - sw));
++  f.outMid = static_cast<float>(0.5 - 0.3 * ramp(tb, sb * 0.5, beats));
++  f.outHigh = std::max(0.05f, static_cast<float>(0.5 - 0.35 * sw - 0.1 * post));
++  f.outFilter = static_cast<float>(0.5 + 0.12 * build + 0.30 * post);
++  f.inFilter = static_cast<float>(0.15 + 0.35 * ramp(tb, 0, sb * 0.9));
++  f.inLow = 0.5f * sw;
++  f.inMid = 0.3f + 0.2f * sw;
++  return f;
++}
++
++struct Song { std::string path, name; std::shared_ptr<Track> t; double bpm = 0, beat = 0; double first = 0; float conf = 0, lufs = 0; };
++
++static std::shared_ptr<Track> decodePath(const std::string& p) {
++  const int fd = open(p.c_str(), O_RDONLY);
++  if (fd < 0) return nullptr;
++  struct stat st {};
++  fstat(fd, &st);
++  std::string ext = p.substr(p.find_last_of('.') + 1);
++  for (auto& c : ext) c = static_cast<char>(std::tolower(c));
++  const FileKind k = ext == "mp3" ? FileKind::Mp3 : ext == "flac" ? FileKind::Flac : FileKind::Wav;
++  DecodeOut r = decodeFile(fd, k, st.st_size, kSr, static_cast<int64_t>(kSr) * 1200, nullptr, nullptr);
++  close(fd);
++  if (!r.track) std::fprintf(stderr, "falhou %s: %s\n", p.c_str(), r.error.c_str());
++  return r.track;
++}
++
++static void writeWav(const std::string& path, const std::vector<float>& st) {
++  FILE* f = std::fopen(path.c_str(), "wb");
++  if (!f) return;
++  const uint32_t n = static_cast<uint32_t>(st.size()), bytes = n * 2;
++  auto w32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
++  auto w16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
++  std::fwrite("RIFF", 1, 4, f); w32(36 + bytes); std::fwrite("WAVEfmt ", 1, 8, f); w32(16); w16(1); w16(2); w32(kSr); w32(kSr * 4); w16(4); w16(16);
++  std::fwrite("data", 1, 4, f); w32(bytes);
++  for (float v : st) { const int16_t s = static_cast<int16_t>(std::max(-1.f, std::min(1.f, v)) * 32767.f); std::fwrite(&s, 2, 1, f); }
++  std::fclose(f);
++}
++
++// Toca uma transição A→B. who: 0 = as duas, 1 = só A, 2 = só B. Devolve o estéreo renderizado (8 batidas antes até 8 depois).
++static std::vector<float> renderTransition(const Song& A, const Song& B, int beats, double exitBeat, double rate, int who) {
++  Engine e(kSr, 256);
++  e.loadTrack(0, A.t); e.loadTrack(1, B.t);
++  e.setCrossfaderCurve(1);
++  e.setMaster(1.f);
++  auto trim = [](float l) { return l < -1.f ? std::max(0.125f, std::min(2.8f, static_cast<float>(std::pow(10.0, (-12.0 - l) / 20.0)))) : 1.f; };
++  e.setTrim(0, trim(A.lufs)); e.setTrim(1, trim(B.lufs));
++  if (who == 2) e.setVolume(0, 0.f);
++  if (who == 1) e.setVolume(1, 0.f);
++  e.setCrossfader(0.f);
++  for (int d = 0; d < 2; ++d) { for (int b = 0; b < 3; ++b) e.setEq(d, b, 0.5f); e.setFilter(d, 0.5f); }
++  e.setRate(1, static_cast<float>(rate));
++  const double startFrame = A.first + (exitBeat - 8.0) * A.beat;
++  e.seekFrames(0, static_cast<int64_t>(startFrame));
++  e.play(0);
++  const int64_t total = static_cast<int64_t>((beats + 16.0) * A.beat);
++  std::vector<float> out(static_cast<size_t>(total) * 2);
++  bool started = false;
++  const double sb = std::max(4.0, std::min(static_cast<double>(beats - 4), std::round(beats / 8.0) * 4.0));
++  for (int64_t done = 0; done < total; done += 256) {
++    const int n = static_cast<int>(std::min<int64_t>(256, total - done));
++    const double tb = done / A.beat - 8.0;   // batida da mixagem (0 = início)
++    if (!started && tb >= 0.0) {
++      e.setEq(1, 0, 0.f); e.setFilter(1, gOld ? 0.15f : 0.32f);
++      e.playSynced(1, 0, A.first, A.beat, B.first, B.beat / 1.0, 0.0);
++      started = true;
++    }
++    if (started && tb <= beats) {
++      const Frame f = gOld ? proFrameOld(tb, beats, sb) : proFrame(tb, beats, sb);
++      e.setCrossfader(f.xf);
++      e.setEq(0, 0, f.outLow); e.setEq(0, 1, f.outMid); e.setEq(0, 2, f.outHigh); e.setFilter(0, f.outFilter);
++      e.setEq(1, 0, f.inLow); e.setEq(1, 1, f.inMid); e.setFilter(1, f.inFilter);
++    } else if (started && tb > beats) {
++      e.setCrossfader(1.f);
++      for (int b = 0; b < 3; ++b) e.setEq(1, b, 0.5f);
++      e.setFilter(1, 0.5f);
++      e.pause(0);
++    }
++    e.render(&out[static_cast<size_t>(done) * 2], n);
++  }
++  return out;
++}
++
++// RMS por batida, em banda cheia ou só graves (passa-baixa de 150 Hz, 2 polos)
++static std::vector<double> perBeat(const std::vector<float>& st, double beat, bool lowOnly) {
++  std::vector<double> r;
++  const double a = 1.0 - std::exp(-2.0 * 3.14159265 * 150.0 / kSr);
++  double y1 = 0, y2 = 0;
++  const int64_t n = static_cast<int64_t>(st.size() / 2);
++  double acc = 0; int64_t cnt = 0; double next = beat;
++  for (int64_t i = 0; i < n; ++i) {
++    double v = 0.5 * (st[i * 2] + st[i * 2 + 1]);
++    if (lowOnly) { y1 += a * (v - y1); y2 += a * (y1 - y2); v = y2; }
++    acc += v * v; ++cnt;
++    if (i + 1 >= next) { r.push_back(std::sqrt(acc / std::max<int64_t>(1, cnt))); acc = 0; cnt = 0; next += beat; }
++  }
++  return r;
++}
++
++// envelope de ataques dos graves (passos de 2 ms)
++static std::vector<double> onsets(const std::vector<float>& st, int64_t from, int64_t to) {
++  const int hop = kSr / 500;
++  double prev = 0;
++  std::vector<double> env;
++  double acc = 0; int c = 0;
++  for (int64_t i = std::max<int64_t>(0, from); i < std::min<int64_t>(to, static_cast<int64_t>(st.size() / 2)); ++i) {
++    const double v = 0.5 * (st[i * 2] + st[i * 2 + 1]);   // banda cheia: com os graves cortados, a batida da que entra está nos médios/agudos
++    acc += v * v;
++    if (++c == hop) { const double e = std::sqrt(acc / hop); env.push_back(std::max(0.0, e - prev)); prev = e; acc = 0; c = 0; }
++  }
++  return env;
++}
++
++static double median(std::vector<double> v) { if (v.empty()) return 0; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; }
++
++int main(int argc, char** argv) {
++  if (argc > 1 && std::string(argv[1]) == "--antiga") { gOld = true; ++argv; --argc; }
++  if (argc < 5) { std::fprintf(stderr, "uso: %s <saida> <batidas> a.mp3 b.mp3 [...]\n", argv[0]); return 1; }
++  const std::string outDir = argv[1];
++  const int beats = std::atoi(argv[2]);
++  mkdir(outDir.c_str(), 0755);
++  std::vector<Song> songs;
++  for (int i = 3; i < argc; ++i) {
++    Song s; s.path = argv[i];
++    s.name = s.path.substr(s.path.find_last_of('/') + 1);
++    s.t = decodePath(s.path);
++    if (!s.t) continue;
++    const BpmResult b = analyzeBpm(*s.t);
++    s.bpm = b.bpm; s.first = static_cast<double>(b.firstBeatFrame); s.conf = b.confidence;
++    s.beat = s.bpm > 0 ? 60.0 * kSr / s.bpm : 0;
++    s.lufs = analyzeLoudness(*s.t);
++    const auto& r = s.t->repair;
++    std::printf("faixa %-40s %6.2f BPM  conf %.2f  %5.1f LUFS  %.0f s%s\n", s.name.c_str(), s.bpm, s.conf, s.lufs, s.t->durationSec(),
++                r.any() ? "  (reparada)" : "");
++    songs.push_back(s);
++  }
++  FILE* csv = std::fopen((outDir + "/resultado.csv").c_str(), "w");
++  std::fprintf(csv, "n,de,para,bpmA,bpmB,rate,lag_ms,graves_juntos,abertas,buraco_db,pico_db,nota\n");
++  std::printf("\n  # | rate  | lag ms | graves juntos | abertas | buraco dB | pico dB | nota\n");
++  double sumScore = 0; int nT = 0;
++  for (size_t k = 0; k + 1 < songs.size(); ++k) {
++    const Song& A = songs[k]; const Song& B = songs[k + 1];
++    if (A.beat <= 0 || B.beat <= 0) { std::printf("%3zu | sem batida detectada, pulada\n", k + 1); continue; }
++    double rate = A.bpm / B.bpm;
++    for (double m : {2.0, 0.5}) if (std::fabs(A.bpm / (B.bpm * m) - 1.0) < std::fabs(rate - 1.0)) rate = A.bpm / (B.bpm * m);
++    const bool fadeOnly = std::fabs(rate - 1.0) > 0.12;
++    if (fadeOnly) rate = 1.0;
++    const double totalA = (A.t->frames - A.first) / A.beat;
++    double exitBeat = std::floor((totalA - beats - 24.0) / 16.0) * 16.0;
++    if (exitBeat < 16) exitBeat = 16;
++    // B tocando mais rápido/devagar: o passo de batida de B em quadros do arquivo continua B.beat (o motor aplica a velocidade)
++    auto mix = renderTransition(A, B, beats, exitBeat, rate, 0);
++    auto onlyA = renderTransition(A, B, beats, exitBeat, rate, 1);
++    auto onlyB = renderTransition(A, B, beats, exitBeat, rate, 2);
++    char dir[512]; std::snprintf(dir, sizeof dir, "%s/%02zu", outDir.c_str(), k + 1);
++    mkdir(dir, 0755);
++    writeWav(std::string(dir) + "/mix.wav", mix);
++    writeWav(std::string(dir) + "/so_A.wav", onlyA);
++    writeWav(std::string(dir) + "/so_B.wav", onlyB);
++    // medidas
++    const auto aLow = perBeat(onlyA, A.beat, true), bLow = perBeat(onlyB, A.beat, true);
++    const auto aAll = perBeat(onlyA, A.beat, false), bAll = perBeat(onlyB, A.beat, false), mAll = perBeat(mix, A.beat, false);
++    const size_t nb = std::min({aLow.size(), bLow.size(), aAll.size(), bAll.size(), mAll.size()});
++    std::vector<double> preA(aLow.begin(), aLow.begin() + 7), postB(bLow.end() - 7, bLow.end());
++    std::vector<double> preAa(aAll.begin(), aAll.begin() + 7), postBa(bAll.end() - 7, bAll.end()), preM(mAll.begin(), mAll.begin() + 7);
++    const double refAl = median(preA), refBl = median(postB), refAa = median(preAa), refBa = median(postBa), refM = median(preM);
++    int clash = 0, open = 0;
++    double dip = 0, over = 0;
++    for (size_t i = 8; i < std::min(nb, static_cast<size_t>(8 + beats)); ++i) {
++      if (aLow[i] >= 0.5 * refAl && bLow[i] >= 0.5 * refBl && refAl > 1e-4 && refBl > 1e-4) ++clash;
++      if (aAll[i] >= 0.708 * refAa && bAll[i] >= 0.708 * refBa) ++open;
++      const double db = 20 * std::log10(std::max(1e-6, mAll[i]) / std::max(1e-6, refM));
++      dip = std::min(dip, db); over = std::max(over, db);
++    }
++    // desencontro dos bumbos: correlação dos ataques de graves de A e B na metade da sobreposição
++    // janela de 12 batidas em volta da troca (com menos de 8 batidas a correlação engana)
++    const double sbM = std::max(4.0, std::min(static_cast<double>(beats - 4), std::round(beats / 8.0) * 4.0));
++    const int64_t o0 = static_cast<int64_t>((8 + std::max(0.0, sbM - 6)) * A.beat), o1 = static_cast<int64_t>((8 + std::min<double>(beats, sbM + 6)) * A.beat);
++    const auto ea = onsets(onlyA, o0, o1), eb = onsets(onlyB, o0, o1);
++    int bestL = 0; double bestC = -1;
++    for (int L = -40; L <= 40; ++L) {   // ±80 ms em passos de 2 ms
++      double c = 0;
++      for (size_t i = 40; i + 40 < std::min(ea.size(), eb.size()); ++i) c += ea[i] * eb[static_cast<size_t>(static_cast<int>(i) + L)];
++      if (c > bestC) { bestC = c; bestL = L; }
++    }
++    const double lag = fadeOnly ? 0 : bestL * 2.0;
++    double score = 100 - 2.0 * std::min(40.0, std::fabs(lag)) - 6.0 * clash - 3.0 * open - 4.0 * std::max(0.0, -dip - 3.0) - 4.0 * std::max(0.0, over - 3.0);
++    if (fadeOnly) score = std::min(score, 50.0);
++    score = std::max(0.0, score);
++    sumScore += score; ++nT;
++    std::printf("%3zu | %.3f | %6.0f | %13d | %7d | %9.1f | %7.1f | %3.0f%s\n", k + 1, rate, lag, clash, open, dip, over, score, fadeOnly ? "  (andamentos incompatíveis)" : "");
++    std::fprintf(csv, "%zu,\"%s\",\"%s\",%.2f,%.2f,%.4f,%.0f,%d,%d,%.1f,%.1f,%.0f\n", k + 1, A.name.c_str(), B.name.c_str(), A.bpm, B.bpm, rate, lag, clash, open, dip, over, score);
++  }
++  if (nT) std::printf("\nMÉDIA: %.1f (%d transições, %d batidas)\n", sumScore / nT, nT, beats);
++  std::fclose(csv);
++  return 0;
++}
+diff --git a/tests/native/test_core_extra.cpp b/tests/native/test_core_extra.cpp
+--- a/tests/native/test_core_extra.cpp
++++ b/tests/native/test_core_extra.cpp
+@@ -9,6 +9,7 @@
+ #include <vector>
+ 
+ #include "../../app/src/main/cpp/core/energy.h"
++#include "../../app/src/main/cpp/core/repair.h"
+ #include "../../app/src/main/cpp/core/engine.h"
+ #include "../../app/src/main/cpp/core/key.h"
+ #include "../../app/src/main/cpp/core/resampler.h"
+@@ -477,6 +478,45 @@
+ }
+ 
+ // brilho do timbre: seno grave < seno agudo; faixa curta não mede
++static void test_repair() {
++  // reparo de áudio danificado: nada muda em som limpo; estalos, falhas de silêncio, estouro e DC são consertados
++  const int sr = 48000; const int64_t n = sr * 20;
++  std::vector<int16_t> o(static_cast<size_t>(n) * 2);
++  std::mt19937 rng(5); std::normal_distribution<double> nd(0, 1);
++  const double beat = 60.0 / 126 * sr;
++  for (int64_t i = 0; i < n; ++i) {
++    const double t = static_cast<double>(i) / sr, ib = std::fmod(static_cast<double>(i), beat) / sr;
++    const double ih = std::fmod(i + beat / 2, beat) / sr;
++    double v = std::exp(-ib * 18) * std::sin(2 * 3.14159265 * (50 + 120 * std::exp(-ib * 40)) * ib) * 0.45
++             + std::exp(-ih * 60) * nd(rng) * 0.12 + 0.15 * std::sin(2 * 3.14159265 * 55 * t) + 0.06 * std::sin(2 * 3.14159265 * 330 * t);
++    o[static_cast<size_t>(i * 2)] = o[static_cast<size_t>(i * 2 + 1)] = static_cast<int16_t>(v * 30000);
++  }
++  auto clean = o;
++  auto r0 = djf::repairAudio(clean, n, sr);
++  CHECK(!r0.any());
++  CHECK(clean == o);
++  auto p = o;
++  std::vector<int64_t> pos;
++  for (int k = 0; k < 10; ++k) {
++    const int64_t i = sr + static_cast<int64_t>(rng() % static_cast<unsigned>(n - 2 * sr));
++    pos.push_back(i);
++    for (int c = 0; c < 2; ++c) { auto& v = p[static_cast<size_t>(i * 2 + c)]; v = static_cast<int16_t>(std::max(-32768, std::min(32767, v + 14000))); }
++  }
++  for (int k = 0; k < 4; ++k) {
++    const int64_t i = 2 * sr + k * 3 * sr;
++    for (int j = 0; j < sr / 100; ++j) { p[static_cast<size_t>((i + j) * 2)] = 0; p[static_cast<size_t>((i + j) * 2 + 1)] = 0; }
++  }
++  auto r1 = djf::repairAudio(p, n, sr);
++  CHECK(r1.clicks >= 6);
++  CHECK(r1.dropouts == 4);
++  auto q = o;
++  for (auto& v : q) v = static_cast<int16_t>(std::max(-32767, std::min(32767, v * 3 + 1200)));
++  auto r2 = djf::repairAudio(q, n, sr);
++  CHECK(r2.clipRuns > 0);
++  CHECK(r2.dc);
++  std::printf("  reparo: limpo intacto; estalos %d/10, falhas %d/4, estouro %d trechos, DC %d\n", r1.clicks, r1.dropouts, r2.clipRuns, r2.dc ? 1 : 0);
++}
++
+ static void test_brightness() {
+   auto mk = [](double hz, int secs) {
+     auto t = std::make_shared<djf::Track>();
+@@ -497,6 +537,7 @@
+ 
+ int main() {
+   test_brightness();
++  test_repair();
+   test_queue();
+   test_key();
+   test_resampler();
