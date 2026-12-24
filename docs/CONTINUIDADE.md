@@ -100,6 +100,43 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.200 (LOCAL, NÃO enviada): o que faltava da especificação — presença, pico verdadeiro, PONTE
+
+- **Sidechain de presença (voz, 2–4 kHz)** no mesmo `setSidechain`: o motor segue a faixa de 2 a 4 kHz da que entra (passa-alta 2 kHz +
+  passa-baixa 4 kHz, envelope 10/150 ms) e afunda um pico de 3 kHz (Q 0,9) na que sai, até -6 dB × profundidade (0,7 no AutoDj → -4,2 dB),
+  coeficientes por bloco. Teste nativo: -3,1 dB na presença de A com a "voz" de B (desligado 0 dB).
+- **Pico verdadeiro**: `energy.h analyzeTruePeak` (4x por sinc com janela de Hann, 24 pontos, só a até 3 dB do pico das amostras):
+  seno de 12 kHz a 45° → -0,9 dBTP (real -0,9; amostras -3,9). 10 min = 0,2–0,3 s. JNI `nativeAnalyzeTruePeak`, banco v10 (`tpeak`),
+  `DeckUi.truePeak`; `applyTrim` nunca leva os picos a mais de +3 dBTP (o limitador segura até aí sem bombear).
+- **PONTE** em `TrackShape.sections` (tipo 8): parte média (verso/instrumental) de até 32 batidas na segunda metade, entre dois
+  refrões/drops, depois de pelo menos dois. Cor nova em SECTION_COLORS; tradução já existia. Teste `ponteDepoisDoSegundoRefrao`.
+- NÃO feito: medir a troca por stems (3.7.199) no laboratório (precisa separar stems das 20 músicas, ~1 h aqui). NADA testado em aparelho.
+## 3.7.199 (LOCAL, NÃO enviada): troca CIRÚRGICA por stems em 3 fases + docs/ARQUITETURA_AUTODJ.md
+
+Especificação colada pelo dono (24/12 18:23). Achado: com os stems das duas prontos (o normal, a próxima carrega cedo), o estilo
+automático padrão JÁ é STEMS (chain `bothStems -> Style.STEMS`) — ele é o mais usado no aparelho, não o EQ do laboratório.
+- `MixRules.stemFrame` (função pura, testada): FASE 1 só a bateria de B com passa-alta ~66 Hz, A completa; FASE 2 no início de frase
+  (eqSwapBeat) troca de BAIXO em 1 batida, melodia de B em 4 batidas, passa-alta abre; FASE 3 em `vocalIn` a voz de A sai em 1 batida e
+  só depois entra a de B (sobreposição zero por construção), A sai pelo crossfader e ganha eco (efeito 1) nas últimas 4 batidas.
+- `MixRules.vocalEntry`: primeira batida (de 4 em 4) em que a voz de A fica quieta 4 batidas, pelo envelope da voz separada de A (dc.vocal);
+  sem trecho quieto, corta a voz de A pelo stem 8 batidas depois do mínimo (em vez de loop instrumental: mesma garantia).
+- AutoDj: setup (stems de B: só bateria; filtro 0,6), laço usa stemFrame, fim: restoreFx, filtro de B 0,5, stemPreset(other, 0).
+- Testes: `trocaPorStemsTresFases`, `vozDeBEntraQuandoADeACala`. NÃO medido no laboratório (precisa separar stems das 20 músicas,
+  ~1 h de CPU aqui) e NADA testado em aparelho.
+## 3.7.198 (LOCAL, NÃO enviada): sidechain de DJ + comparação com a lista "AutoDJ que vence um humano"
+
+Pedido do dono (24/12 17:30): conferir a lista (grade dinâmica, Camelot, estrutura, stems, frases 8/16/32, EQ dinâmico e sidechain,
+LUFS, motores DSP/MIR/decisão, stack) e resolver o que falta.
+- JÁ EXISTIA: grade com andamento variável; tom/Camelot no rank; estrutura (intro/verso/break/drop/saída) e frases 8/16/32; stems
+  (Spleeter ONNX em segundo plano, estilo STEMS troca voz+baixo; a próxima música carrega uma música inteira antes da troca, stems prontos);
+  AUTO-GAIN por LUFS + limitador; motor C++/Oboe com WSOLA e vocoder de fase; decisão (rank, estilos, entrada/saída).
+- FALTAVA: **sidechain**. `Engine::setSidechain(out, key, depth)`: segue os graves da que entra (depois do EQ/volume/crossfader dela,
+  então não age enquanto os graves dela estão cortados) e afunda a prateleira de graves do EQ da que sai em até -18 dB × profundidade,
+  por bloco. JNI `nativeSetSidechain`; AutoDj liga (0,7) nos estilos EQ/FILTRO/ECO e desliga no fim e no stop(). Teste nativo
+  `test_sidechain`: -10,8 dB nos graves de A no bumbo de B (desligado: 0 dB). Laboratório v3: média igual (76,1), efeito sutil.
+- NÃO adotados (motivo): Rubber Band (GPL/comercial), Elastique (comercial), Essentia (AGPL), Superpowered/JUCE (licença paga, trocaria o
+  motor inteiro); aceleração NNAPI/GPU para stems (sem aparelho para testar travamentos em cada fabricante).
+- NADA testado em aparelho.
 ## 3.7.197 (LOCAL, NÃO enviada — o dono pede o envio): ciclo DJ Ouvinte com 20 músicas reais
 
 - Laboratório no formato do dj-ouvinte (`--ouvinte`, `--ordem-bpm`), `app_choices.h` (cópia de TrackShape + planStart + entrada do mix),

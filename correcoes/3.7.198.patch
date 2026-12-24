@@ -1,0 +1,252 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -435,6 +435,7 @@
+         held = false
+         mixNowFlag = false
+         NativeEngine.nativeSetCrossfaderCurve(vm.xfCurve.value)   // se parou no meio de uma mixagem, volta a curva do DJ
++        NativeEngine.nativeSetSidechain(-1, -1, 0f)   // e desliga o sidechain da mixagem
+         _state.value = State()
+         _plan.value = Plan()
+         vm.say("AUTO DJ desligado. Os decks continuam como estão.")
+@@ -1082,6 +1083,9 @@
+         // 3.7.191: onde cai a troca principal dos graves (metade da mixagem; com drop da que entra, o drop cai nela — ver "drop swap" abaixo)
+         val eqSwapBeat = (Math.round(beats / 8.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4)).toDouble()
+         if (style == Style.EQ || style == Style.FILTER) { vm.setFilter(other, 0.32f); vm.setEq(other, 0, 0f) }
++        // 3.7.198: sidechain — em cada bumbo da que entra os graves da que sai afundam (age sozinho só quando os graves da nova estão abertos)
++        val sidechain = style == Style.EQ || style == Style.FILTER || style == Style.ECHO
++        if (sidechain) NativeEngine.nativeSetSidechain(cur, other, 0.7f)
+         if (style == Style.ECHO) vm.setEq(other, 0, 0f)
+         NativeEngine.nativeSetCrossfaderCurve(1)
+         lastPair = dc.trackId to dn.trackId
+@@ -1434,6 +1438,7 @@
+         if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO || style == Style.DROP || style == Style.FILTERX || style == Style.WASH || style == Style.RISER) vm.setFilter(cur, 0.5f)
+         if (style == Style.FILTERX || style == Style.EQ || style == Style.FILTER) vm.setFilter(other, 0.5f)
+         if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO || style == Style.DROP) { for (b in 0..2) { vm.setEq(cur, b, 0.5f); vm.setEq(other, b, 0.5f) } }
++        NativeEngine.nativeSetSidechain(-1, -1, 0f)
+         if (style == Style.LOOP && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (guardVoice) { vm.setStemGain(other, 0, 1f); vm.stemPreset(cur, 0) }
+         vm.setCrossfader(nextSide)
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -56,6 +56,8 @@
+     @JvmStatic external fun nativeTrackPeaks(track: Long): ByteArray
+     /** O que o reparo de áudio danificado consertou ao carregar: [estalos, trechos estourados, falhas de silêncio, desvio DC 0/1]. */
+     @JvmStatic external fun nativeTrackRepair(track: Long): IntArray
++    /** Sidechain de DJ: os graves de [outDeck] afundam (até -18 dB × [depth]) em cada bumbo de [keyDeck]. outDeck < 0 desliga. */
++    @JvmStatic external fun nativeSetSidechain(outDeck: Int, keyDeck: Int, depth: Float)
+     @JvmStatic external fun nativeFreeTrack(track: Long)
+     /** Volume da voz por trecho de 320 quadros (0 a 255), só depois dos stems; vazio se não houver. */
+     @JvmStatic external fun nativeVocalEnv(track: Long): ByteArray
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -526,6 +526,8 @@
+   try { return djf::analyzeLoudness(**t); } catch (...) { return 0.f; }
+ }
+ JNI(void, nativeSetKeyShift)(JNIEnv*, jclass, jint deck, jfloat semitones) { engine().setKeyShift(deck, semitones); }
++// sidechain de DJ: graves de [outDeck] afundam em cada bumbo de [keyDeck] (outDeck < 0 desliga)
++JNI(void, nativeSetSidechain)(JNIEnv*, jclass, jint outDeck, jint keyDeck, jfloat depth) { engine().setSidechain(outDeck, keyDeck, depth); }
+ 
+ // ------------------------------------------------------------------ gravação do set (WAV 16 bits)
+ namespace {
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -99,6 +99,14 @@
+   void setKeyShift(int deck, float semitones);
+   // Ganho de entrada (auto-gain), de 0 a 4 (1 = sem mudança), antes do fader.
+   void setTrim(int deck, float gain);
++  // SIDECHAIN de DJ: em cada bumbo do deck [keyDeck] (já com EQ/volume dele), tira até [depth] (0..1) dos graves (< ~120 Hz) do
++  // deck [outDeck]. Os dois graves não brigam no cruzamento da troca. outDeck < 0 desliga.
++  void setSidechain(int outDeck, int keyDeck, float depth) {
++    scKey_.store(keyDeck, std::memory_order_relaxed);
++    scDepth_.store(std::max(0.f, std::min(1.f, depth)), std::memory_order_relaxed);
++    scOut_.store(outDeck, std::memory_order_relaxed);
++  }
++  float sidechainGain() const { return scGainOut_.load(std::memory_order_relaxed); }   // 1 = sem redução (para testes)
+   // Scratch: enquanto ativo, a posição segue `velocity` (1 = velocidade normal para frente, negativo = para trás,
+   // 0 = mão segurando o prato). Ao soltar, volta ao andamento normal se o deck estava tocando, senão para.
+   void scratch(int deck, bool active, float velocity);
+@@ -194,6 +202,7 @@
+     float rate = 1.f, rateSm = 1.f;
+     float eqKnob[3] = {0.5f, 0.5f, 0.5f};
+     float eqSm[3] = {0.5f, 0.5f, 0.5f};     // botão suavizado, uma vez por bloco
++    float scLowDb = 0.f, scLowDbApplied = 0.f;   // sidechain: dB a mais (negativo) na prateleira de graves, por bloco
+     bool eqDirty = false;
+     // 3 seções biquad em série (prateleira grave, pico médio, prateleira aguda), forma direta II transposta.
+     float eqB0[3] = {1, 1, 1}, eqB1[3] = {0, 0, 0}, eqB2[3] = {0, 0, 0}, eqA1[3] = {0, 0, 0}, eqA2[3] = {0, 0, 0};
+@@ -315,6 +324,10 @@
+   float micAtk_ = 0.f, micRel_ = 0.f;
+   const float* micCur_ = nullptr;
+   std::atomic<float> stemOver_{0.25f};
++  std::atomic<int> scOut_{-1}, scKey_{-1};
++  std::atomic<float> scDepth_{0.f};
++  std::atomic<float> scGainOut_{1.f};
++  float scEnv_ = 0.f, scKeyLp1_ = 0.f, scKeyLp2_ = 0.f, scGainMin_ = 1.f;
+   std::atomic<float> micPeak_{0.f};
+   int xCurve_ = 0;  // 0 suave (potência constante), 1 mixagem (cheio no meio), 2 corte (scratch)
+   float masterTarget_ = 0.9f, masterSm_ = 0.9f;
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -678,8 +678,10 @@
+     const float before = D.eqSm[b];
+     D.eqSm[b] += (D.eqKnob[b] - D.eqSm[b]) * blockCoef;
+     if (std::fabs(D.eqKnob[b] - D.eqSm[b]) < 1e-4f) D.eqSm[b] = D.eqKnob[b];
+-    if (D.eqSm[b] == before) continue;
+-    const double db = eqDb(D.eqSm[b]);
++    const bool scChanged = b == 0 && D.scLowDb != D.scLowDbApplied;
++    if (D.eqSm[b] == before && !scChanged) continue;
++    if (b == 0) D.scLowDbApplied = D.scLowDb;
++    const double db = eqDb(D.eqSm[b]) + (b == 0 ? D.scLowDb : 0.f);
+     if (std::fabs(db) < 1e-3) {  // neutro: seção idêntica, o som passa sem mudança
+       D.eqB0[b] = 1; D.eqB1[b] = D.eqB2[b] = D.eqA1[b] = D.eqA2[b] = 0;
+       continue;
+@@ -840,6 +842,18 @@
+   float micBlockPeak = 0.f;
+   const float k16 = 1.0f / 32768.0f;
+ 
++  // sidechain: lidos uma vez por bloco
++  const int scOut = scOut_.load(std::memory_order_relaxed), scKey = scKey_.load(std::memory_order_relaxed);
++  const float scDepth = scDepth_.load(std::memory_order_relaxed);
++  const bool scOn = scOut >= 0 && scOut < kDecks && scKey >= 0 && scKey < kDecks && scKey != scOut && scDepth > 0.f;
++  const float scA = 1.f - std::exp(-2.f * 3.14159265f * 120.f / static_cast<float>(sr_));   // passa-baixa de 120 Hz (um polo, 2x)
++  const float scAtt = 1.f - std::exp(-1.f / (0.002f * sr_)), scRel = 1.f - std::exp(-1.f / (0.09f * sr_));
++  if (!scOn) { scEnv_ = 0.f; scKeyLp1_ = scKeyLp2_ = 0.f; }
++  {   // a prateleira de graves da que sai afunda até -18 dB × profundidade em cada bumbo da que entra (envelope do bloco anterior)
++    const float k = scOn ? std::min(1.f, scEnv_ / 0.12f) * scDepth : 0.f;
++    for (int d = 0; d < kDecks; ++d) d_[d].scLowDb = (scOn && d == scOut) ? -18.f * k : 0.f;
++    scGainMin_ = std::pow(10.f, -18.f * k / 20.f);
++  }
+   // Filtro de DJ: os coeficientes são recalculados uma vez por bloco (o cálculo de tan é caro demais por amostra).
+   for (int d = 0; d < kDecks; ++d) {
+     DeckAudio& D = d_[d];
+@@ -872,6 +886,7 @@
+     D.filterMode = mode;
+   }
+ 
++
+   for (int i = 0; i < n; ++i) {
+     xSm_ += (xTarget_ - xSm_) * smoothCoef_;
+     hpSm_ += (hpTarget_ - hpSm_) * smoothCoef_;
+@@ -1163,6 +1178,15 @@
+       D.trimSm += (D.trim - D.trimSm) * smoothCoef_;
+       l *= D.volSm * D.trimSm;
+       r *= D.volSm * D.trimSm;
++      if (scOn) {
++        if (d == scKey) {   // segue o bumbo (graves) da que entra, como sai dela: com os graves dela cortados no EQ, não age
++          // (a que sai é afundada na prateleira de graves do EQ dela, a cada bloco: ver o começo de renderBlock)
++          const float m = 0.5f * (l + r) * xgC_[d & 1];
++          scKeyLp1_ += scA * (m - scKeyLp1_); scKeyLp2_ += scA * (scKeyLp1_ - scKeyLp2_);
++          const float a = std::fabs(scKeyLp2_);
++          scEnv_ += (a > scEnv_ ? scAtt : scRel) * (a - scEnv_);
++        }
++      }
+       blockPeak[d] = std::max(blockPeak[d], std::max(std::fabs(l), std::fabs(r)));
+       mixL += l * xgC_[d & 1];   // A e C no lado esquerdo do crossfader, B e D no direito
+       mixR += r * xgC_[d & 1];
+@@ -1310,6 +1334,7 @@
+   }
+   masterPeakLocal_ = std::max(masterBlockPeak, masterPeakLocal_ - decay);
+   masterPeak_.store(masterPeakLocal_, std::memory_order_relaxed);
++  scGainOut_.store(scGainMin_, std::memory_order_relaxed);
+   masterLufs_.store(static_cast<float>(-0.691 + 10.0 * std::log10(kwMs_ + 1e-10)), std::memory_order_relaxed);
+   limRedDb_.store(limMinBlock < 1.f ? -20.f * std::log10(std::max(limMinBlock, 0.001f)) : 0.f, std::memory_order_relaxed);
+ }
+diff --git a/tests/lab/LEIA-ME.md b/tests/lab/LEIA-ME.md
+--- a/tests/lab/LEIA-ME.md
++++ b/tests/lab/LEIA-ME.md
+@@ -35,3 +35,7 @@
+ | v0 | código da 3.7.196 | 72,7 | 91 ms | -3,4 LU |
+ | v1 | fase da grade pelos graves (110–150 BPM) + primeiro drop | **76,1** | 51 ms | -7,1 LU |
+ | v2 | parte cheia de B na troca dos graves | 75,6 (revertida) | 69 ms | -4,5 LU |
++| v3 | + sidechain (graves da que sai afundam em cada bumbo da que entra) | 76,1 (igual) | 51 ms | -7,2 LU |
++
++O sidechain agiu só durante as mixagens e de forma sutil (diferença 28–43 dB abaixo do som): com a curva atual os dois graves só se
++cruzam por ~1,5 batida na troca, e o avaliador não mediu diferença. Mantido porque o dono pediu a técnica e o teste nativo mostra -10,8 dB.
+diff --git a/tests/lab/autodj_lab.cpp b/tests/lab/autodj_lab.cpp
+--- a/tests/lab/autodj_lab.cpp
++++ b/tests/lab/autodj_lab.cpp
+@@ -68,7 +68,7 @@
+ // ---- fim da cópia ----
+ 
+ // Curva ANTIGA (3.7.192 a 3.7.195), só para comparar antes/depois no laboratório (opção --antiga)
+-static bool gOld = false;
++static bool gOld = false, gNoSc = false;
+ static Frame proFrameOld(double tb, int beats, double sb) {
+   const int steps = std::max(1, static_cast<int>(sb / 4.0));
+   double xf;
+@@ -152,6 +152,7 @@
+     }
+     if (!started && tb >= 0.0) {
+       e.setEq(1, 0, 0.f); e.setFilter(1, gOld ? 0.15f : 0.32f);
++      if (!gOld && !gNoSc) e.setSidechain(0, 1, 0.7f);   // 3.7.198: como o app (AutoDj, estilos EQ/FILTRO/ECO)
+       e.playSynced(1, 0, A.first, A.beat, B.first, gNBeat, gEntry);
+       started = true;
+     }
+@@ -208,6 +209,7 @@
+   bool ouvinte = false, ordemBpm = false;
+   for (;;) {
+     if (argc > 1 && std::string(argv[1]) == "--antiga") { gOld = true; ++argv; --argc; continue; }
++    if (argc > 1 && std::string(argv[1]) == "--sem-sidechain") { gNoSc = true; ++argv; --argc; continue; }
+     if (argc > 1 && std::string(argv[1]) == "--ouvinte") { ouvinte = true; ++argv; --argc; continue; }   // formato do DJ Ouvinte (12 s antes/depois, 5 WAVs, transitions.jsonl)
+     if (argc > 1 && std::string(argv[1]) == "--ordem-bpm") { ordemBpm = true; ++argv; --argc; continue; } // ordem: sempre a de andamento mais próximo
+     break;
+diff --git a/tests/native/test_core_extra.cpp b/tests/native/test_core_extra.cpp
+--- a/tests/native/test_core_extra.cpp
++++ b/tests/native/test_core_extra.cpp
+@@ -479,6 +479,44 @@
+ }
+ 
+ // brilho do timbre: seno grave < seno agudo; faixa curta não mede
++static std::shared_ptr<djf::Track> scTrack(int sr, double sec, bool kick) {
++  auto t = std::make_shared<djf::Track>(); t->sampleRate = sr; t->frames = static_cast<int64_t>(sr * sec); t->pcm.resize(static_cast<size_t>(t->frames) * 2);
++  for (int64_t i = 0; i < t->frames; ++i) {
++    const double tt = static_cast<double>(i) / sr, ib = std::fmod(tt, 0.5);
++    const double v = kick ? 0.6 * std::exp(-ib * 20) * std::sin(2 * 3.14159265 * 55 * ib) : 0.3 * std::sin(2 * 3.14159265 * 50 * tt);
++    t->pcm[static_cast<size_t>(i * 2)] = t->pcm[static_cast<size_t>(i * 2 + 1)] = static_cast<int16_t>(v * 32767);
++  }
++  return t;
++}
++static std::vector<float> scRun(bool sc, bool muteA) {
++  const int sr = 48000; djf::Engine e(sr, 256);
++  e.loadTrack(0, scTrack(sr, 10, false)); e.loadTrack(1, scTrack(sr, 10, true));
++  e.setCrossfaderCurve(1); e.setCrossfader(0.5f); e.setMaster(0.5f);
++  if (muteA) e.setVolume(0, 0.f);
++  e.play(0); e.play(1);
++  if (sc) e.setSidechain(0, 1, 0.8f);
++  std::vector<float> a(static_cast<size_t>(sr) * 4 * 2);
++  for (int d = 0; d < sr * 4; d += 256) e.render(&a[static_cast<size_t>(d) * 2], std::min(256, sr * 4 - d));
++  return a;
++}
++static void test_sidechain() {
++  // 3.7.198: os graves de A afundam em cada bumbo de B (e não mexem sem sidechain)
++  const int sr = 48000; const auto onlyB = scRun(false, true);
++  double db[2];
++  for (int on = 0; on < 2; ++on) {
++    const auto m = scRun(on == 1, false);
++    double nk = 0, ck = 0, nf = 0, cf = 0;
++    for (int i = sr; i < sr * 4; ++i) {
++      const double ph = std::fmod(static_cast<double>(i) / sr, 0.5), v = m[static_cast<size_t>(i) * 2] - onlyB[static_cast<size_t>(i) * 2];
++      if (ph < 0.08) { nk += v * v; ++ck; } else if (ph > 0.3 && ph < 0.45) { nf += v * v; ++cf; }
++    }
++    db[on] = 20 * std::log10(std::sqrt(nk / ck) / std::sqrt(nf / cf));
++  }
++  std::printf("  sidechain: graves de A no bumbo de B %.1f dB (desligado %.1f dB)\n", db[1], db[0]);
++  CHECK(std::fabs(db[0]) < 1.0);
++  CHECK(db[1] < -6.0);
++}
++
+ static void test_phase_offbeat() {
+   // 3.7.197: música de pista com chimbal e acordes FORTES no contratempo e bumbo na batida: a fase tem que cair no bumbo
+   const int sr = 48000; const double bpm = 128.0, beat = 60.0 / bpm * sr; const int64_t n = static_cast<int64_t>(sr * 60);
+@@ -563,6 +601,7 @@
+   test_brightness();
+   test_repair();
+   test_phase_offbeat();
++  test_sidechain();
+   test_queue();
+   test_key();
+   test_resampler();
