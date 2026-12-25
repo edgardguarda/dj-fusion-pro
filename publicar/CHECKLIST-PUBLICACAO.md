@@ -13,7 +13,7 @@ Eu (Claude) NÃO publico na Play Store. Tudo abaixo que depende de conta, docume
 2. Criar o app: nome do pacote `br.com.edgardguarda.djstudio`, app (não jogo), gratuito com compras no app. Play App Signing ligado.
 3. Gerar sua chave de envio NOVA (guia em `docs/ASSINATURA_PASSO_A_PASSO.md`, passo 3). A `assinatura-edgard.p12` do repositório está pública e NÃO pode ser usada. Guarde arquivo e senha em 2 lugares.
 4. Segredos do GitHub (Settings › Secrets › Actions): `DJ_UPLOAD_KEYSTORE_B64`, `DJ_UPLOAD_PASS`, `DJ_UPLOAD_ALIAS`, `DJ_CERT_SHA256` (esse depois do passo 7).
-5. Criar a assinatura `premium_mensal` (R$ 19,90, teste grátis 3 dias).
+5. Criar a assinatura `premium_mensal` com DOIS planos base: `mensal` (P1M, R$ 19,90) e `anual` (P1Y, sugestão R$ 149,00), cada um com oferta de teste grátis de 7 dias para novos clientes. O app mostra os dois sozinho, com a economia do anual. (Ver `DIVULGACAO.md`.)
 6. Rodar o workflow "Gerar pacote para a Play Store", baixar o .aab e enviar em **Teste interno**.
 7. Copiar o SHA-256 do certificado de assinatura do app (Play Console › Integridade do app) para `DJ_CERT_SHA256` e gerar de novo (senão o app em teste mostra "instale a versão oficial").
 8. Testes de licença: adicionar seu Gmail e fazer a compra de teste (assinar, cancelar, abrir sem internet).

@@ -100,7 +100,52 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
-## 3.7.201 (LOCAL, NÃO enviada): grade pela rede, loop de saída, corte no "1", equalizador gráfico, Compartilhar/Abrir com, relógio MIDI
+## 3.7.204 (LOCAL, NÃO enviada): corrige o fechamento ao abrir da 3.7.201
+- O CI da 3.7.201 (commit 74c9a9d) terminou "success" mas o APK FECHAVA AO ABRIR: NullPointerException em AppViewModel.kt:2854.
+  A 1ª volta do laço `startPolling()` roda ainda dentro do construtor (Main.immediate) e lia `_midiClock`, declarada depois.
+  O EG SYNC (3.7.202) tinha o mesmo risco (`egSyncTick` lê `_egMode`). Correção: os dois só entram com `tick > 2`.
+- Teste novo `InitOrderTest` lê o código-fonte e falha se uma propriedade declarada depois de `startPolling()` for lida no laço sem
+  `tick > ` na linha (conferido: falha no código da 3.7.201 e passa no corrigido).
+- LIÇÃO para conferir CI: "success" não basta; exigir a linha `RESUMO falhas=0` e nenhuma `FALHA APK FINAL`.
+
+## 3.7.203 (LOCAL, NÃO enviada): proteção de celular fraco, MODO FÁCIL, versão grátis + plano anual, traduções, loja
+- **Proteção de celular fraco:** `audio_host.h` mede a carga do áudio (tempo de cálculo / duração do bloco, média de ~50 blocos) e soma
+  as falhas (underruns); JNI `nativeAudioLoad`/`nativeXRuns`. `AppViewModel.perfGuard()` (a cada ~1 s, dentro do audioWatchdog): 3 falhas
+  em 10 s ou carga > 85% por 5 s → desliga um por vez, com 20 s entre eles: VOCODER → MULTIBANDA → latência SEGURA; avisa e registra.
+  Carga, pico, falhas e ações entram no RELATÓRIO.
+- **MODO FÁCIL** (`easyMode`, pref `modoFacil`): esconde ONDAS, EFEITOS e SAMPLERS (abas, abas do tablet em pé e menu do retrato).
+  Começa ligado só em instalação nova da versão da loja (`LICENSE_ENFORCED && firstInstallTime == lastUpdateTime`); quem atualiza e os
+  testes automáticos ficam no completo. Troca em AJUSTES › TELA › MODO DO APP.
+- **Versão grátis:** `LicenseLogic.access()` (FULL/FREE/BLOCKED); "CONTINUAR GRÁTIS" no paywall (também quando está sem internet);
+  `LicenseManager.useFree()` (pref `gratis`). Na grátis: sem stems (separação não roda), sem GRAVAR, sem EG SYNC; tocar neles abre o
+  paywall por cima (`PaywallOverlay`, VOLTAR À VERSÃO GRÁTIS). Botão ASSINAR na barra de cima. Cópia adulterada continua bloqueada.
+- **Planos:** o produto `premium_mensal` pode ter vários planos base (mensal, anual...); o paywall lista cada um com preço, dias grátis e
+  economia em relação ao mensal (`LicenseLogic.months/planLabel/savingPct`). `buy(activity, basePlanId)`.
+- **Paywall traduzido** (tirado o Text do Material) + 91 textos que estavam sem tradução + 25 modelos de frase com números (templates.tsv).
+- Privacidade no app e em `publicar/` atualizada (BAIXAR DE LINK, nuvem, EG SYNC, assinatura); termos com versão grátis/anual;
+  `publicar/FICHA-DA-LOJA.md` nova (nome, descrições pt/en), `publicar/DIVULGACAO.md` (vídeo 30 s, série, convite de testadores, preços).
+  Botões AVALIAR NA PLAY STORE e MINHA ASSINATURA/VER PLANOS em AJUSTES › SOBRE.
+- Testes: LicenseFreeTest (3) + os anteriores, rodados aqui com kotlinc (22 OK). `audio_host.h` não compila aqui (Oboe só no CI).
+- NÃO testado em aparelho: proteção de celular fraco, paywall com planos (precisa da Play Console), modo fácil numa instalação nova.
+
+## 3.7.202 (LOCAL, NÃO enviada): key-lock por vocoder como padrão, EG SYNC pelo Wi-Fi, baixar músicas de link e da nuvem
+- **Key-lock:** medido no laboratório (`tests/lab/keylock_bench.cpp` + `keylock_eval.py`, 20 músicas, 0,92x e 1,08x): o vocoder de fase
+  ficou mais fiel que o WSOLA em 20/20 (espectro 0,68–0,81 dB contra 1,16–1,18; ataques 0,015–0,026 contra 0,115–0,140). Virou padrão:
+  `pvOn_{true}` no motor, preferência nova `vocoder2` (padrão ligado), CONFIGURAÇÃO RECOMENDADA liga. Custo 3x o do WSOLA.
+- **EG SYNC** (`sync/EgSync.kt`, `sync/SyncMath.kt`): protocolo próprio UDP porta 20809. Líder anuncia por difusão 4x/s; seguidor
+  pergunta 5x/s e estima o relógio do líder pela resposta de menor ida e volta (como NTP); cada aparelho desconta o próprio atraso de saída.
+  No seguidor, o deck que manda acompanha andamento (dobro/metade) e fase com o mesmo controle do SYNC entre decks (ajuste de até 3,5%,
+  salto se errar mais de 0,08 batida por 1,5 s) + AJUSTE manual ±100 ms. Painel na tela MIDI. Permissões CHANGE_WIFI_MULTICAST_STATE e
+  ACCESS_WIFI_STATE. Testado aqui com o código real em duas redes isoladas (namespaces Linux): erro do relógio < 0,2 ms; sem atraso de
+  rede simulado (o kernel daqui não tem netem). Não fala com o Ableton Link nem com outros apps. Só roda com o app na frente.
+- **Músicas da nuvem e de link** (`data/LinkImport.kt`): IMPORTAR com arquivos do Google Drive/OneDrive/Dropbox (provedor que não é
+  local) faz cópia em "Musicas da nuvem" para tocar sem internet. BAIXAR DE LINK na biblioteca: Google Drive (vira
+  drive.usercontent.google.com/download…&confirm=t), Dropbox (dl=1) ou link https direto; reconhece o tipo pelos primeiros bytes,
+  recusa página HTML, limite 400 MB, salva em "Musicas baixadas". Recusa YouTube, Spotify, SoundCloud, Deezer, redes sociais etc.
+- Testes: SyncTest (5), LinkImportTest (6) — rodados aqui com kotlinc 2.0.21 + JUnit (11 OK). Traduções: 31 textos x 6 idiomas.
+- NÃO testado em aparelho: som do vocoder, EG SYNC entre POCO e tablet, download real do Drive/Dropbox.
+
+## 3.7.201 (enviada 25/12, commit 74c9a9d): grade pela rede, loop de saída, corte no "1", equalizador gráfico, Compartilhar/Abrir com, relógio MIDI
 
 Pedido do dono (25/12 00:46): itens 1, 2 e 4 da lista de melhorias + "melhorar áudio/mixagem/sistema inteligente", "bom equalizador",
 "possibilidade de 4 [decks]", "integração com outros apps, drivers".

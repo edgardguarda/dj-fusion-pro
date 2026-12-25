@@ -1,0 +1,64 @@
+diff --git a/app/src/test/java/app/djfusion/InitOrderTest.kt b/app/src/test/java/app/djfusion/InitOrderTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/InitOrderTest.kt
+@@ -0,0 +1,39 @@
++package app.djfusion
++
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++
++/**
++ * 3.7.204: a 1ª volta do laço de leitura (startPolling) roda ainda dentro do construtor do AppViewModel. Uma propriedade declarada
++ * DEPOIS da chamada startPolling() ainda é nula nessa hora; lê-la ali fecha o app ao abrir (aconteceu na 3.7.201 com o relógio MIDI).
++ * Este teste lê o código-fonte e exige que toda propriedade assim, usada no laço, esteja numa linha protegida por "tick > ".
++ */
++class InitOrderTest {
++    private fun source(): File? = listOf(
++        "src/main/java/app/djfusion/ui/AppViewModel.kt",
++        "app/src/main/java/app/djfusion/ui/AppViewModel.kt",
++    ).map { File(it) }.firstOrNull { it.exists() }
++
++    @Test fun propriedadeDeclaradaDepoisNaoEhLidaNaPrimeiraVolta() {
++        val f = source() ?: return          // sem o código-fonte à mão (outro diretório de trabalho): nada a conferir
++        val lines = f.readLines()
++        val call = lines.indexOfFirst { it.trim() == "startPolling()" }
++        val start = lines.indexOfFirst { it.contains("private fun startPolling()") }
++        assertTrue("startPolling não encontrado", call >= 0 && start >= 0)
++        val end = (start until lines.size).first { lines[it].contains("delay(33)") }
++        val decl = HashMap<String, Int>()
++        val rx = Regex("""^    (?:private |internal |@Volatile )*(?:val|var) (\w+)""")
++        lines.forEachIndexed { i, l -> rx.find(l)?.let { decl.putIfAbsent(it.groupValues[1], i) } }
++        val bad = ArrayList<String>()
++        for (i in start until end) {
++            val l = lines[i]
++            for (m in Regex("""\b(_?\w+)\b""").findAll(l)) {
++                val n = m.groupValues[1]
++                val d = decl[n] ?: continue
++                if (d > call && !l.contains("tick > ")) bad.add("linha ${i + 1}: '$n' (declarada na linha ${d + 1}, depois de startPolling() na ${call + 1})")
++            }
++        }
++        assertTrue("Lido no 1º ciclo antes de existir:\n" + bad.joinToString("\n"), bad.isEmpty())
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2927,12 +2927,14 @@
+                 if (tick % 6 == 3) silenceGuardTick()
+                 if (tick % 30 == 11) audioWatchdog()
+                 if (tick > 10 && tick % 4 == 1) syncLeds()   // LEDs da controladora (depois de tudo iniciado)
+-                if (_midiClock.value && tick % 4 == 2) {      // relógio MIDI segue o deck que manda
++                // 3.7.204: a 1ª volta deste laço roda ainda dentro do construtor (Main.immediate), antes de as propriedades
++                // declaradas mais abaixo existirem; por isso o relógio MIDI e o EG SYNC só entram a partir da 3ª volta
++                if (tick > 2 && tick % 4 == 2 && _midiClock.value) {      // relógio MIDI segue o deck que manda
+                     val ld = leadDeck()
+                     val x = ld?.let { _decks.value[it] }
+                     midi.clockTempo(x?.playedBpm ?: 0.0, x != null && x.playing && x.bpm > 0.0)
+                 }
+-                egSyncTick(tick)
++                if (tick > 2) egSyncTick(tick)
+                 if (++tick % 30 == 0) launch(Dispatchers.Default) { NativeEngine.nativeCollectGarbage() }
+                 delay(33)
+             }
