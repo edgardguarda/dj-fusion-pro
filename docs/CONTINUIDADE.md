@@ -100,6 +100,18 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.205 (LOCAL, NÃO enviada): corrige a compilação da 3.7.204
+- CI da 3.7.204 (commit e894f26) FALHOU na compilação: dentro dos inicializadores do AppViewModel, `app` é o parâmetro do construtor
+  (Application) e esconde o pacote `app.djfusion`; `app.djfusion.license.LicenseUi(...)`, `lazy { app.djfusion.sync.EgSync(app) }` não
+  compilam, e em funções `app.packageManager` não existe. Correção: importações (LicenseUi, Verdict, EgSync, SyncMath, LinkImport) e
+  `getApplication<Application>()`. Teste novo em `InitOrderTest` acusa `app.djfusion.` em inicializador (conferido nos dois sentidos).
+- **COMPILAR AQUI ANTES DE ENVIAR (novo):** a sessão alcança dl.google.com e services.gradle.org. SDK em /opt/android/sdk
+  (cmdline-tools, platforms;android-36, build-tools;35.0.0; o Gradle baixou sozinho NDK 27.0.12077973 e CMake 3.22.1).
+  Copiar a árvore para /tmp/gb (para não sujar /tmp/s112 com build/ e local.properties), `echo sdk.dir=/opt/android/sdk > local.properties`,
+  `ANDROID_HOME=/opt/android/sdk ./gradlew --no-daemon -q :app:compileDebugKotlin -x externalNativeBuildDebug` (~5 min),
+  `:app:testDebugUnitTest -x externalNativeBuildDebug` e `:app:assembleDebug` (~7 min com C++). 3.7.205: Kotlin OK, 124 testes OK,
+  APK de depuração montado com libdjfusion.so (audio_host.h compilou). Sem /dev/kvm: o emulador só roda no CI.
+
 ## 3.7.204 (LOCAL, NÃO enviada): corrige o fechamento ao abrir da 3.7.201
 - O CI da 3.7.201 (commit 74c9a9d) terminou "success" mas o APK FECHAVA AO ABRIR: NullPointerException em AppViewModel.kt:2854.
   A 1ª volta do laço `startPolling()` roda ainda dentro do construtor (Main.immediate) e lia `_midiClock`, declarada depois.

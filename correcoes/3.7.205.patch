@@ -1,0 +1,145 @@
+diff --git a/app/src/test/java/app/djfusion/InitOrderTest.kt b/app/src/test/java/app/djfusion/InitOrderTest.kt
+--- a/app/src/test/java/app/djfusion/InitOrderTest.kt
++++ b/app/src/test/java/app/djfusion/InitOrderTest.kt
+@@ -36,4 +36,16 @@
+         }
+         assertTrue("Lido no 1º ciclo antes de existir:\n" + bad.joinToString("\n"), bad.isEmpty())
+     }
++
++    /**
++     * 3.7.204: dentro dos inicializadores do AppViewModel, "app" é o parâmetro do construtor (Application) e esconde o pacote
++     * app.djfusion; "app.djfusion.X" ali não compila (aconteceu no CI da 3.7.204). Nas funções é o contrário: "app." é o pacote.
++     */
++    @Test fun inicializadorNaoUsaNomeCompletoDoPacote() {
++        val f = source() ?: return
++        val bad = f.readLines().withIndex().filter { (_, l) ->
++            Regex("""^    (?:private |internal |@Volatile )*(?:val|var) """).containsMatchIn(l) && l.contains("app.djfusion.")
++        }.map { (i, l) -> "linha ${i + 1}: ${l.trim().take(90)}" }
++        assertTrue("Use importação em vez de app.djfusion.* nos inicializadores:\n" + bad.joinToString("\n"), bad.isEmpty())
++    }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -1,6 +1,11 @@
+ package app.djfusion.ui
+ 
+ import app.djfusion.ErrorLog
++import app.djfusion.data.LinkImport
++import app.djfusion.license.LicenseUi
++import app.djfusion.license.Verdict
++import app.djfusion.sync.EgSync
++import app.djfusion.sync.SyncMath
+ 
+ import android.app.Application
+ import android.content.Intent
+@@ -440,7 +445,7 @@
+             if (_egMode.value != 0) setEgMode(0)
+         }
+     }
+-    val licenseUi = MutableStateFlow(app.djfusion.license.LicenseUi(app.djfusion.license.Verdict.LIBERADO))
++    val licenseUi = MutableStateFlow(LicenseUi(Verdict.LIBERADO))
+     var licenseBuy: ((String?) -> Unit)? = null
+     var licenseManage: (() -> Unit)? = null
+     var licenseCheck: (() -> Unit)? = null
+@@ -4650,7 +4655,8 @@
+ 
+     /** Instalação nova (não é atualização): começa no MODO FÁCIL. Quem já usava o app continua no modo completo. */
+     private fun freshInstall(): Boolean = runCatching {
+-        val pi = app.packageManager.getPackageInfo(app.packageName, 0)
++        val a = getApplication<Application>()
++        val pi = a.packageManager.getPackageInfo(a.packageName, 0)
+         pi.firstInstallTime == pi.lastUpdateTime
+     }.getOrDefault(false)
+     // só na versão da loja (nos testes automáticos e na versão de teste começa no completo, como o tutorial)
+@@ -4665,7 +4671,8 @@
+ 
+     // ------------------------------------------------------------------ EG SYNC: sincronia entre aparelhos pelo Wi-Fi (3.7.202)
+ 
+-    val egSync by lazy { app.djfusion.sync.EgSync(app) }
++    // atenção: dentro dos inicializadores, "app" é o parâmetro do construtor (Application) e esconde o pacote app.djfusion — use importações
++    val egSync: EgSync by lazy { EgSync(getApplication<Application>()) }
+     private val _egMode = MutableStateFlow(0)
+     /** 0 = desligado, 1 = LÍDER (os outros seguem este aparelho), 2 = SEGUIR (este aparelho segue o líder). Começa sempre desligado. */
+     val egMode: StateFlow<Int> = _egMode.asStateFlow()
+@@ -4684,8 +4691,8 @@
+         val mode = m.coerceIn(0, 2)
+         if (mode != 0 && !requirePro("EG SYNC")) return
+         _egMode.value = mode
+-        egSync.start(when (mode) { 1 -> app.djfusion.sync.EgSync.Mode.LEADER; 2 -> app.djfusion.sync.EgSync.Mode.FOLLOWER; else -> app.djfusion.sync.EgSync.Mode.OFF })
+-        if (mode != 0 && egSync.mode == app.djfusion.sync.EgSync.Mode.OFF) {
++        egSync.start(when (mode) { 1 -> EgSync.Mode.LEADER; 2 -> EgSync.Mode.FOLLOWER; else -> EgSync.Mode.OFF })
++        if (mode != 0 && egSync.mode == EgSync.Mode.OFF) {
+             _egMode.value = 0
+             say("EG SYNC: não foi possível abrir a rede (outro app pode estar usando a porta 20809).")
+             return
+@@ -4727,7 +4734,7 @@
+             val ld = leadDeck()
+             val d = ld?.let { _decks.value[it] }
+             val beats = ld?.let { egAudibleBeats(it, now) }
+-            egSync.leaderState = if (d != null && beats != null) app.djfusion.sync.EgSync.LeaderState(d.playedBpm, beats, now, d.playing)
++            egSync.leaderState = if (d != null && beats != null) EgSync.LeaderState(d.playedBpm, beats, now, d.playing)
+                 else egSync.leaderState?.copy(playing = false)
+             if (tick % 15 == 0) {
+                 val n = egSync.followers
+@@ -4749,14 +4756,14 @@
+         val me = _decks.value[ld]
+         if (!me.playing || !me.hasBpm || me.syncLock || me.reverse || bending[ld] || slipFrom[ld] != null || me.rollBeats > 0f) return
+         if (ld != egDeck) { egDeck = ld; egBigErrSince = 0L; egSent = 0f }
+-        val k = app.djfusion.sync.SyncMath.bestMultiple(me.bpm, r.bpm)
++        val k = SyncMath.bestMultiple(me.bpm, r.bpm)
+         val target = (r.bpm / (me.bpm * k)).toFloat()
+         if (target !in 0.5f..1.5f) return
+         if (kotlin.math.abs(target - me.rate) > 1e-4f) setDeck(ld) { it.copy(rate = target) }
+         val local = egAudibleBeats(ld, now) ?: return
+         val beatSec = 60.0 / r.bpm
+         val remote = r.beatsAt(now) - _egOffsetMs.value / 1000.0 / beatSec
+-        val err = app.djfusion.sync.SyncMath.phaseError(local, remote, k)
++        val err = SyncMath.phaseError(local, remote, k)
+         val adj = if (kotlin.math.abs(err) < 0.004) 0.0 else (err * beatSec * 1.2).coerceIn(-0.035, 0.035)
+         val nowMs = android.os.SystemClock.elapsedRealtime()
+         if (kotlin.math.abs(err) > 0.08) {
+@@ -4822,9 +4829,9 @@
+      * e importa. Recusa streaming e redes sociais. Limite de 400 MB por arquivo.
+      */
+     fun downloadLink(text: String) {
+-        val plan = app.djfusion.data.LinkImport.plan(text)
+-        if (plan is app.djfusion.data.LinkImport.Plan.Refuse) { say(plan.reason); return }
+-        val url = (plan as app.djfusion.data.LinkImport.Plan.Download).url
++        val plan = LinkImport.plan(text)
++        if (plan is LinkImport.Plan.Refuse) { say(plan.reason); return }
++        val url = (plan as LinkImport.Plan.Download).url
+         if (_linkBusy.value) { say("Já tem um download em andamento."); return }
+         _linkBusy.value = true
+         say("Baixando de ${plan.source}…")
+@@ -4870,7 +4877,7 @@
+                             val n = inp.read(buf)
+                             if (n < 0) break
+                             if (headN < head.size) { val c = minOf(n, head.size - headN); System.arraycopy(buf, 0, head, headN, c); headN += c }
+-                            if (headN >= 64 && got == 0L && app.djfusion.data.LinkImport.sniff(head, headN) == "html")
++                            if (headN >= 64 && got == 0L && LinkImport.sniff(head, headN) == "html")
+                                 throw java.io.IOException("o link abre uma página, não um arquivo de música (no Google Drive, compartilhe como \"Qualquer pessoa com o link\")")
+                             out.write(buf, 0, n)
+                             got += n
+@@ -4883,10 +4890,10 @@
+                         }
+                     }
+                 }
+-                val kind = app.djfusion.data.LinkImport.sniff(head, headN)
++                val kind = LinkImport.sniff(head, headN)
+                 if (kind == "html") throw java.io.IOException("o link abre uma página, não um arquivo de música")
+                 if (kind == "") throw java.io.IOException("o arquivo baixado não é MP3, FLAC, WAV, M4A nem OGG")
+-                val name = app.djfusion.data.LinkImport.fileName(conn.getHeaderField("Content-Disposition"), u.toString(), kind)
++                val name = LinkImport.fileName(conn.getHeaderField("Content-Disposition"), u.toString(), kind)
+                 var f = java.io.File(dir, name)
+                 var i = 2
+                 while (f.exists()) { f = java.io.File(dir, name.substringBeforeLast('.') + " ($i)." + name.substringAfterLast('.')); i++ }
+@@ -4906,7 +4913,7 @@
+     fun importUris(uris: List<Uri>) {
+         if (uris.isEmpty()) return
+         // arquivos da nuvem (Google Drive, OneDrive, Dropbox...) ganham cópia no aparelho: tocam sem internet na festa
+-        val (local, cloud) = uris.partition { app.djfusion.data.LinkImport.isLocalProvider(it.scheme, it.authority) }
++        val (local, cloud) = uris.partition { LinkImport.isLocalProvider(it.scheme, it.authority) }
+         say(if (cloud.isEmpty()) "Importando ${uris.size} arquivo(s)…" else "Copiando ${cloud.size} música(s) da nuvem para o aparelho…")
+         viewModelScope.launch(Dispatchers.IO) {
+             val copies = if (cloud.isEmpty()) emptyList() else copyLocal(cloud, "Musicas da nuvem")
