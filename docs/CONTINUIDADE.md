@@ -100,6 +100,29 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
+## 3.7.201 (LOCAL, NÃO enviada): grade pela rede, loop de saída, corte no "1", equalizador gráfico, Compartilhar/Abrir com, relógio MIDI
+
+Pedido do dono (25/12 00:46): itens 1, 2 e 4 da lista de melhorias + "melhorar áudio/mixagem/sistema inteligente", "bom equalizador",
+"possibilidade de 4 [decks]", "integração com outros apps, drivers".
+- **Grade (AppViewModel.analyzeGrid)**: com a rede Beat This baixada, mesmo abaixo de 0,6 de confiança (≥ 0,3), se ela concorda no andamento
+  (≤ 1%) e discorda da fase em ≥ 1/4 de batida, vale a fase dela. Medido (madmom, música inteira): s18 clássica -230 ms → rede +6 ms;
+  nas outras com grade da rede, a diferença entre as duas é ≤ 20 ms (fica a clássica). s12: a rede não gera grade — segue errada.
+- **Loop de saída (AutoDj.mix)**: se a que sai não tem batidas até o fim musical para a mixagem inteira, loop das últimas 16 (ou 8) batidas
+  cheias até o fim da mixagem; desliga no fim. `vm.autoLoop/autoLoopOff`.
+- **Andamento incompatível**: alterna ECO e CORTE seco no "1" (antes só ECO; o `.let` final já convertia FILTER/WASH em ECO).
+- Energia da noite: JÁ EXISTIA (modo NOITE PROFISSIONAL, padrão). 4 decks: JÁ EXISTIAM (A/B na frente, C/D atrás, botão A⇄C / B⇄D).
+- **Equalizador gráfico do som geral**: 10 bandas (31 Hz–16 kHz, pico RBJ Q 1,41, ±12 dB) no motor antes do limitador (só as músicas);
+  `setGraphicEq`, JNI `nativeSetGraphicEq`, prefs `geq0..9`, painel em AJUSTES › SOM com 8 predefinições (GEQ_PRESETS). Teste nativo:
+  +12,0 dB em 62 Hz, +0,0 dB em 1 kHz.
+- **Integração**: receber músicas de outros apps (SEND / SEND_MULTIPLE / VIEW audio/*): `MainActivity.handleShared` + `vm.importShared`
+  copia para "Musicas recebidas" (permissão temporária) e importa. **Relógio MIDI de saída** (MidiHub.setClock/clockTempo, thread de
+  prioridade máxima, 24 PPQN + START/STOP) seguindo o deck que manda; painel em CONTROLADORA. Traduções nos 6 idiomas.
+- **Laboratório (20 músicas do dono)**: grade pela rede (v4) 76,1 → 78,7 (t11 43,5→77,5, t12 45→62,5). Estilo STEMS medido pela 1ª vez com
+  stems HTDemucs (v5): 65,6 — a bateria de B trazia o BUMBO (grave) e os dois bumbos batiam juntos (graves juntos 10,2 batidas). Correção:
+  `stemFrame` também troca os graves do EQ (bumbo de B sem grave na fase 1; `bassKnobs` de potência constante na troca) → v6 77,2
+  (graves juntos 0,3). Laboratório: `--rede`, `--stems`, `--estilo-stems`, `--stems-antiga`.
+- NÃO adotado: Ableton Link (licença do SDK: GPL ou acordo com a Ableton). NADA testado em aparelho (relógio MIDI e Compartilhar
+  dependem de outro app/aparelho para conferir).
 ## 3.7.200 (LOCAL, NÃO enviada): o que faltava da especificação — presença, pico verdadeiro, PONTE
 
 - **Sidechain de presença (voz, 2–4 kHz)** no mesmo `setSidechain`: o motor segue a faixa de 2 a 4 kHz da que entra (passa-alta 2 kHz +

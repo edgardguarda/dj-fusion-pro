@@ -1,0 +1,917 @@
+diff --git a/app/src/test/java/app/djfusion/MixRulesTest.kt b/app/src/test/java/app/djfusion/MixRulesTest.kt
+--- a/app/src/test/java/app/djfusion/MixRulesTest.kt
++++ b/app/src/test/java/app/djfusion/MixRulesTest.kt
+@@ -183,17 +183,20 @@
+                 // nunca duas vozes ao mesmo tempo (sobreposição zero) e nunca dois baixos cheios
+                 assertTrue("$beats/$t vozes juntas", !(f.aVoc > 0.001f && f.bVoc > 0.001f))
+                 assertTrue("$beats/$t baixos juntos", !(f.aBass > 0.6f && f.bBass > 0.6f))
++                assertTrue("$beats/$t graves do EQ juntos", !(f.aLowEq > 0.47f && f.bLowEq > 0.47f))
+                 if (t < sb) {   // fase 1: de B só a bateria, com passa-alta suave
+                     assertEquals(1, f.phase)
+                     assertEquals(0f, f.bVoc, 0f); assertEquals(0f, f.bBass, 0f); assertEquals(0f, f.bMel, 0f)
+                     assertEquals(1f, f.bDrums, 0f); assertEquals(0.6f, f.bFilter, 0.001f)
+                     assertEquals(1f, f.aBass, 0f); assertEquals(1f, f.aVoc, 0f)
++                    assertEquals(0f, f.bLowEq, 0f); assertEquals(0.5f, f.aLowEq, 0f)   // bumbo de B sem grave
+                 }
+                 t += 0.25
+             }
+             val fim = MixRules.stemFrame(beats.toDouble(), beats, sb, vi)
+             assertEquals(1f, fim.xf, 0.001f); assertEquals(1f, fim.bVoc, 0f); assertEquals(1f, fim.bBass, 0f); assertEquals(1f, fim.bMel, 0f)
+             assertEquals(0f, fim.aVoc, 0f); assertEquals(0.5f, fim.bFilter, 0.001f); assertTrue(fim.aEcho)
++            assertEquals(0f, fim.aLowEq, 0f); assertEquals(0.5f, fim.bLowEq, 0f)
+             // troca de baixo em 1 batida, no início da frase
+             assertEquals(1f, MixRules.stemFrame(sb, beats, sb, vi).aBass, 0.001f)
+             assertEquals(0f, MixRules.stemFrame(sb + 1.0, beats, sb, vi).aBass, 0.001f)
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -32,6 +32,18 @@
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
++            <!-- receber músicas de outros apps: "Compartilhar" e "Abrir com" (gerenciador de arquivos, WhatsApp, Drive...) -->
++            <intent-filter>
++                <action android:name="android.intent.action.SEND" />
++                <action android:name="android.intent.action.SEND_MULTIPLE" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <data android:mimeType="audio/*" />
++            </intent-filter>
++            <intent-filter>
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <data android:mimeType="audio/*" />
++            </intent-filter>
+         </activity>
+     </application>
+ </manifest>
+diff --git a/app/src/main/java/app/djfusion/MainActivity.kt b/app/src/main/java/app/djfusion/MainActivity.kt
+--- a/app/src/main/java/app/djfusion/MainActivity.kt
++++ b/app/src/main/java/app/djfusion/MainActivity.kt
+@@ -74,6 +74,30 @@
+         }
+     }
+ 
++    /** Músicas recebidas de outro app ("Compartilhar" / "Abrir com"). */
++    private fun handleShared(i: android.content.Intent?) {
++        if (i == null) return
++        val uris = ArrayList<android.net.Uri>()
++        when (i.action) {
++            android.content.Intent.ACTION_SEND -> {
++                @Suppress("DEPRECATION")
++                (i.getParcelableExtra<android.os.Parcelable>(android.content.Intent.EXTRA_STREAM) as? android.net.Uri)?.let { uris.add(it) }
++            }
++            android.content.Intent.ACTION_SEND_MULTIPLE -> {
++                @Suppress("DEPRECATION")
++                i.getParcelableArrayListExtra<android.os.Parcelable>(android.content.Intent.EXTRA_STREAM)?.forEach { (it as? android.net.Uri)?.let(uris::add) }
++            }
++            android.content.Intent.ACTION_VIEW -> i.data?.let { uris.add(it) }
++        }
++        if (uris.isNotEmpty()) viewModel.importShared(uris)
++    }
++
++    override fun onNewIntent(intent: android.content.Intent) {
++        super.onNewIntent(intent)
++        setIntent(intent)
++        handleShared(intent)
++    }
++
+     override fun onCreate(savedInstanceState: Bundle?) {
+         SessionLog.init(this)
+         ErrorLog.installCrashHandler(this)
+@@ -83,6 +107,7 @@
+         viewModel.micPermissionRequester = { micPermission.launch(android.Manifest.permission.RECORD_AUDIO) }
+         viewModel.updateInstaller = { runCatching { updates.completeUpdate() } }
+         if (savedInstanceState == null) checkPlayUpdate(manual = false)
++        if (savedInstanceState == null) handleShared(intent)
+         // Tela cheia: barras do sistema escondidas (aparecem com um deslize na borda).
+         WindowCompat.setDecorFitsSystemWindows(window, false)
+         hideSystemBars()
+diff --git a/app/src/main/java/app/djfusion/ui/MixRules.kt b/app/src/main/java/app/djfusion/ui/MixRules.kt
+--- a/app/src/main/java/app/djfusion/ui/MixRules.kt
++++ b/app/src/main/java/app/djfusion/ui/MixRules.kt
+@@ -165,6 +165,9 @@
+         val bVoc: Float, val bDrums: Float, val bBass: Float, val bMel: Float,
+         val bFilter: Float,
+         val aEcho: Boolean,
++        /** Botões de GRAVES do EQ (0,5 neutro, 0 corta): na fase 1 o bumbo de B entra sem grave; na troca os graves passam de A para B. */
++        val aLowEq: Float = 0.5f,
++        val bLowEq: Float = 0.5f,
+     )
+ 
+     /**
+@@ -187,11 +190,15 @@
+         val bFilter = 0.6 - 0.1 * ramp(tb, sb, sb + 1.0)
+         val xf = if (tb < vi) 0.5 * ramp(tb, 0.0, minOf(8.0, sb)) else 0.5 + 0.5 * ramp(tb, vi, beats - 1.0)
+         val aDrums = 1.0 - ramp(tb, vi, beats.toDouble())
++        // 3.7.201 (laboratório com stems reais): a bateria de B traz o BUMBO, que também é grave — com só o baixo trocando, os dois
++        // bumbos batiam juntos (23 batidas de graves sobrepostos medidas). Os graves do EQ trocam junto, de potência constante.
++        val (aLow, bLow) = bassKnobs(bassSw.toFloat())
+         return StemFrame(
+             phase, xf.toFloat(),
+             aVoc.toFloat(), aDrums.toFloat(), (1.0 - bassSw).toFloat(), 1f,
+             bVoc.toFloat(), 1f, bassSw.toFloat(), bMel.toFloat(),
+             bFilter.toFloat(), tb >= beats - 4.0,
++            aLow, bLow,
+         )
+     }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -86,6 +86,7 @@
+             }
+             else -> Column(Modifier.weight(1f).fillMaxHeight().scrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                 OptionsPanel(vm)
++                MidiClockPanel(vm)
+             }
+         }
+     }
+@@ -267,6 +268,23 @@
+     }
+ }
+ 
++/** Relógio MIDI de saída (3.7.201): baterias eletrônicas, sintetizadores e outros apps seguem o andamento do deck que manda. */
++@Composable
++private fun MidiClockPanel(vm: AppViewModel) {
++    val on by vm.midiClock.collectAsStateWithLifecycle()
++    Panel("RELÓGIO MIDI (SAÍDA)") {
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(44.dp)) {
++            MetalButton("Relógio MIDI ligado", { if (!on) vm.setMidiClock(true) }, led = Metal.Success, ledOn = on, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                Text("RELÓGIO LIGADO", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++            }
++            MetalButton("Relógio MIDI desligado", { if (on) vm.setMidiClock(false) }, led = Metal.Success, ledOn = !on, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                Text("RELÓGIO DESLIGADO", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++            }
++        }
++        Text("Ligado, o app manda 24 pulsos por batida e START/STOP pela saída MIDI (cabo USB ou Bluetooth MIDI): baterias eletrônicas, sintetizadores, luzes e apps de música seguem o andamento do deck que está tocando.", color = Metal.TextMuted, fontSize = 11.sp)
++    }
++}
++
+ @Composable
+ private fun OptionsPanel(vm: AppViewModel) {
+     Panel("OPÇÕES DA CONTROLADORA") {
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -25,6 +25,8 @@
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.layout.layout
++import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+@@ -75,7 +77,7 @@
+             verticalArrangement = Arrangement.spacedBy(10.dp),
+         ) {
+             when (section) {
+-                0 -> { SoundTargetPanel(vm); OutputPanel(vm); LatencyPanel(vm) }
++                0 -> { SoundTargetPanel(vm); GraphicEqPanel(vm); OutputPanel(vm); LatencyPanel(vm) }
+                 1 -> { MixPanel(vm); PitchPanel(vm); QuantizePanel(vm) }
+                 2 -> { StemsAiPanel(vm); StemsPanel(vm) }
+                 3 -> { SkinPanel(vm); WavePanel() }
+@@ -987,3 +989,36 @@
+     "EFEITOS VISUAIS: telas com luzes, ondas e skins animados podem incomodar pessoas sensíveis a luz piscando. Se sentir mal-estar, desligue os efeitos em Ajustes › Aparência e procure orientação médica.",
+     "PRIVACIDADE: suas músicas, gravações e ajustes ficam no seu aparelho. O app não tem conta nem anúncios. A internet é usada apenas para a verificação de atualização e, se você pedir, para baixar modelos opcionais. Você pode apagar os dados do app a qualquer momento pelas configurações do Android.",
+ )
++
++/** Equalizador gráfico do som geral (3.7.201): 10 bandas de -12 a +12 dB, com predefinições. */
++@Composable
++private fun GraphicEqPanel(vm: AppViewModel) {
++    val g by vm.geq.collectAsStateWithLifecycle()
++    val labels = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
++    Panel("EQUALIZADOR DO SOM GERAL") {
++        val cur = GEQ_PRESETS.indexOfFirst { it.second == g }
++        ChoiceRow(GEQ_PRESETS.map { it.first to "Equalizador ${it.first}" }, cur) { vm.setGeqPreset(it) }
++        Row(Modifier.fillMaxWidth().height(190.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
++            for (i in 0 until 10) {
++                Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
++                    Text((if (g[i] > 0f) "+" else "") + (if (g[i] % 1f == 0f) "${g[i].toInt()}" else "${g[i]}"), color = Metal.Text, fontSize = 10.sp, maxLines = 1)
++                    // barra vertical: arraste para cima/baixo (o controle é girado 90 graus)
++                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
++                        androidx.compose.material3.Slider(
++                            value = g[i], onValueChange = { vm.setGeq(i, it) }, valueRange = -12f..12f,
++                            modifier = Modifier
++                                .graphicsLayer { rotationZ = -90f }
++                                .layout { m, c ->
++                                    val p = m.measure(androidx.compose.ui.unit.Constraints(minWidth = c.maxHeight, maxWidth = c.maxHeight, minHeight = 0, maxHeight = c.maxWidth))
++                                    layout(p.height, p.width) { p.place(-(p.width - p.height) / 2, (p.width - p.height) / 2) }
++                                }
++                                .semantics { contentDescription = "Equalizador do som geral, ${labels[i]} hertz: arraste para cima para aumentar" },
++                        )
++                    }
++                    Text(labels[i], color = Metal.TextMuted, fontSize = 10.sp, maxLines = 1)
++                }
++            }
++        }
++        Text("Ajusta o som de tudo o que sai (as músicas; o microfone e os samplers passam direto). Use pouco: +3 dB já é muito. CAIXA PEQUENA tira o grave que caixas de som pequenas não reproduzem e só distorcem.", color = Metal.TextMuted, fontSize = 11.sp)
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -700,7 +700,8 @@
+                 else -> when {
+                     // 3.7.189: sem andamento utilizável (confiança < 30% ou incompatível): estilos perdoadores em rodízio, mistura curta
+                     k == null && shaky -> Style.FADE            // 3.7.191: FADE só quando NADA serve (sem andamento comum E grade sem confiança)
+-                    k == null || shaky -> listOf(Style.ECHO, Style.FILTER, Style.WASH)[playedCount % 3]
++                    k == null -> if (playedCount % 2 == 0) Style.ECHO else Style.CUT   // 3.7.201: andamento incompatível: eco ou CORTE seco no "1"
++                    shaky -> listOf(Style.ECHO, Style.FILTER, Style.WASH)[playedCount % 3]
+                     softGrid || dc.tempoVariable || dn.tempoVariable -> if (playedCount % 2 == 0) Style.FILTER else Style.ECHO   // 3.7.195: grade frágil (pouco confiável ou andamento variável)
+                     // 3.7.191: voz forte nas duas: nunca duas vozes juntas (STEMS tira a voz de uma; sem stems, FILTER abafa a que sai)
+                     next.vocal >= 0.35f && (vm.tracks.value.firstOrNull { it.id == dc.trackId }?.vocal ?: -1f) >= 0.35f ->
+@@ -1165,8 +1166,26 @@
+         // em 1 batida no início da frase, fase 3 a voz de B só entra depois que a de A sai (no fim de uma frase cantada de A)
+         var stemVocalIn = 0.0
+         var stemEchoOn = false
++        // 3.7.201: LOOP DE SAÍDA — se a que sai não tem música suficiente até o fim para a mixagem inteira (saída curta, início
++        // atrasado), repete no tempo as últimas 16 batidas cheias dela (frase inteira) até a mixagem terminar, em vez de acabar no meio
++        var outLoop = false
++        run {
++            val endA = TrackShape.musicalEnd(dc.wave, dc.lengthFrames)
++            val posA = posNow(cur).toDouble()
++            val remBeats = (endA - posA) / refBeat
++            if (style != Style.CUT && remBeats < beats + 2 && refBeat > 0) {
++                val endBeat = kotlin.math.floor((endA - dc.firstBeatFrame) / refBeat).toInt()
++                val loopLen = if (endBeat - 16 >= 0 && remBeats >= 16) 16 else 8
++                val lb = ((endBeat - loopLen) / 4) * 4
++                if (lb > 0) {
++                    val a = (dc.firstBeatFrame + lb * refBeat).toLong()
++                    val b = (dc.firstBeatFrame + (lb + loopLen) * refBeat).toLong()
++                    if (a > posA) { vm.autoLoop(cur, a, b); outLoop = true; trace("loop de saída: $loopLen batidas no fim da que sai (faltavam ${remBeats.toInt()} batidas para a mixagem de $beats)") }
++                }
++            }
++        }
+         if (style == Style.STEMS) {
+-            vm.setEq(other, 0, 0.5f)
++            vm.setEq(other, 0, 0f)   // o bumbo de B entra sem grave (troca junto com o baixo)
+             vm.setStemGain(other, 0, 0f); vm.setStemGain(other, 1, 1f); vm.setStemGain(other, 2, 0f); vm.setStemGain(other, 3, 0f)
+             vm.setFilter(other, 0.6f)
+             // atividade da voz de A em cada batida da mixagem (envelope da voz separada; 1 byte a cada 320 quadros)
+@@ -1324,6 +1343,7 @@
+                     vm.setStemGain(cur, 0, f.aVoc); vm.setStemGain(cur, 1, f.aDrums); vm.setStemGain(cur, 2, f.aBass); vm.setStemGain(cur, 3, f.aMel)
+                     vm.setStemGain(other, 0, f.bVoc); vm.setStemGain(other, 1, f.bDrums); vm.setStemGain(other, 2, f.bBass); vm.setStemGain(other, 3, f.bMel)
+                     vm.setFilter(other, f.bFilter)
++                    vm.setEq(cur, 0, f.aLowEq); vm.setEq(other, 0, f.bLowEq)
+                     if (f.aEcho && !stemEchoOn) { NativeEngine.nativeSetFx(cur, 1, 0.6f, (60.0 / dc.playedBpm).toFloat()); stemEchoOn = true }   // cauda de eco na saída de A
+                 }
+                 Style.FADE -> {
+@@ -1451,8 +1471,9 @@
+         if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO || style == Style.DROP || style == Style.FILTERX || style == Style.WASH || style == Style.RISER) vm.setFilter(cur, 0.5f)
+         if (style == Style.FILTERX || style == Style.EQ || style == Style.FILTER || style == Style.STEMS) vm.setFilter(other, 0.5f)
+         if (style == Style.STEMS) vm.stemPreset(other, 0)   // a que entrou fica com todos os stems
+-        if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO || style == Style.DROP) { for (b in 0..2) { vm.setEq(cur, b, 0.5f); vm.setEq(other, b, 0.5f) } }
++        if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO || style == Style.DROP || style == Style.STEMS) { for (b in 0..2) { vm.setEq(cur, b, 0.5f); vm.setEq(other, b, 0.5f) } }
+         NativeEngine.nativeSetSidechain(-1, -1, 0f)
++        if (outLoop) vm.autoLoopOff(cur)
+         if (style == Style.LOOP && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (guardVoice) { vm.setStemGain(other, 0, 1f); vm.stemPreset(cur, 0) }
+         vm.setCrossfader(nextSide)
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -236,6 +236,18 @@
+     val talkAmount: Float = 0.6f,
+ )
+ 
++/** Predefinições do equalizador gráfico (31, 62, 125, 250, 500 Hz, 1, 2, 4, 8, 16 kHz). */
++val GEQ_PRESETS: List<Pair<String, List<Float>>> = listOf(
++    "PLANO" to listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
++    "CLUBE" to listOf(4f, 3.5f, 2f, 0f, -1f, -1f, 0f, 1.5f, 2.5f, 3f),
++    "MAIS GRAVE" to listOf(6f, 5f, 3f, 1f, 0f, 0f, 0f, 0f, 0f, 0f),
++    "VOZ CLARA" to listOf(-2f, -1.5f, -1f, 0f, 1f, 2f, 3f, 2.5f, 1f, 0f),
++    "BRILHO" to listOf(0f, 0f, 0f, 0f, 0f, 0f, 1f, 2.5f, 4f, 5f),
++    "CAIXA PEQUENA" to listOf(-6f, -3f, 1.5f, 2f, 1f, 0f, 0f, 0f, -1f, -2f),
++    "FONE" to listOf(1.5f, 1f, 0f, -0.5f, 0f, 0f, -0.5f, -1f, 0f, 0.5f),
++    "FESTA ALTA" to listOf(3f, 2f, 0f, -2f, -3f, -2f, 0f, 2f, 3f, 2f),
++)
++
+ class AppViewModel(app: Application) : AndroidViewModel(app) {
+     private val db = LibraryDb(app)
+     private val outPrefs = app.getSharedPreferences("output", android.content.Context.MODE_PRIVATE)
+@@ -1674,7 +1686,23 @@
+             // a rede só vale quando concorda com o método clássico (testado em música real) ou quando ele não achou nada
+             val agrees = classic.bpm > 0 && kotlin.math.abs(g.bpm / classic.bpm - 1.0) < 0.03
+             val useNeural = g.confidence >= 0.6f && g.bpm in 60.0..200.0 && (agrees || classic.confidence < 0.3f)
+-            if (!useNeural) return withDownbeat(classic, h)
++            if (!useNeural) {
++                // 3.7.201 (laboratório, 20 músicas + madmom): mesmo com confiança baixa, quando a rede concorda no ANDAMENTO (até 1%) e
++                // discorda da FASE em 1/4 de batida ou mais, a fase da rede é a certa (a clássica caiu no contratempo: -230 ms → +6 ms);
++                // quando as duas concordam na fase (até ~20 ms) fica a clássica
++                val sameTempo = classic.bpm > 0 && g.confidence >= 0.3f && kotlin.math.abs(g.bpm / classic.bpm - 1.0) <= 0.01
++                if (sameTempo) {
++                    val cBeat = 60.0 * NativeEngine.SAMPLE_RATE / classic.bpm
++                    var d = ((g.firstBeatFrame - classic.firstBeatFrame) / cBeat) % 1.0
++                    if (d < -0.5) d += 1.0
++                    if (d > 0.5) d -= 1.0
++                    if (kotlin.math.abs(d) >= 0.25) {
++                        val fixed = classic.copy(firstBeatFrame = classic.firstBeatFrame + Math.round(d * cBeat))
++                        return withDownbeat(fixed, h)
++                    }
++                }
++                return withDownbeat(classic, h)
++            }
+             val beat = 60.0 * NativeEngine.SAMPLE_RATE / g.bpm
+             // a rede acha o "1" do compasso; sem voto suficiente, cai no método clássico dos picos
+             val base = Analysis(g.bpm, g.firstBeatFrame, maxOf(g.confidence, classic.confidence))
+@@ -2602,6 +2630,28 @@
+         say("Tom do deck ${deckName(deck)} ${if (best == 0) "já combina" else "ajustado em ${if (best > 0) "+" else ""}$best semitons"}.")
+     }
+ 
++    // ------------------------------------------------------------------ equalizador gráfico do som geral (3.7.201)
++
++    private val _geq = MutableStateFlow(List(10) { outPrefs.getFloat("geq$it", 0f) })
++    /** 10 bandas (31 Hz a 16 kHz), em dB (-12 a +12). */
++    val geq: StateFlow<List<Float>> = _geq.asStateFlow()
++
++    init { _geq.value.forEachIndexed { i, db -> NativeEngine.nativeSetGraphicEq(i, db) } }
++
++    fun setGeq(band: Int, db: Float) {
++        if (band !in 0..9) return
++        val v = (Math.round(db * 2f) / 2f).coerceIn(-12f, 12f)   // passos de 0,5 dB
++        _geq.update { l -> l.mapIndexed { i, x -> if (i == band) v else x } }
++        outPrefs.edit().putFloat("geq$band", v).apply()
++        NativeEngine.nativeSetGraphicEq(band, v)
++    }
++
++    fun setGeqPreset(index: Int) {
++        val p = GEQ_PRESETS.getOrNull(index) ?: return
++        p.second.forEachIndexed { i, db -> setGeq(i, db) }
++        say("Equalizador: ${p.first}.")
++    }
++
+     private val _autoGain = MutableStateFlow(outPrefs.getBoolean("autoGain", true))
+     val autoGain: StateFlow<Boolean> = _autoGain.asStateFlow()
+ 
+@@ -2801,6 +2851,11 @@
+                 if (tick % 6 == 3) silenceGuardTick()
+                 if (tick % 30 == 11) audioWatchdog()
+                 if (tick > 10 && tick % 4 == 1) syncLeds()   // LEDs da controladora (depois de tudo iniciado)
++                if (_midiClock.value && tick % 4 == 2) {      // relógio MIDI segue o deck que manda
++                    val ld = leadDeck()
++                    val x = ld?.let { _decks.value[it] }
++                    midi.clockTempo(x?.playedBpm ?: 0.0, x != null && x.playing && x.bpm > 0.0)
++                }
+                 if (++tick % 30 == 0) launch(Dispatchers.Default) { NativeEngine.nativeCollectGarbage() }
+                 delay(33)
+             }
+@@ -3899,6 +3954,10 @@
+         _loopRegion.update { l -> l.mapIndexed { i, r -> if (i == deck) a to b else r } }
+     }
+ 
++    /** Loop do AUTO DJ (quadros do arquivo), mostrado na onda como qualquer loop. */
++    fun autoLoop(deck: Int, a: Long, b: Long) = setLoopNative(deck, a, b)
++    fun autoLoopOff(deck: Int) = clearLoopNative(deck)
++
+     private fun clearLoopNative(deck: Int) {
+         NativeEngine.nativeClearLoop(deck)
+         _loopRegion.update { l -> l.mapIndexed { i, r -> if (i == deck) null else r } }
+@@ -4495,6 +4554,45 @@
+         }
+     }
+ 
++    // ------------------------------------------------------------------ integração com outros apps (3.7.201)
++
++    private val _midiClock = MutableStateFlow(outPrefs.getBoolean("midiClock", false))
++    /** RELÓGIO MIDI de saída ligado (sincroniza baterias eletrônicas, sintetizadores e apps de música pelo MIDI). */
++    val midiClock: StateFlow<Boolean> = _midiClock.asStateFlow()
++    init { if (_midiClock.value) midi.setClock(true) }
++    fun setMidiClock(on: Boolean) {
++        _midiClock.value = on
++        outPrefs.edit().putBoolean("midiClock", on).apply()
++        midi.setClock(on)
++        say(if (on) "RELÓGIO MIDI ligado: aparelhos e apps conectados seguem o andamento do deck que está tocando." else "RELÓGIO MIDI desligado.")
++    }
++
++    /**
++     * Músicas recebidas de outro app ("Compartilhar" / "Abrir com"): a permissão desses arquivos é temporária, então o app guarda uma
++     * cópia na pasta dele (Músicas recebidas) e importa a cópia — a música não some da biblioteca depois.
++     */
++    fun importShared(uris: List<Uri>) {
++        if (uris.isEmpty()) return
++        viewModelScope.launch(Dispatchers.IO) {
++            val ctx = getApplication<Application>()
++            val dir = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Musicas recebidas").apply { mkdirs() }
++            val copies = ArrayList<Uri>()
++            for (u in uris) runCatching {
++                var name = "musica_${System.currentTimeMillis()}.mp3"
++                ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
++                    if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0)
++                }
++                name = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
++                val f = java.io.File(dir, name)
++                if (!f.exists()) ctx.contentResolver.openInputStream(u)?.use { inp -> f.outputStream().use { inp.copyTo(it) } }
++                if (f.exists() && f.length() > 0) copies.add(Uri.fromFile(f))
++            }.onFailure { app.djfusion.ErrorLog.add("Importação", "Não recebeu ${u.lastPathSegment}: ${it.message}") }
++            if (copies.isEmpty()) { say("Não deu para ler a música recebida."); return@launch }
++            say("Recebendo ${copies.size} música(s) de outro app…")
++            addUris(copies)
++        }
++    }
++
+     fun importUris(uris: List<Uri>) {
+         if (uris.isEmpty()) return
+         say("Importando ${uris.size} arquivo(s)…")
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -236,6 +236,47 @@
+     /** Chamado (na thread principal) quando uma controladora que estava aberta é desconectada; recebe o nome dela. */
+     var onControllerLost: (String) -> Unit = {}
+ 
++    // ------------------------------------------------------------------ relógio MIDI de saída (3.7.201)
++
++    @Volatile private var clockOn = false
++    @Volatile private var clockBpm = 0.0
++    @Volatile private var clockPlaying = false
++    private var clockThread: Thread? = null
++
++    /** Liga/desliga o RELÓGIO MIDI: 24 pulsos por batida + START/STOP para baterias eletrônicas, sintetizadores e outros apps. */
++    fun setClock(on: Boolean) {
++        clockOn = on
++        if (on && clockThread == null) {
++            clockThread = Thread({
++                var wasPlaying = false
++                var next = System.nanoTime()
++                val one = ByteArray(1)
++                while (clockOn) {
++                    val bpm = clockBpm
++                    val playing = clockPlaying && bpm in 40.0..300.0
++                    if (playing != wasPlaying) {
++                        one[0] = (if (playing) 0xFA else 0xFC).toByte()   // START / STOP
++                        for (p in outPorts.values) runCatching { p.send(one, 0, 1) }
++                        wasPlaying = playing
++                        next = System.nanoTime()
++                    }
++                    if (!playing) { java.util.concurrent.locks.LockSupport.parkNanos(20_000_000L); continue }
++                    one[0] = 0xF8.toByte()   // pulso de relógio
++                    for (p in outPorts.values) runCatching { p.send(one, 0, 1) }
++                    next += (60_000_000_000.0 / (bpm * 24.0)).toLong()
++                    val wait = next - System.nanoTime()
++                    if (wait > 0) java.util.concurrent.locks.LockSupport.parkNanos(wait) else if (wait < -100_000_000L) next = System.nanoTime()
++                }
++                if (wasPlaying) { one[0] = 0xFC.toByte(); for (p in outPorts.values) runCatching { p.send(one, 0, 1) } }
++            }, "relogio-midi").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
++        } else if (!on) {
++            clockThread?.let { t -> clockThread = null; t.interrupt() }
++        }
++    }
++
++    /** Andamento e estado do relógio (o app chama algumas vezes por segundo com o andamento do deck que manda). */
++    fun clockTempo(bpm: Double, playing: Boolean) { clockBpm = bpm; clockPlaying = playing }
++
+     /** Acende ou apaga o LED do botão ligado ao controle [target] (se a controladora tiver LED nele). */
+     fun led(target: String, on: Boolean) {
+         if (outPorts.isEmpty()) return
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -58,6 +58,8 @@
+     @JvmStatic external fun nativeTrackRepair(track: Long): IntArray
+     /** Sidechain de DJ: os graves de [outDeck] afundam (até -18 dB × [depth]) em cada bumbo de [keyDeck]. outDeck < 0 desliga. */
+     @JvmStatic external fun nativeSetSidechain(outDeck: Int, keyDeck: Int, depth: Float)
++    /** Equalizador gráfico do som geral: [band] 0..9 (31 Hz a 16 kHz), [db] -12..+12. */
++    @JvmStatic external fun nativeSetGraphicEq(band: Int, db: Float)
+     @JvmStatic external fun nativeFreeTrack(track: Long)
+     /** Volume da voz por trecho de 320 quadros (0 a 255), só depois dos stems; vazio se não houver. */
+     @JvmStatic external fun nativeVocalEnv(track: Long): ByteArray
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1969,3 +1969,16 @@
+ 45aad287	网格 ▸
+ 9abd3a74	网格 ◂
+ 8289efe2	确认网格
++96a47800	总均衡器
++d632062e	平直
++a63d46c2	俱乐部
++72bc37b2	加重低音
++a16a23e7	清晰人声
++f0de6c70	明亮
++0f3ce399	小音箱
++68f9343f	大声派对
++4b71d0df	调整所有输出的声音（歌曲；麦克风和采样器直接通过）。少量使用：+3 dB 已经很多。小音箱会去掉小音箱无法重放、只会失真的低音。
++f9c0668f	MIDI 时钟（输出）
++6ded9b39	时钟开
++65870b89	时钟关
++43432859	开启后，应用通过 MIDI 输出（USB 线或蓝牙 MIDI）每拍发送 24 个脉冲以及 START/STOP：鼓机、合成器、灯光和音乐应用会跟随正在播放的卡座的速度。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1969,3 +1969,16 @@
+ 45aad287	GRIGLIA ▸
+ 9abd3a74	GRIGLIA ◂
+ 8289efe2	CONFERMA GRIGLIA
++96a47800	EQUALIZZATORE GENERALE
++d632062e	PIATTO
++a63d46c2	CLUB
++72bc37b2	PIÙ BASSI
++a16a23e7	VOCE CHIARA
++f0de6c70	BRILLANTE
++0f3ce399	CASSA PICCOLA
++68f9343f	FESTA ALTA
++4b71d0df	Regola il suono di tutto ciò che esce (i brani; microfono e sampler passano diretti). Usane poco: +3 dB è già tanto. CASSA PICCOLA toglie i bassi che le casse piccole non riproducono e distorcono soltanto.
++f9c0668f	CLOCK MIDI (USCITA)
++6ded9b39	CLOCK ATTIVO
++65870b89	CLOCK SPENTO
++43432859	Attivo, l'app invia 24 impulsi per battuta e START/STOP dall'uscita MIDI (cavo USB o MIDI Bluetooth): drum machine, sintetizzatori, luci e app musicali seguono il tempo del deck che sta suonando.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1969,3 +1969,16 @@
+ 45aad287	GRID ▸
+ 9abd3a74	GRID ◂
+ 8289efe2	CONFIRM GRID
++96a47800	MASTER EQUALIZER
++d632062e	FLAT
++a63d46c2	CLUB
++72bc37b2	MORE BASS
++a16a23e7	CLEAR VOICE
++f0de6c70	BRIGHT
++0f3ce399	SMALL SPEAKER
++68f9343f	LOUD PARTY
++4b71d0df	Shapes the sound of everything that comes out (the songs; microphone and samplers pass straight through). Use a little: +3 dB is already a lot. SMALL SPEAKER removes the bass that small speakers can't reproduce and only distort.
++f9c0668f	MIDI CLOCK (OUT)
++6ded9b39	CLOCK ON
++65870b89	CLOCK OFF
++43432859	When on, the app sends 24 pulses per beat and START/STOP through the MIDI output (USB cable or Bluetooth MIDI): drum machines, synthesizers, lights and music apps follow the tempo of the deck that is playing.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1969,3 +1969,16 @@
+ 45aad287	グリッド ▸
+ 9abd3a74	グリッド ◂
+ 8289efe2	グリッドを確定
++96a47800	マスターイコライザー
++d632062e	フラット
++a63d46c2	クラブ
++72bc37b2	低音強め
++a16a23e7	ボーカル明瞭
++f0de6c70	ブライト
++0f3ce399	小型スピーカー
++68f9343f	大音量パーティー
++4b71d0df	出力されるすべての音（曲。マイクとサンプラーはそのまま）を調整します。控えめに：+3 dB でも十分です。小型スピーカーは、小さなスピーカーで再生できず歪むだけの低音をカットします。
++f9c0668f	MIDIクロック（出力）
++6ded9b39	クロック オン
++65870b89	クロック オフ
++43432859	オンにすると、MIDI出力（USBケーブルまたはBluetooth MIDI）から1拍24パルスとSTART/STOPを送ります。ドラムマシン、シンセ、照明、音楽アプリが再生中のデッキのテンポに合わせます。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1969,3 +1969,16 @@
+ 45aad287	GRILLE ▸
+ 9abd3a74	GRILLE ◂
+ 8289efe2	CONFIRMER LA GRILLE
++96a47800	ÉGALISEUR GÉNÉRAL
++d632062e	PLAT
++a63d46c2	CLUB
++72bc37b2	PLUS DE BASSES
++a16a23e7	VOIX CLAIRE
++f0de6c70	BRILLANT
++0f3ce399	PETITE ENCEINTE
++68f9343f	FÊTE FORTE
++4b71d0df	Règle le son de tout ce qui sort (les morceaux ; le micro et les samplers passent directement). Dosez peu : +3 dB, c'est déjà beaucoup. PETITE ENCEINTE retire les basses que les petites enceintes ne reproduisent pas et ne font que saturer.
++f9c0668f	HORLOGE MIDI (SORTIE)
++6ded9b39	HORLOGE ACTIVÉE
++65870b89	HORLOGE DÉSACTIVÉE
++43432859	Activée, l'app envoie 24 impulsions par temps et START/STOP par la sortie MIDI (câble USB ou MIDI Bluetooth) : boîtes à rythmes, synthétiseurs, lumières et apps de musique suivent le tempo de la platine qui joue.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1969,3 +1969,16 @@
+ 45aad287	REJILLA ▸
+ 9abd3a74	REJILLA ◂
+ 8289efe2	CONFIRMAR REJILLA
++96a47800	ECUALIZADOR GENERAL
++d632062e	PLANO
++a63d46c2	CLUB
++72bc37b2	MÁS GRAVES
++a16a23e7	VOZ CLARA
++f0de6c70	BRILLO
++0f3ce399	ALTAVOZ PEQUEÑO
++68f9343f	FIESTA ALTA
++4b71d0df	Ajusta el sonido de todo lo que sale (las canciones; el micrófono y los samplers pasan directo). Use poco: +3 dB ya es mucho. ALTAVOZ PEQUEÑO quita los graves que los altavoces pequeños no reproducen y solo distorsionan.
++f9c0668f	RELOJ MIDI (SALIDA)
++6ded9b39	RELOJ ACTIVADO
++65870b89	RELOJ DESACTIVADO
++43432859	Activado, la app envía 24 pulsos por tiempo y START/STOP por la salida MIDI (cable USB o MIDI Bluetooth): cajas de ritmo, sintetizadores, luces y apps de música siguen el tempo del deck que está sonando.
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -533,6 +533,8 @@
+ JNI(void, nativeSetKeyShift)(JNIEnv*, jclass, jint deck, jfloat semitones) { engine().setKeyShift(deck, semitones); }
+ // sidechain de DJ: graves de [outDeck] afundam em cada bumbo de [keyDeck] (outDeck < 0 desliga)
+ JNI(void, nativeSetSidechain)(JNIEnv*, jclass, jint outDeck, jint keyDeck, jfloat depth) { engine().setSidechain(outDeck, keyDeck, depth); }
++// equalizador gráfico do som geral: banda 0..9 (31 Hz a 16 kHz), -12..+12 dB
++JNI(void, nativeSetGraphicEq)(JNIEnv*, jclass, jint band, jfloat db) { engine().setGraphicEq(band, db); }
+ 
+ // ------------------------------------------------------------------ gravação do set (WAV 16 bits)
+ namespace {
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -99,6 +99,13 @@
+   void setKeyShift(int deck, float semitones);
+   // Ganho de entrada (auto-gain), de 0 a 4 (1 = sem mudança), antes do fader.
+   void setTrim(int deck, float gain);
++  // EQUALIZADOR GRÁFICO do som geral (músicas): 10 bandas (31 Hz a 16 kHz), cada uma de -12 a +12 dB.
++  static constexpr int kGeqBands = 10;
++  void setGraphicEq(int band, float db) {
++    if (band < 0 || band >= kGeqBands) return;
++    geqDb_[band].store(std::max(-12.f, std::min(12.f, db)), std::memory_order_relaxed);
++    geqGen_.fetch_add(1, std::memory_order_release);
++  }
+   // SIDECHAIN de DJ: em cada bumbo do deck [keyDeck] (já com EQ/volume dele), tira até [depth] (0..1) dos graves (< ~120 Hz) do
+   // deck [outDeck]. Os dois graves não brigam no cruzamento da troca. outDeck < 0 desliga.
+   void setSidechain(int outDeck, int keyDeck, float depth) {
+@@ -329,6 +336,12 @@
+   float micAtk_ = 0.f, micRel_ = 0.f;
+   const float* micCur_ = nullptr;
+   std::atomic<float> stemOver_{0.25f};
++  std::atomic<float> geqDb_[kGeqBands] = {};
++  std::atomic<int> geqGen_{0};
++  int geqGenSeen_ = -1;
++  bool geqOn_ = false;
++  float geqB0_[kGeqBands] = {}, geqB1_[kGeqBands] = {}, geqB2_[kGeqBands] = {}, geqA1_[kGeqBands] = {}, geqA2_[kGeqBands] = {};
++  float geqZ1_[kGeqBands][2] = {}, geqZ2_[kGeqBands][2] = {};
+   std::atomic<int> scOut_{-1}, scKey_{-1};
+   std::atomic<float> scDepth_{0.f};
+   std::atomic<float> scGainOut_{1.f};
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -875,6 +875,27 @@
+     D.prB0 = static_cast<float>((1 + alpha * A) / a0); D.prB1 = static_cast<float>(-2 * cw / a0); D.prB2 = static_cast<float>((1 - alpha * A) / a0);
+     D.prA1 = static_cast<float>(-2 * cw / a0); D.prA2 = static_cast<float>((1 - alpha / A) / a0);
+   }
++  // equalizador gráfico do som geral: coeficientes só quando algum botão muda (pico RBJ, Q 1,41 = uma oitava)
++  {
++    const int gen = geqGen_.load(std::memory_order_acquire);
++    if (gen != geqGenSeen_) {
++      geqGenSeen_ = gen;
++      static const float kF[kGeqBands] = {31.25f, 62.5f, 125.f, 250.f, 500.f, 1000.f, 2000.f, 4000.f, 8000.f, 16000.f};
++      geqOn_ = false;
++      for (int b = 0; b < kGeqBands; ++b) {
++        const float db = geqDb_[b].load(std::memory_order_relaxed);
++        if (std::fabs(db) < 0.05f) { geqB0_[b] = 1; geqB1_[b] = geqB2_[b] = geqA1_[b] = geqA2_[b] = 0; continue; }
++        geqOn_ = true;
++        const double f = std::min(static_cast<double>(kF[b]), 0.45 * sr_);
++        const double A = std::pow(10.0, db / 40.0), w0 = 2.0 * 3.14159265358979323846 * f / sr_;
++        const double cw = std::cos(w0), alpha = std::sin(w0) / (2.0 * 1.41);
++        const double a0 = 1 + alpha / A;
++        geqB0_[b] = static_cast<float>((1 + alpha * A) / a0); geqB1_[b] = static_cast<float>(-2 * cw / a0); geqB2_[b] = static_cast<float>((1 - alpha * A) / a0);
++        geqA1_[b] = static_cast<float>(-2 * cw / a0); geqA2_[b] = static_cast<float>((1 - alpha / A) / a0);
++      }
++      if (!geqOn_) for (int b = 0; b < kGeqBands; ++b) { geqZ1_[b][0] = geqZ1_[b][1] = geqZ2_[b][0] = geqZ2_[b][1] = 0.f; }
++    }
++  }
+   // Filtro de DJ: os coeficientes são recalculados uma vez por bloco (o cálculo de tan é caro demais por amostra).
+   for (int d = 0; d < kDecks; ++d) {
+     DeckAudio& D = d_[d];
+@@ -1285,6 +1306,19 @@
+     const float micDuck = 1.f - talkAmt_ * std::min(1.f, micEnv_ * 12.f);
+     mic *= micGainSm_;
+     micBlockPeak = std::max(micBlockPeak, std::fabs(mic));
++    if (geqOn_) {   // equalizador gráfico do som geral (só as músicas; microfone e samplers passam direto)
++      for (int b = 0; b < kGeqBands; ++b) {
++        if (geqB1_[b] == 0.f && geqA1_[b] == 0.f) continue;
++        float y = geqB0_[b] * mixL + geqZ1_[b][0];
++        geqZ1_[b][0] = geqB1_[b] * mixL - geqA1_[b] * y + geqZ2_[b][0];
++        geqZ2_[b][0] = geqB2_[b] * mixL - geqA2_[b] * y;
++        mixL = y;
++        y = geqB0_[b] * mixR + geqZ1_[b][1];
++        geqZ1_[b][1] = geqB1_[b] * mixR - geqA1_[b] * y + geqZ2_[b][1];
++        geqZ2_[b][1] = geqB2_[b] * mixR - geqA2_[b] * y;
++        mixR = y;
++      }
++    }
+     {
+       // limitador: teto de -1 dBFS; ataque dentro da janela de antecipação, soltura de ~150 ms
+       const float inL = (mixL * duck * micDuck + sL + mic) * masterSm_;
+diff --git a/tests/lab/LEIA-ME.md b/tests/lab/LEIA-ME.md
+--- a/tests/lab/LEIA-ME.md
++++ b/tests/lab/LEIA-ME.md
+@@ -39,3 +39,6 @@
+ 
+ O sidechain agiu só durante as mixagens e de forma sutil (diferença 28–43 dB abaixo do som): com a curva atual os dois graves só se
+ cruzam por ~1,5 batida na troca, e o avaliador não mediu diferença. Mantido porque o dono pediu a técnica e o teste nativo mostra -10,8 dB.
++| v4 | + fase da grade pela rede Beat This quando concorda no andamento (`--rede`) | **78,7** | 28 ms | -7,2 LU |
++| v5 | estilo STEMS da 3.7.200 (`--stems-antiga`, stems HTDemucs) | 65,6 | 33 ms | -6,1 LU (graves juntos: 10,2 batidas) |
++| v6 | STEMS com troca de graves do EQ junto (bumbo de B sem grave na fase 1) | **77,2** | 33 ms | -6,8 LU (graves juntos: 0,3) |
+diff --git a/tests/lab/autodj_lab.cpp b/tests/lab/autodj_lab.cpp
+--- a/tests/lab/autodj_lab.cpp
++++ b/tests/lab/autodj_lab.cpp
+@@ -65,6 +65,47 @@
+   f.inMid = 0.3f + 0.2f * sw;
+   return f;
+ }
++// cópia fiel de MixRules.stemFrame / vocalEntry (troca por stems em 3 fases, 3.7.199)
++struct StemF { float xf, aV, aD, aB, aM, bV, bD, bB, bM, bF; bool echo; float aLow, bLow; };
++static StemF stemFrame(double tb, int beats, double swapBeat, double vocalIn) {
++  const double sb = std::max(4.0, std::min(swapBeat, std::max(4.0, beats - 6.0)));
++  const double vi = std::max(sb + 4.0, std::min(vocalIn, std::max(sb + 4.0, beats - 2.0)));
++  const double bass = sm(tb - sb);
++  StemF f;
++  f.aV = static_cast<float>(1.0 - ramp(tb, vi - 1.0, vi)); f.bV = static_cast<float>(ramp(tb, vi, vi + 1.0));
++  f.bM = static_cast<float>(ramp(tb, sb, sb + 4.0)); f.bF = static_cast<float>(0.6 - 0.1 * ramp(tb, sb, sb + 1.0));
++  f.xf = static_cast<float>(tb < vi ? 0.5 * ramp(tb, 0.0, std::min(8.0, sb)) : 0.5 + 0.5 * ramp(tb, vi, beats - 1.0));
++  f.aD = static_cast<float>(1.0 - ramp(tb, vi, beats)); f.aB = static_cast<float>(1.0 - bass); f.aM = 1.f;
++  f.bD = 1.f; f.bB = static_cast<float>(bass); f.echo = tb >= beats - 4.0;
++  const double ang = 1.5707963267948966 * bass;   // 3.7.201: graves do EQ trocam junto (potência constante)
++  f.aLow = eqKnobForGain(std::cos(ang)); f.bLow = eqKnobForGain(std::sin(ang));
++  return f;
++}
++static int vocalEntry(const std::vector<float>& act, int from, int until, float quiet = 0.15f) {
++  int b = from;
++  while (b + 4 <= std::min(until, static_cast<int>(act.size()))) {
++    bool loud = false;
++    for (int k = b; k < b + 4; ++k) if (act[static_cast<size_t>(k)] > quiet) { loud = true; break; }
++    if (!loud) return b;
++    b += 4;
++  }
++  return std::min(from + 8, until);
++}
++// envelope da voz como o app (native_bridge nativeVocalEnv): RMS por 320 quadros, normalizado pelo máximo (0..255)
++static std::vector<uint8_t> vocalEnv(const Track& t) {
++  std::vector<uint8_t> out;
++  if (!t.stemsReady.load()) return out;
++  const size_t frames = t.stemPcm.size() / 6, bins = frames / 320;
++  std::vector<float> e(bins); float mx = 0;
++  for (size_t b = 0; b < bins; ++b) {
++    double s = 0; int n = 0;
++    for (size_t k = 0; k < 320; k += 4) { const size_t i = (b * 320 + k) * 6; const double l = t.stemPcm[i], r = t.stemPcm[i + 1]; s += l * l + r * r; n += 2; }
++    e[b] = static_cast<float>(std::sqrt(s / std::max(1, n))); mx = std::max(mx, e[b]);
++  }
++  if (mx > 0) { out.resize(bins); for (size_t b = 0; b < bins; ++b) out[b] = static_cast<uint8_t>(std::min(255.f, 255.f * e[b] / mx)); }
++  return out;
++}
++static bool gStems = false, gStemsOld = false;   // --estilo-stems (e --stems-antiga: sem troca de graves no EQ)
+ // ---- fim da cópia ----
+ 
+ // Curva ANTIGA (3.7.192 a 3.7.195), só para comparar antes/depois no laboratório (opção --antiga)
+@@ -119,7 +160,7 @@
+ // Toca uma transição A→B. who: 0 = as duas, 1 = só A, 2 = só B, 3 = A cru (sem EQ/filtro/ganho, mesmo tempo), 4 = B cru.
+ // pre/post = batidas gravadas antes e depois da mixagem.
+ static int gPre = 8, gPost = 8;
+-static double gEntry = 0, gNBeat = 0;   // batida de B onde ela começa (escolha do app: app_choices.h entryBeat)
++static double gEntry = 0, gNBeat = 0, gVocalIn = 0;   // batida de B onde ela começa (escolha do app: app_choices.h entryBeat)
+ static std::vector<float> renderTransition(const Song& A, const Song& B, int beats, double exitBeat, double rate, int who) {
+   const bool raw = who >= 3;
+   Engine e(kSr, 256);
+@@ -138,7 +179,7 @@
+   e.play(0);
+   const int64_t total = static_cast<int64_t>((beats + gPre + gPost) * A.beat);
+   std::vector<float> out(static_cast<size_t>(total) * 2);
+-  bool started = false;
++  bool started = false, echoOn = false;
+   const double sb = std::max(4.0, std::min(static_cast<double>(beats - 4), std::round(beats / 8.0) * 4.0));
+   for (int64_t done = 0; done < total; done += 256) {
+     const int n = static_cast<int>(std::min<int64_t>(256, total - done));
+@@ -150,6 +191,41 @@
+       e.render(&out[static_cast<size_t>(done) * 2], n);
+       continue;
+     }
++    if (gStems && B.t->stemsReady.load() && A.t->stemsReady.load()) {   // estilo STEMS (como o app quando os stems estão prontos)
++      const double sbS = std::max(4.0, std::min(static_cast<double>(beats - 4), std::round(beats / 8.0) * 4.0));
++      if (!started && tb >= 0.0) {
++        e.setStemGain(1, 0, 0.f); e.setStemGain(1, 1, 1.f); e.setStemGain(1, 2, 0.f); e.setStemGain(1, 3, 0.f); e.setFilter(1, 0.6f);
++        if (!gStemsOld) e.setEq(1, 0, 0.f);
++        // atividade da voz de A por batida da mixagem (envelope da voz separada)
++        const auto va = vocalEnv(*A.t);
++        std::vector<float> act(static_cast<size_t>(beats + 1), 0.f);
++        const double posA0 = A.first + exitBeat * A.beat;
++        for (int k = 0; k <= beats && !va.empty(); ++k) {
++          const int a0 = std::max(0, std::min(static_cast<int>(va.size()) - 1, static_cast<int>((posA0 + k * A.beat) / 320.0)));
++          const int a1 = std::max(a0 + 1, std::min(static_cast<int>(va.size()), static_cast<int>((posA0 + (k + 1) * A.beat) / 320.0)));
++          int mx = 0; for (int i = a0; i < a1; ++i) mx = std::max(mx, static_cast<int>(va[static_cast<size_t>(i)]));
++          act[static_cast<size_t>(k)] = mx / 255.f;
++        }
++        gVocalIn = vocalEntry(act, static_cast<int>(sbS) + 4, beats - 2);
++        e.playSynced(1, 0, A.first, A.beat, B.first, gNBeat, gEntry);
++        started = true;
++      }
++      if (started && tb <= beats) {
++        const StemF f = stemFrame(tb, beats, sbS, gVocalIn);
++        e.setCrossfader(f.xf);
++        e.setStemGain(0, 0, f.aV); e.setStemGain(0, 1, f.aD); e.setStemGain(0, 2, f.aB); e.setStemGain(0, 3, f.aM);
++        e.setStemGain(1, 0, f.bV); e.setStemGain(1, 1, f.bD); e.setStemGain(1, 2, f.bB); e.setStemGain(1, 3, f.bM);
++        e.setFilter(1, f.bF);
++        if (!gStemsOld) { e.setEq(0, 0, f.aLow); e.setEq(1, 0, f.bLow); }
++        if (f.echo && !echoOn) { e.setFx(0, 1, 0.6f, A.beat / kSr); echoOn = true; }
++      } else if (started && tb > beats) {
++        e.setCrossfader(1.f); e.setFilter(1, 0.5f);
++        for (int st = 0; st < 4; ++st) e.setStemGain(1, st, 1.f);
++        e.pause(0);
++      }
++      e.render(&out[static_cast<size_t>(done) * 2], n);
++      continue;
++    }
+     if (!started && tb >= 0.0) {
+       e.setEq(1, 0, 0.f); e.setFilter(1, gOld ? 0.15f : 0.32f);
+       if (!gOld && !gNoSc) e.setSidechain(0, 1, 0.7f);   // 3.7.198: como o app (AutoDj, estilos EQ/FILTRO/ECO)
+@@ -207,9 +283,14 @@
+ 
+ int main(int argc, char** argv) {
+   bool ouvinte = false, ordemBpm = false;
++  std::string stemsDir, redeFile;
+   for (;;) {
+     if (argc > 1 && std::string(argv[1]) == "--antiga") { gOld = true; ++argv; --argc; continue; }
+     if (argc > 1 && std::string(argv[1]) == "--sem-sidechain") { gNoSc = true; ++argv; --argc; continue; }
++    if (argc > 1 && std::string(argv[1]) == "--estilo-stems") { gStems = true; ++argv; --argc; continue; }
++    if (argc > 1 && std::string(argv[1]) == "--stems-antiga") { gStems = true; gStemsOld = true; ++argv; --argc; continue; }
++    if (argc > 2 && std::string(argv[1]) == "--stems") { stemsDir = argv[2]; argv += 2; argc -= 2; continue; }   // pasta com sNN_voz/_bateria/_baixo.wav
++    if (argc > 2 && std::string(argv[1]) == "--rede") { redeFile = argv[2]; argv += 2; argc -= 2; continue; }   // grade_neural.tsv (beat_this_port.py)
+     if (argc > 1 && std::string(argv[1]) == "--ouvinte") { ouvinte = true; ++argv; --argc; continue; }   // formato do DJ Ouvinte (12 s antes/depois, 5 WAVs, transitions.jsonl)
+     if (argc > 1 && std::string(argv[1]) == "--ordem-bpm") { ordemBpm = true; ++argv; --argc; continue; } // ordem: sempre a de andamento mais próximo
+     break;
+@@ -226,6 +307,36 @@
+     if (!s.t) continue;
+     const BpmResult b = analyzeBpm(*s.t);
+     s.bpm = b.bpm; s.first = static_cast<double>(b.firstBeatFrame); s.conf = b.confidence;
++    if (!redeFile.empty()) {   // regra do app (AppViewModel.analyzeGrid, 3.7.201): fase da rede quando concorda no andamento e não na fase
++      FILE* rf = std::fopen(redeFile.c_str(), "r"); char line[1024];
++      while (rf && std::fgets(line, sizeof line, rf)) {
++        char path[900]; double nb = 0; long long nf = 0; double nc = 0; int hd = 0;
++        if (std::sscanf(line, "%899[^\t]\t%lf\t%lld\t%lf\t%d", path, &nb, &nf, &nc, &hd) < 4) continue;
++        std::string pp(path); if (pp.substr(pp.find_last_of('/') + 1) != s.name) continue;
++        const bool useN = nc >= 0.6 && nb >= 60 && nb <= 200 && (std::fabs(nb / s.bpm - 1.0) < 0.03 || s.conf < 0.3f);
++        if (useN) { s.bpm = nb; s.first = static_cast<double>(nf); }
++        else if (s.bpm > 0 && nc >= 0.3 && std::fabs(nb / s.bpm - 1.0) <= 0.01) {
++          const double cB = 60.0 * kSr / s.bpm; double d = std::fmod((nf - s.first) / cB, 1.0);
++          if (d < -0.5) { d += 1; } if (d > 0.5) { d -= 1; }
++          if (std::fabs(d) >= 0.25) { s.first += std::round(d * cB); std::printf("  (fase da rede: %+.0f ms)\n", d * cB / kSr * 1000); }
++        }
++      }
++      if (rf) std::fclose(rf);
++    }
++    if (!stemsDir.empty()) {   // stems separados (HTDemucs) no formato do app: voz, bateria, baixo, 6 valores por quadro
++      const std::string base = stemsDir + "/" + s.name.substr(0, s.name.find_last_of('.'));
++      auto v = decodePath(base + "_voz.wav"), d = decodePath(base + "_bateria.wav"), bb = decodePath(base + "_baixo.wav");
++      if (v && d && bb) {
++        const int64_t fr = std::min({s.t->frames, v->frames, d->frames, bb->frames});
++        s.t->stemPcm.assign(static_cast<size_t>(s.t->frames) * 6, 0);
++        for (int64_t i = 0; i < fr; ++i) for (int c = 0; c < 2; ++c) {
++          s.t->stemPcm[static_cast<size_t>(i * 6 + c)] = v->pcm[static_cast<size_t>(i * 2 + c)];
++          s.t->stemPcm[static_cast<size_t>(i * 6 + 2 + c)] = d->pcm[static_cast<size_t>(i * 2 + c)];
++          s.t->stemPcm[static_cast<size_t>(i * 6 + 4 + c)] = bb->pcm[static_cast<size_t>(i * 2 + c)];
++        }
++        s.t->stemsReady.store(true);
++      }
++    }
+     s.beat = s.bpm > 0 ? 60.0 * kSr / s.bpm : 0;
+     s.lufs = analyzeLoudness(*s.t);
+     const auto& r = s.t->repair;
+@@ -289,9 +400,9 @@
+       // o avaliador lê 44,1 kHz: blendStart/End em amostras de 44,1 kHz (os WAVs são convertidos depois)
+       const double k441 = 44100.0 / kSr;
+       std::fprintf(jl, "{\"tag\":\"%s\",\"style\":\"%s\",\"bpm\":%.3f,\"blendStart\":%lld,\"blendEnd\":%lld,\"A\":\"%s\",\"B\":\"%s\",\"beats\":%d,"
+-                   "\"rateB\":%.4f,\"eligible\":%s,\"exitBeatA\":%.0f,\"cueBeatB\":%.0f,\"why\":\"%s\"}\n", tag, fadeOnly ? "FADE" : "EQ", A.bpm,
++                   "\"rateB\":%.4f,\"eligible\":%s,\"exitBeatA\":%.0f,\"cueBeatB\":%.0f,\"why\":\"%s\"}\n", tag, fadeOnly ? "FADE" : (gStems ? "STEMS" : "EQ"), A.bpm,
+                    static_cast<long long>(gPre * A.beat * k441), static_cast<long long>((gPre + beats) * A.beat * k441), A.name.c_str(), B.name.c_str(), beats,
+-                   rate, fadeOnly ? "false" : "true", exitBeat, gEntry, fadeOnly ? "andamentos incompativeis (>12%)" : why);
++                   rate, fadeOnly ? "false" : "true", exitBeat, gEntry, fadeOnly ? "andamentos incompativeis (>12%)" : (gStems ? "troca por stems em 3 fases" : why));
+       std::fflush(jl);
+     }
+     // medidas
+diff --git a/tests/native/test_core_extra.cpp b/tests/native/test_core_extra.cpp
+--- a/tests/native/test_core_extra.cpp
++++ b/tests/native/test_core_extra.cpp
+@@ -567,6 +567,29 @@
+   CHECK(db[1] < -2.0);
+ }
+ 
++static void test_graphic_eq() {
++  // equalizador gráfico: +12 dB em 62,5 Hz sobe esse tom ~12 dB e quase não mexe em 1 kHz; plano = intacto
++  const int sr = 48000;
++  auto tone = [&](double hz) {
++    auto x = std::make_shared<djf::Track>(); x->sampleRate = sr; x->frames = sr * 3; x->pcm.resize(static_cast<size_t>(x->frames) * 2);
++    for (int64_t i = 0; i < x->frames; ++i)
++      x->pcm[static_cast<size_t>(i * 2)] = x->pcm[static_cast<size_t>(i * 2 + 1)] = static_cast<int16_t>(0.05 * 32767 * std::sin(2 * 3.14159265 * hz * i / sr));
++    return x;
++  };
++  auto level = [&](double hz, float db62) {
++    djf::Engine e(sr, 256); e.loadTrack(0, tone(hz)); e.setCrossfader(0.f); e.setMaster(0.5f); e.play(0);
++    e.setGraphicEq(1, db62);
++    std::vector<float> a(static_cast<size_t>(sr) * 2 * 2);
++    for (int d = 0; d < sr * 2; d += 256) e.render(&a[static_cast<size_t>(d) * 2], std::min(256, sr * 2 - d));
++    double s = 0; for (int i = sr; i < sr * 2; ++i) s += a[static_cast<size_t>(i) * 2] * a[static_cast<size_t>(i) * 2];
++    return 10 * std::log10(s / sr);
++  };
++  const double up = level(62.5, 12.f) - level(62.5, 0.f), mid = level(1000, 12.f) - level(1000, 0.f);
++  std::printf("  equalizador: 62 Hz %+.1f dB, 1 kHz %+.1f dB\n", up, mid);
++  CHECK(up > 10.5 && up < 12.5);
++  CHECK(std::fabs(mid) < 0.6);
++}
++
+ static void test_phase_offbeat() {
+   // 3.7.197: música de pista com chimbal e acordes FORTES no contratempo e bumbo na batida: a fase tem que cair no bumbo
+   const int sr = 48000; const double bpm = 128.0, beat = 60.0 / bpm * sr; const int64_t n = static_cast<int64_t>(sr * 60);
+@@ -653,6 +676,7 @@
+   test_phase_offbeat();
+   test_sidechain();
+   test_truepeak_presence();
++  test_graphic_eq();
+   test_queue();
+   test_key();
+   test_resampler();
