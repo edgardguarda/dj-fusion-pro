@@ -1,0 +1,612 @@
+diff --git a/app/src/test/java/app/djfusion/TrackShapeTest.kt b/app/src/test/java/app/djfusion/TrackShapeTest.kt
+--- a/app/src/test/java/app/djfusion/TrackShapeTest.kt
++++ b/app/src/test/java/app/djfusion/TrackShapeTest.kt
+@@ -117,4 +117,60 @@
+     @Test fun musicaCurtaNaoGeraPartes() {
+         assertTrue(TrackShape.sections(wave(40, { 200 }), 0, beatFrames).isEmpty())
+     }
++
++    // ───────────── 3.7.189: estrutura por novidade ─────────────
++
++    /** 200 batidas: intro fraca até a 40, parte cheia até a 104, quebra até a 136, parte cheia de novo (frases de 32, começando na batida 8). */
++    private fun songWave(): ByteArray = wave(200, low = { b -> if (b < 40) 60 else if (b < 104) 200 else if (b < 136) 90 else 220 })
++
++    @Test fun estruturaAchaFraseDe32ComDeslocamento() {
++        val st = TrackShape.structure(songWave(), 0, beatFrames)!!
++        assertEquals(32, st.phraseBeats)
++        assertEquals(8, st.phraseOffset)
++        assertTrue(st.confidence >= 0.25f)
++        assertEquals(listOf(40, 104, 136), st.boundaries)
++        assertEquals(40, st.mainBeat)
++    }
++
++    @Test fun estruturaSnapNaGradeDeFrases() {
++        val st = TrackShape.structure(songWave(), 0, beatFrames)!!
++        assertEquals(40, st.snapNear(45))
++        assertEquals(72, st.snapNear(60))
++        assertEquals(40, st.snapDown(71))
++        assertEquals(72, st.snapDown(72))
++    }
++
++    @Test fun estruturaSaidaNaQuebra() {
++        val st = TrackShape.structure(songWave(), 0, beatFrames)!!
++        assertEquals(104, st.exitBeat(0, 200))
++    }
++
++    @Test fun estruturaTemDrop() {
++        assertTrue(TrackShape.structure(songWave(), 0, beatFrames)!!.hasDrop())
++    }
++
++    @Test fun estruturaMusicaPlanaOuCurtaNaoTem() {
++        assertEquals(null, TrackShape.structure(wave(200, { 150 }), 0, beatFrames))
++        assertEquals(null, TrackShape.structure(wave(60, { b -> if (b < 30) 60 else 200 }), 0, beatFrames))
++        assertEquals(null, TrackShape.structure(null, 0, beatFrames))
++        assertEquals(null, TrackShape.structure(songWave(), 0, 0.0))
++    }
++
++    /** Onda de graves com um bumbo de 10 picos que começa [at] picos depois de cada batida da grade. */
++    private fun kicks(beats: Int, at: Int): ByteArray {
++        val bins = beats * binsPerBeat
++        val w = ByteArray(bins * 3)
++        for (i in 0 until bins) w[i * 3] = (if (i % binsPerBeat in at until at + 10) 250 else 10).toByte()
++        return w
++    }
++
++    @Test fun faseAfinaParaOsAtaquesDosGraves() {
++        val f = TrackShape.refinePhase(kicks(150, 6), 0, beatFrames)
++        assertTrue("fase $f", f in 4 * 320L..7 * 320L)
++    }
++
++    @Test fun faseNaoMexeQuandoJaEstaCerta() {
++        assertEquals(0L, TrackShape.refinePhase(kicks(150, 0), 0, beatFrames))
++        assertEquals(0L, TrackShape.refinePhase(null, 0, beatFrames))
++    }
+ }
+diff --git a/app/src/test/java/app/djfusion/MixRulesTest.kt b/app/src/test/java/app/djfusion/MixRulesTest.kt
+--- a/app/src/test/java/app/djfusion/MixRulesTest.kt
++++ b/app/src/test/java/app/djfusion/MixRulesTest.kt
+@@ -87,4 +87,25 @@
+         assertTrue(fim < pico)
+         assertTrue(comeco in 0.3f..0.4f)
+     }
++
++    @Test fun trocaDeGravesMistura() {
++        // antes da troca é 0, depois é 1, e sobe sem voltar atrás
++        for (beats in listOf(16, 32, 64)) {
++            assertEquals(0f, MixRules.bassSwap(10.0, 16.0, beats), 0f)
++            assertEquals(1f, MixRules.bassSwap(20.0, 16.0, beats), 0f)
++            var prev = -1f
++            var t = 14.0
++            while (t <= 19.0) { val v = MixRules.bassSwap(t, 16.0, beats); assertTrue(v >= prev); prev = v; t += 0.25 }
++        }
++        // mistura longa troca mais depressa que a curta: 1 batida depois já passou de 60%, na curta ainda não
++        assertTrue(MixRules.bassSwap(17.0, 16.0, 64) > 0.6f)
++        assertTrue(MixRules.bassSwap(17.0, 16.0, 16) < 0.6f)
++    }
++
++    @Test fun aberturaDeEspacoAntesDaTroca() {
++        assertEquals(0f, MixRules.bassDuck(16.0, 16.0, 8), 0f)
++        assertEquals(0f, MixRules.bassDuck(10.0, 16.0, 32), 0f)
++        assertEquals(1f, MixRules.bassDuck(16.0, 16.0, 32), 0f)
++        assertTrue(MixRules.bassDuck(14.0, 16.0, 32) in 0.4f..0.6f)
++    }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/MixRules.kt b/app/src/main/java/app/djfusion/ui/MixRules.kt
+--- a/app/src/main/java/app/djfusion/ui/MixRules.kt
++++ b/app/src/main/java/app/djfusion/ui/MixRules.kt
+@@ -68,4 +68,23 @@
+         15 -> 0.7             // volta (spinback)
+         else -> beats * 60.0 / bpm
+     }
++
++    /**
++     * Curva da TROCA DE GRAVES (0 = graves da que sai, 1 = graves da que entra), em batidas: [tb] batida atual da mistura,
++     * [swapBeat] onde a troca cai. Mistura curta (< 32 batidas): 2 batidas em curva suave. Mistura longa: troca em 1,5 batida com a
++     * curva mais íngreme no meio ("na marcação do um" dos DJs), em vez de afundar os graves aos poucos.
++     */
++    fun bassSwap(tb: Double, swapBeat: Double, beats: Int): Float {
++        val len = if (beats >= 32) 1.5 else 2.0
++        val x = ((tb - swapBeat) / len).coerceIn(0.0, 1.0)
++        val sm = x * x * (3 - 2 * x)
++        return (if (beats >= 32) sm * sm * (3 - 2 * sm) else sm).toFloat()   // 2 passadas de suavização: mais plana nas pontas, mais rápida no meio
++    }
++
++    /** Abertura de espaço antes da troca (0 a 1): nas 4 batidas antes dela os graves da que sai caem um pouco, para a troca não estourar. */
++    fun bassDuck(tb: Double, swapBeat: Double, beats: Int): Float {
++        if (beats < 16) return 0f
++        val x = ((tb - (swapBeat - 4.0)) / 4.0).coerceIn(0.0, 1.0)
++        return (x * x * (3 - 2 * x)).toFloat()
++    }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -675,6 +675,7 @@
+             if ((dc.tempoVariable || dn.tempoVariable) && beatsNow == 0) beatsWanted = minOf(beatsWanted, 32)
+             if (pairOv.first > 0) beatsWanted = pairOv.first
+             lastGenre = next.genre
++            normGenre(next.genre).let { gg -> if (gg.isNotEmpty()) { recentGenres.add(gg); while (recentGenres.size > 6) recentGenres.removeAt(0) } else recentGenres.clear() }
+             val style = when (if (pairOv.second > 0) pairOv.second else styleNow) {
+                 1 -> Style.EQ
+                 2 -> Style.FILTER
+@@ -693,8 +694,10 @@
+                 15 -> Style.SPIN
+                 16 -> Style.RISER
+                 else -> when {
+-                    k == null || shaky -> Style.ECHO      // sem andamento compatível: transição segura
++                    // 3.7.189: sem andamento utilizável (confiança < 30% ou incompatível): estilos perdoadores em rodízio, mistura curta
++                    k == null || shaky -> listOf(Style.ECHO, Style.FILTER, Style.WASH, Style.FADE)[playedCount % 4]
+                     softGrid -> Style.FILTER       // 3.7.189: grade pouco confiável: filtro (perdoa batida meio fora) em vez de troca de graves precisa
++                    dist >= 3 && bothStems -> Style.STEMS     // 3.7.189: tons que chocam e stems prontos: entra só bateria e melodia (sem voz nem baixo)
+                     dist >= 3 -> Style.FILTER      // tons que chocam, mas no mesmo andamento: batida casada e filtro (não eco/fade)
+                     prof.styles.isNotEmpty() -> {
+                         // estilos do modo: o CRIATIVO alterna; os outros usam o primeiro que serve para o par
+@@ -988,6 +991,19 @@
+             val turn = TrackShape.exitBeat(d.wave, d.firstBeatFrame, beat, totalBeats, posBeat)
+             if (turn in posBeat until totalBeats - 16) outro = turn
+         }
++        // 3.7.189: estrutura por novidade em todas as bandas (não só graves) e frase REAL da música
++        val st = TrackShape.structure(d.wave, d.firstBeatFrame, beat)?.takeIf { it.confidence >= 0.25f }
++        if (st != null) {
++            if (outro >= totalBeats - 8) {
++                val ex = st.exitBeat(posBeat, totalBeats)
++                if (ex in posBeat until totalBeats - 16) outro = ex
++            }
++            // a saída cai no início de uma frase da própria música (a grade de frases pode estar deslocada da grade de 16 do começo)
++            if (outro < totalBeats - 8) {
++                val sn = st.snapNear(outro)
++                if (sn >= posBeat && sn < totalBeats - 16 && kotlin.math.abs(sn - outro) <= st.phraseBeats / 2) outro = sn
++            }
++        }
+         val userBeats = beatsNow > 0
+         if (outro < totalBeats - 8 && outro >= posBeat) {
+             val len = totalBeats - outro - 1
+@@ -1011,7 +1027,8 @@
+         // se não sobra uma assim depois de agora, cai para o múltiplo de 16 de antes
+         val phrase32 = if (beatsWanted >= 32) ((totalBeats - beatsWanted - 2) / 32) * 32 else -1
+         val phrase = if (phrase32 >= posBeat) phrase32 else ((totalBeats - beatsWanted - 2) / 16) * 16
+-        val start = if (phrase >= posBeat) phrase else ((posBeat + 3) / 4) * 4
++        val phraseS = if (st != null) st.snapDown(totalBeats - beatsWanted - 2) else -1
++        val start = if (phraseS >= posBeat && phraseS >= phrase - 16) phraseS else if (phrase >= posBeat) phrase else ((posBeat + 3) / 4) * 4
+         val beats = minOf(beatsWanted, totalBeats - start - 1).coerceAtLeast(4)
+         return (first + start * beat).toLong() to beats
+     }
+@@ -1099,7 +1116,12 @@
+             else kotlin.math.max(introBeats, floor((groove - entryBeats) / 4.0) * 4.0)
+             // a entrada cai na mesma posição da FRASE (8 batidas) em que a que sai está, não só no mesmo compasso
+             val phrase = if (manualIn < 0 && drop <= entryBeats && !useDropEq && use8) 8 else 4
+-            val startBeat = base + (if (manualIn >= 0) 0.0 else (((refIdx % phrase) + phrase) % phrase).toDouble())
++            // 3.7.189: a entrada começa num início de FRASE da música que entra (grade de frases dela, achada pela novidade espectral)
++            val stIn = if (manualIn < 0 && drop <= entryBeats && !useDropEq && use8) TrackShape.structure(dn.wave, dn.firstBeatFrame, nBeat)?.takeIf { it.confidence >= 0.25f } else null
++            // só ajusta se o início de frase fica a até 8 batidas do ponto já escolhido (não vira outra parte da música)
++            val snapIn = stIn?.snapNear(base.toInt())?.toDouble()
++            val baseP = if (snapIn != null && kotlin.math.abs(snapIn - base) <= 8.0 && snapIn >= introBeats) snapIn else base
++            val startBeat = baseP + (if (manualIn >= 0) 0.0 else (((refIdx % phrase) + phrase) % phrase).toDouble())
+             NativeEngine.nativePlaySynced(
+                 other, cur, dc.firstBeatFrame.toDouble(), refBeat, dn.firstBeatFrame.toDouble(), nBeat, startBeat,
+             )
+@@ -1250,8 +1272,9 @@
+                     // a que sai perde médios e agudos aos poucos e só nas últimas batidas o volume dela some.
+                     val tb = t * beats
+                     val swapBeat = (Math.round(beats / 8.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4)).toDouble()
+-                    val swapRaw = ((tb - swapBeat) / 2.0).coerceIn(0.0, 1.0)    // a troca dos graves leva 2 batidas (antes 1), em curva suave: sem "buraco" nem pancada nos graves
+-                    val swap = (swapRaw * swapRaw * (3 - 2 * swapRaw)).toFloat()
++                    // 3.7.189: curva de troca mais musical (MixRules.bassSwap): mistura longa troca os graves em 1,5 batida e abre espaço antes
++                    val swap = MixRules.bassSwap(tb, swapBeat, beats)
++                    val duck = MixRules.bassDuck(tb, swapBeat, beats)
+                     val inUp = (tb / maxOf(2.0, swapBeat * 0.5)).coerceIn(0.0, 1.0)
+                     val tailLen = minOf(8.0, maxOf(3.0, beats / 6.0))   // a que sai some em 3 a 8 batidas (antes 2 a 4), não de uma vez
+                     val outDownRaw = ((tb - (beats - tailLen)) / tailLen).coerceIn(0.0, 1.0)
+@@ -1261,7 +1284,7 @@
+                     vm.setCrossfader(curSide + (nextSide - curSide) * xf.toFloat())
+                     // Vande Veire e De Bie (EURASIP 2018): na troca, só UMA música fica com graves E agudos; a que entra sobe com os dois
+                     // abafados e eles viram juntos no ponto da troca. Aqui os agudos da que entra partem de 35% (não zero) e os da que sai caem a 30%.
+-                    vm.setEq(cur, 0, 0.5f - 0.5f * swap)
++                    vm.setEq(cur, 0, (0.5f - 0.5f * swap - 0.08f * duck * (1f - swap)).coerceAtLeast(0f))
+                     vm.setEq(cur, 1, (0.5 - 0.3 * thin).toFloat())
+                     vm.setEq(cur, 2, (0.5 - 0.35 * swap - 0.1 * thin).toFloat().coerceAtLeast(0.05f))
+                     vm.setEq(other, 0, 0.5f * swap)
+@@ -1530,7 +1553,9 @@
+         val loaded = vm.decks.value.map { it.trackId }
+         val curKey = dc.shownKey
+         val prof = profile()
+-        val curGenre = normGenre(library.firstOrNull { it.id == dc.trackId }?.genre ?: lastGenre)
++        val curRow = library.firstOrNull { it.id == dc.trackId }
++        val curGenre = normGenre(curRow?.genre ?: lastGenre)
++        val curVocal = curRow?.vocal ?: -1f
+         val out = ArrayList<Ranked>()
+         for (c in library) {
+             if (c.bpm <= 0.0 || c.id in history || c.id in loaded || c.id in _blocked.value) continue
+@@ -1562,6 +1587,16 @@
+             score *= MixRules.bpmGate(k != null, err)
+             // som parecido (EURASIP 2018 escolhe por estilo): brilho do timbre muito diferente pesa até 15% da nota; sem medida nos dois, neutro
+             if (c.bright >= 0f && dc.bright >= 0f) score *= 0.85 + 0.15 * (1.0 - abs((c.bright - dc.bright).toDouble()) / 0.5).coerceIn(0.0, 1.0)
++            // 3.7.189: voz sobre voz brigam (duas vozes cantando juntas na troca): só pesa quando as DUAS são medidas como muito cantadas
++            var vocalNote = ""
++            if (c.vocal >= 0.35f && curVocal >= 0.35f) {
++                score *= 1.0 - 0.25 * ((minOf(c.vocal, curVocal) - 0.35f) / 0.65f).coerceIn(0f, 1f)
++                vocalNote = " · as duas cantadas"
++            }
++            // drop claro na próxima: a troca de graves consegue cair nele (bônus pequeno, só entre músicas parecidas)
++            if (c.dropy >= 0.5f) score *= 1.04
++            // não repete o mesmo gênero muitas vezes seguidas (se o gênero é conhecido e as 3 últimas já foram dele)
++            if (g.isNotEmpty() && recentGenres.size >= 3 && recentGenres.takeLast(3).all { it == g }) score *= 0.85
+             val sameArtist = c.artist.isNotBlank() && (c.artist.equals(dc.artist, true) || c.artist.equals(lastArtist, true))
+             if (sameArtist) score *= 0.7
+             val rejected = "${dc.trackId}>${c.id}" in rejections
+@@ -1582,6 +1617,8 @@
+                 if (c.energy >= 0f) append(" · energia ${c.energyLevel}")
+                 if (prof.wGenre > 0.0 && c.genre.isNotEmpty()) append(" · ").append(c.genre).append(if (genreFit >= 1.0) " (mesmo gênero)" else "")
+                 if (sameArtist) append(" · mesmo artista")
++                append(vocalNote)
++                if (c.dropy >= 0.5f) append(" · tem drop")
+                 if (rejected) append(" · você já trocou")
+                 append(volNote)
+             }
+@@ -1851,6 +1888,8 @@
+ 
+     /** Gênero da música que tocou por último (quando a atual não está na lista). */
+     @Volatile private var lastGenre: String = ""
++    /** Gêneros das últimas faixas tocadas pelo AUTO DJ (para não repetir o mesmo gênero sem parar). */
++    private val recentGenres = ArrayList<String>()
+ 
+     private fun keyText(d: DeckUi): String = d.key?.code ?: "tom ?"
+     private fun bpmText(d: DeckUi): String = String.format(java.util.Locale.ROOT, "%.0f BPM", d.bpm)
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -1645,6 +1645,21 @@
+      * Grade da faixa: usa a rede neural de batidas (Beat This!) quando o modelo já foi baixado e a grade dela é confiável;
+      * se não, a detecção clássica. Fica com a de maior confiança quando as duas concordam no andamento (±3%) ou a rede é boa.
+      */
++    /** 1 se a faixa tem um drop claro (estrutura por novidade), 0 se não (ou sem grade/estrutura legível). */
++    private fun dropyOf(wave: ByteArray?, a: Analysis): Float {
++        if (a.bpm <= 0.0) return 0f
++        val beat = 60.0 * NativeEngine.SAMPLE_RATE / a.bpm
++        return if (app.djfusion.harmony.TrackShape.structure(wave, a.firstBeatFrame, beat)?.hasDrop() == true) 1f else 0f
++    }
++
++    /** Grade com confiança baixa: afina a fase (até ±80 ms) pelos ataques dos graves. Só em análise NOVA (nunca em grade já salva, travada ou ajustada à mão). */
++    private fun refineSoftGrid(a: Analysis, h: Long): Analysis {
++        if (a.bpm <= 0.0 || a.confidence >= GRID_TRUST) return a
++        val beat = 60.0 * NativeEngine.SAMPLE_RATE / a.bpm
++        val f = app.djfusion.harmony.TrackShape.refinePhase(NativeEngine.nativeTrackPeaks(h), a.firstBeatFrame, beat)
++        return if (f == a.firstBeatFrame) a else a.copy(firstBeatFrame = f)
++    }
++
+     private fun analyzeGrid(h: Long): Analysis {
+         val out = DoubleArray(3)
+         NativeEngine.nativeAnalyze(h, out)
+@@ -1686,7 +1701,7 @@
+                     NeuralStems.workPriority()
+                     var a = db.analysis(row.id)
+                     if (a == null) {
+-                        a = analyzeGrid(r.trackHandle)
++                        a = refineSoftGrid(analyzeGrid(r.trackHandle), r.trackHandle)
+                     }
+                     if (a.keyTonic < 0) {
+                         val k = IntArray(4)
+@@ -1697,6 +1712,7 @@
+                     if (a.energy < 0f) a = a.copy(energy = NativeEngine.nativeAnalyzeEnergy(r.trackHandle).coerceAtLeast(0f))
+                     if (a.bright < 0f) a = a.copy(bright = NativeEngine.nativeAnalyzeBrightness(r.trackHandle))
+                     db.saveAnalysis(row.id, a)
++                    if (row.dropy < 0f) db.saveDropy(row.id, dropyOf(NativeEngine.nativeTrackPeaks(r.trackHandle), a))
+                 }
+             } finally {
+                 NativeEngine.nativeFreeTrack(r.trackHandle)
+@@ -2526,6 +2542,15 @@
+             r
+         }
+         setDeck(deck) { it.copy(stemProgress = if (ok) 1f else -1f, vocal = if (ok) vocalEnv else null) }
++        // guarda o quanto a faixa é cantada (média da voz separada), para o AUTO DJ evitar voz sobre voz
++        val ve = vocalEnv
++        val tid = _decks.value[deck].trackId
++        if (ok && ve != null && ve.isNotEmpty() && tid >= 0L) {
++            var sum = 0L
++            for (b in ve) sum += (b.toInt() and 0xFF)
++            val mean = (sum.toDouble() / ve.size / 255.0).toFloat().coerceIn(0f, 1f)
++            withContext(Dispatchers.IO) { db.saveVocal(tid, mean) }
++        }
+         if (ok) say("Stems prontos no deck ${deckName(deck)} (${if (NeuralStems.lastUsedAi(deck)) "IA Spleeter" else "separador comum"}): voz, bateria, baixo e melodia.")
+     }
+ 
+@@ -4364,7 +4389,7 @@
+                         NeuralStems.workPriority()
+                         var a = cached
+                         if (a == null) {
+-                            a = analyzeGrid(h)
++                            a = refineSoftGrid(analyzeGrid(h), h)
+                         }
+                         if (a.keyTonic < 0) {
+                             val k = IntArray(4)
+@@ -4379,6 +4404,7 @@
+                             a = a.copy(bright = NativeEngine.nativeAnalyzeBrightness(h))
+                             if (a.bright >= 0f) db.saveBrightness(row.id, a.bright)
+                         }
++                        if (row.dropy < 0f && a.bpm > 0.0) db.saveDropy(row.id, dropyOf(NativeEngine.nativeTrackPeaks(h), a))
+                         val fin: Analysis = a
+                         if (!complete) db.saveAnalysis(row.id, fin)
+                         val tm = try { tempoMapOf(row.id, h, fin) } catch (_: Exception) { emptyList() }
+diff --git a/app/src/main/java/app/djfusion/harmony/TrackShape.kt b/app/src/main/java/app/djfusion/harmony/TrackShape.kt
+--- a/app/src/main/java/app/djfusion/harmony/TrackShape.kt
++++ b/app/src/main/java/app/djfusion/harmony/TrackShape.kt
+@@ -249,4 +249,203 @@
+         }
+         return out
+     }
++
++    // ───────────── 3.7.189: estrutura por NOVIDADE espectral (todas as bandas), frase dominante e fase da grade ─────────────
++
++    /**
++     * Estrutura da música: frase dominante, onde as frases começam e onde a música muda de parte.
++     * [phraseBeats] 8, 16 ou 32; [phraseOffset] batida (0 até phraseBeats-1) onde as frases COMEÇAM nesta música;
++     * [boundaries] batidas (início de compasso, na grade de frases) onde há mudança clara; [level] energia por compasso;
++     * [confidence] de 0 a 1 (quão clara é a estrutura); [mainBeat] início da parte principal depois da intro (0 se não há intro).
++     */
++    class Structure(
++        val phraseBeats: Int,
++        val phraseOffset: Int,
++        val boundaries: List<Int>,
++        val level: FloatArray,
++        val confidence: Float,
++        val mainBeat: Int,
++    ) {
++        /** Início de frase mais perto de [beat] (empate: o anterior). */
++        fun snapNear(beat: Int): Int {
++            val down = snapDown(beat)
++            val up = down + phraseBeats
++            return if (beat - down <= up - beat) down else up
++        }
++
++        /** Início de frase igual ou anterior a [beat]. */
++        fun snapDown(beat: Int): Int = Math.floorDiv(beat - phraseOffset, phraseBeats) * phraseBeats + phraseOffset
++
++        /** Há um DROP claro: uma mudança da frase em que a energia salta 35% ou mais sobre a de antes (que era fraca, abaixo da mediana). */
++        fun hasDrop(): Boolean {
++            if (confidence < 0.25f || level.size < 16) return false
++            val sorted = level.sortedArray()
++            val med = sorted[sorted.size / 2]
++            if (med <= 0f) return false
++            for (b in boundaries) {
++                val bar = b / 4
++                if (bar < 4 || bar + 4 > level.size) continue
++                var before = 0f; var after = 0f
++                for (k in 1..4) before += level[bar - k]
++                for (k in 0 until 4) after += level[bar + k]
++                before /= 4f; after /= 4f
++                if (before < 0.9f * med && after >= 1.35f * before && after >= 0.9f * med) return true
++            }
++            return false
++        }
++
++        /**
++         * Batida de SAÍDA pela novidade: a última mudança da música, nas últimas 96 batidas antes de [endBeat], depois da qual a energia
++         * cai a menos de 80% do que era. -1 se não há. [fromBeat] é a primeira batida possível.
++         */
++        fun exitBeat(fromBeat: Int, endBeat: Int): Int {
++            var best = -1
++            var bestScore = 0.0
++            for (b in boundaries) {
++                if (b < fromBeat || b > endBeat - 16 || b < endBeat - 96) continue
++                val bar = b / 4
++                if (bar < 4 || bar >= level.size) continue
++                var before = 0.0
++                for (k in 1..4) before += level[bar - k]
++                val ac = minOf(4, level.size - bar)
++                var after = 0.0
++                for (k in 0 until ac) after += level[bar + k]
++                before /= 4.0
++                after /= ac
++                if (before <= 0.0) continue
++                val ratio = after / before
++                if (ratio < 0.8) {
++                    val score = (1.0 - ratio) + 0.004 * b
++                    if (score > bestScore) { bestScore = score; best = b }
++                }
++            }
++            return best
++        }
++    }
++
++    private fun avg(a: FloatArray, from: Int, len: Int): Float {
++        var s = 0f
++        for (i in from until from + len) s += a[i]
++        return s / len
++    }
++
++    /**
++     * Estrutura pela curva de NOVIDADE: por compasso, compara a média das 3 bandas (em escala logarítmica) dos 4 compassos de depois com
++     * os 4 de antes (fluxo espectral suavizado). A frase dominante (8, 16 ou 32 batidas) é a grade de compassos onde as mudanças mais
++     * caem. Null se não há grade/dados ou a música é curta (menos de 24 compassos) ou plana.
++     */
++    fun structure(wave: ByteArray?, firstBeat: Long, beatFrames: Double): Structure? {
++        if (wave == null || beatFrames <= 0.0) return null
++        val low = bandPerBeat(wave, firstBeat, beatFrames, 0)
++        val mid = bandPerBeat(wave, firstBeat, beatFrames, 1)
++        val high = bandPerBeat(wave, firstBeat, beatFrames, 2)
++        val n = minOf(low.size, mid.size, high.size)
++        val bars = n / 4
++        if (bars < 24) return null
++        val level = FloatArray(bars)
++        val fl = FloatArray(bars)
++        val fm = FloatArray(bars)
++        val fh = FloatArray(bars)
++        for (b in 0 until bars) {
++            var l = 0f; var m = 0f; var h = 0f
++            for (k in 0 until 4) { val i = b * 4 + k; l += low[i]; m += mid[i]; h += high[i] }
++            level[b] = (l + 0.7f * m + 0.4f * h) / 4f
++            fl[b] = kotlin.math.ln(1.0 + l / 4.0).toFloat()
++            fm[b] = kotlin.math.ln(1.0 + m / 4.0).toFloat()
++            fh[b] = kotlin.math.ln(1.0 + h / 4.0).toFloat()
++        }
++        val w = 4
++        val nov = FloatArray(bars)
++        var sum = 0.0
++        var cnt = 0
++        for (b in w..bars - w) {
++            nov[b] = 1.0f * kotlin.math.abs(avg(fl, b, w) - avg(fl, b - w, w)) +
++                0.8f * kotlin.math.abs(avg(fm, b, w) - avg(fm, b - w, w)) +
++                0.6f * kotlin.math.abs(avg(fh, b, w) - avg(fh, b - w, w))
++            sum += nov[b]
++            cnt++
++        }
++        if (cnt < 4) return null
++        val mean = sum / cnt
++        if (mean < 1e-3) return null
++        // pontuação de cada grade de frases: média da novidade nos compassos da grade, melhor deslocamento, relativa à média geral
++        fun lattice(p: Int): Pair<Float, Int> {
++            var best = 0f
++            var bestO = 0
++            for (o in 0 until p) {
++                var s = 0.0
++                var c = 0
++                var b = o
++                while (b < w) b += p
++                while (b <= bars - w) { s += nov[b]; c++; b += p }
++                if (c >= 3) {
++                    val sc = (s / c / mean).toFloat()
++                    if (sc > best) { best = sc; bestO = o }
++                }
++            }
++            return best to bestO
++        }
++        val r8 = lattice(2)
++        val r16 = lattice(4)
++        val r32 = lattice(8)
++        var pb = 16
++        var sc = r16.first
++        var offBars = r16.second
++        if (r32.first >= 1.15f * r16.first) { pb = 32; sc = r32.first; offBars = r32.second }
++        else if (r8.first >= 1.1f * r16.first) { pb = 8; sc = r8.first; offBars = r8.second }
++        val conf = ((sc - 1f) / 1.5f).coerceIn(0f, 1f)
++        val step = pb / 4
++        val thr = (1.3 * mean).toFloat()
++        val bounds = ArrayList<Int>()
++        var b = offBars
++        while (b < w) b += step
++        while (b <= bars - w) {
++            if (nov[b] >= thr) bounds.add(b * 4)
++            b += step
++        }
++        // parte principal: primeira mudança em que a energia passa de fraca (< 75% do normal) para cheia (>= 85%)
++        val med = median(level)
++        var main = 0
++        if (med > 0f) {
++            for (bd in bounds) {
++                val bar = bd / 4
++                if (bar < w || bar + w > bars) continue
++                if (avg(level, bar - w, w) < 0.75f * med && avg(level, bar, w) >= 0.85f * med) { main = bd; break }
++            }
++        }
++        return Structure(pb, offBars * 4, bounds, level, conf, main)
++    }
++
++    /**
++     * Afina a fase da grade (até ±80 ms) pelos ataques dos graves: soma a subida dos graves logo depois de cada batida da grade para cada
++     * deslocamento e escolhe o melhor. Só troca se melhorar mais de 10% sobre a grade original (senão devolve [firstBeat]).
++     */
++    fun refinePhase(wave: ByteArray?, firstBeat: Long, beatFrames: Double): Long {
++        if (wave == null || beatFrames <= 0.0) return firstBeat
++        val bins = wave.size / 3
++        val total = bins.toLong() * FRAMES_PER_BIN
++        val beats = ((total - firstBeat) / beatFrames).toInt().coerceAtMost(600)
++        if (beats < 32) return firstBeat
++        val maxShift = 12
++        fun score(shift: Int): Double {
++            var s = 0.0
++            for (i in 0 until beats) {
++                val c = ((firstBeat + i * beatFrames) / FRAMES_PER_BIN).toInt() + shift
++                if (c < 3 || c + 2 >= bins) continue
++                val rise = (wave[(c + 1) * 3].toInt() and 0xFF) - (wave[(c - 2) * 3].toInt() and 0xFF)
++                if (rise > 0) s += rise
++            }
++            return s
++        }
++        val base = score(0)
++        var best = 0
++        var bestScore = base
++        for (sh in -maxShift..maxShift) {
++            if (sh == 0) continue
++            val sc = score(sh)
++            if (sc > bestScore) { bestScore = sc; best = sh }
++        }
++        if (best == 0 || bestScore < base * 1.10) return firstBeat
++        return firstBeat + best.toLong() * FRAMES_PER_BIN
++    }
+ }
+diff --git a/app/src/main/java/app/djfusion/data/LibraryDb.kt b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+--- a/app/src/main/java/app/djfusion/data/LibraryDb.kt
++++ b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+@@ -31,6 +31,12 @@
+     val loudness: Float = 0f,
+     /** Brilho do timbre de 0 a 1 (-1 = não medido). Usado pelo AUTO DJ para escolher músicas de som parecido. */
+     val bright: Float = -1f,
++    /** Confiança da grade de batidas (0 a 1; -1 = não analisada). */
++    val bpmConf: Float = -1f,
++    /** Quanto a faixa é cantada (média da voz separada, 0 a 1; -1 = ainda não medida: só depois que os stems da faixa rodam). */
++    val vocal: Float = -1f,
++    /** 1 = tem um drop claro (volta dos graves depois de uma quebra), 0 = não tem, -1 = não medido. */
++    val dropy: Float = -1f,
+ ) {
+     /** Energia de 1 a 10, como no Mixed In Key (0 = não medida). */
+     val energyLevel: Int get() = if (energy < 0f) 0 else (1 + Math.round(energy * 9f)).coerceIn(1, 10)
+@@ -57,7 +63,7 @@
+  * Só guarda o endereço (content://) de arquivos que o usuário escolheu, nunca cópias dos arquivos.
+  * Guarda também o andamento detectado e as hot cues de cada faixa. Playlists e tom entram depois, com migração.
+  */
+-class LibraryDb(context: Context) : SQLiteOpenHelper(context, "library.db", null, 8) {
++class LibraryDb(context: Context) : SQLiteOpenHelper(context, "library.db", null, 9) {
+ 
+     override fun onCreate(db: SQLiteDatabase) {
+         db.execSQL(
+@@ -69,7 +75,7 @@
+                 "duration_ms INTEGER NOT NULL, " +
+                 "created_at INTEGER NOT NULL, " +
+                 "bpm REAL, first_beat INTEGER, bpm_conf REAL, " +
+-                "key_tonic INTEGER, key_minor INTEGER, key_conf REAL, energy REAL, genre TEXT, fav INTEGER NOT NULL DEFAULT 0, loudness REAL, bright REAL)",
++                "key_tonic INTEGER, key_minor INTEGER, key_conf REAL, energy REAL, genre TEXT, fav INTEGER NOT NULL DEFAULT 0, loudness REAL, bright REAL, vocal REAL, dropy REAL)",
+         )
+         db.execSQL("CREATE INDEX idx_tracks_title ON tracks (title)")
+         db.execSQL("CREATE INDEX idx_tracks_artist ON tracks (artist)")
+@@ -108,6 +114,8 @@
+         if (oldVersion < 7) db.execSQL("ALTER TABLE tracks ADD COLUMN loudness REAL")
+         // brilho do timbre (v8): só acrescenta uma coluna; faixas antigas ficam sem valor e ganham um ao serem carregadas num deck
+         if (oldVersion < 8) db.execSQL("ALTER TABLE tracks ADD COLUMN bright REAL")
++        // v9: voz média e drop claro (AUTO DJ); só acrescenta colunas, faixas antigas ficam sem valor até serem carregadas
++        if (oldVersion < 9) { db.execSQL("ALTER TABLE tracks ADD COLUMN vocal REAL"); db.execSQL("ALTER TABLE tracks ADD COLUMN dropy REAL") }
+     }
+ 
+     /** Liga/desliga a estrela da faixa. */
+@@ -189,6 +197,16 @@
+         return 0f
+     }
+ 
++    fun saveVocal(trackId: Long, vocal: Float) {
++        val v = ContentValues().apply { put("vocal", vocal.toDouble()) }
++        writableDatabase.update("tracks", v, "id = ?", arrayOf(trackId.toString()))
++    }
++
++    fun saveDropy(trackId: Long, dropy: Float) {
++        val v = ContentValues().apply { put("dropy", dropy.toDouble()) }
++        writableDatabase.update("tracks", v, "id = ?", arrayOf(trackId.toString()))
++    }
++
+     fun saveBrightness(trackId: Long, bright: Float) {
+         val v = ContentValues().apply { put("bright", bright.toDouble()) }
+         writableDatabase.update("tracks", v, "id = ?", arrayOf(trackId.toString()))
+@@ -249,11 +267,14 @@
+             favorite = !c.isNull(12) && c.getInt(12) == 1,
+             loudness = if (c.isNull(13)) 0f else c.getFloat(13),
+             bright = if (c.isNull(14)) -1f else c.getFloat(14),
++            bpmConf = if (c.isNull(6)) -1f else c.getFloat(6),
++            vocal = if (c.isNull(15)) -1f else c.getFloat(15),
++            dropy = if (c.isNull(16)) -1f else c.getFloat(16),
+         )
+     }
+ 
+     private companion object {
+-        val ROW_COLS = arrayOf("id", "uri", "title", "artist", "duration_ms", "bpm", "bpm_conf", "key_tonic", "key_minor", "key_conf", "energy", "genre", "fav", "loudness", "bright")
++        val ROW_COLS = arrayOf("id", "uri", "title", "artist", "duration_ms", "bpm", "bpm_conf", "key_tonic", "key_minor", "key_conf", "energy", "genre", "fav", "loudness", "bright", "vocal", "dropy")
+     }
+ 
+     /** Hot cues da faixa: posição em quadros de cada uma das 4 posições, -1 quando vazia. */

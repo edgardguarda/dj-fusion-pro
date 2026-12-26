@@ -1,0 +1,170 @@
+diff --git a/app/src/test/java/app/djfusion/MixRulesTest.kt b/app/src/test/java/app/djfusion/MixRulesTest.kt
+--- a/app/src/test/java/app/djfusion/MixRulesTest.kt
++++ b/app/src/test/java/app/djfusion/MixRulesTest.kt
+@@ -108,4 +108,33 @@
+         assertEquals(1f, MixRules.bassDuck(16.0, 16.0, 32), 0f)
+         assertTrue(MixRules.bassDuck(14.0, 16.0, 32) in 0.4f..0.6f)
+     }
++
++    @Test fun mixagemDeDjTemConstrucaoTrocaESaida() {
++        for (beats in listOf(16, 32, 64, 128)) {
++            val sb = (Math.round(beats / 8.0).toInt() * 4).toDouble()
++            val ini = MixRules.proFrame(0.0, beats, sb)
++            assertEquals(0f, ini.xf, 0f)
++            assertEquals(0f, ini.inLow, 0f)               // a que entra começa sem graves
++            assertEquals(0.08f, ini.inFilter, 0.001f)     // e abafada
++            val fim = MixRules.proFrame(beats.toDouble(), beats, sb)
++            assertEquals(1f, fim.xf, 0.001f)
++            assertEquals(0.92f, fim.outFilter, 0.001f)    // a que sai terminou na passa-alta
++            assertEquals(0f, fim.outLow, 0f)
++            assertEquals(0.5f, fim.inLow, 0.001f)
++            var prev = -1f
++            var t = 0.0
++            while (t <= beats) {
++                val f = MixRules.proFrame(t, beats, sb)
++                assertTrue("crossfader não volta: $t", f.xf >= prev - 1e-6f)
++                prev = f.xf
++                if (t < sb - 0.01) assertEquals("graves da que entra só depois da troca", 0f, f.inLow, 1e-6f)
++                t += 0.25
++            }
++            // o crossfader é em degraus (não linear): no meio da construção a diferença para a reta é grande em algum ponto
++            var maxDev = 0.0
++            t = 0.0
++            while (t <= sb) { maxDev = maxOf(maxDev, Math.abs(MixRules.proFrame(t, beats, sb).xf - 0.55 * t / sb)); t += 0.25 }
++            if (sb >= 8) assertTrue("degraus", maxDev > 0.02)
++        }
++    }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/MixRules.kt b/app/src/main/java/app/djfusion/ui/MixRules.kt
+--- a/app/src/main/java/app/djfusion/ui/MixRules.kt
++++ b/app/src/main/java/app/djfusion/ui/MixRules.kt
+@@ -87,4 +87,45 @@
+         val x = ((tb - (swapBeat - 4.0)) / 4.0).coerceIn(0.0, 1.0)
+         return (x * x * (3 - 2 * x)).toFloat()
+     }
++
++    /**
++     * Um instante da mixagem "de DJ" (valores prontos para o mixer). Equalizador: 0 = corta, 0,5 = neutro. Filtro: 0,5 = neutro,
++     * acima = passa-alta (tira graves), abaixo = passa-baixa (abafa). [xf] é o quanto a que entra aparece (0 a 1).
++     */
++    class ProFrame(
++        val xf: Float,
++        val outLow: Float, val outMid: Float, val outHigh: Float, val outFilter: Float,
++        val inLow: Float, val inFilter: Float,
++    )
++
++    private fun sm(x: Double): Double { val c = x.coerceIn(0.0, 1.0); return c * c * (3 - 2 * c) }
++    private fun ramp(tb: Double, a: Double, b: Double): Double = if (b <= a) (if (tb >= b) 1.0 else 0.0) else sm((tb - a) / (b - a))
++
++    /**
++     * Mixagem de DJ de verdade, em batidas ([tb] de 0 a [beats], troca principal dos graves em [swapBeat]):
++     *  1) CONSTRUÇÃO (até a troca): a que entra sobe em DEGRAUS a cada 4 batidas (até 55%), sem graves e abafada (passa-baixa que vai abrindo);
++     *     a que sai já vai afinando (passa-alta leve, médios caindo). Nunca duas músicas com graves ao mesmo tempo.
++     *  2) TROCA: os graves passam de uma para a outra (bassSwap), a que entra abre o filtro por completo, a que sai perde agudos.
++     *  3) SAÍDA: a que sai varre a passa-alta até sumir enquanto a que entra toma o resto do crossfader.
++     */
++    fun proFrame(tb: Double, beats: Int, swapBeat: Double): ProFrame {
++        val steps = maxOf(1, (swapBeat / 4.0).toInt())
++        val xf: Double = if (tb < swapBeat) {
++            val i = minOf(steps - 1, (tb / 4.0).toInt())
++            val frac = tb - 4.0 * i
++            0.55 * (i + sm(frac / 1.0)) / steps
++        } else {
++            0.55 + 0.45 * ramp(tb, swapBeat, beats - 1.0)
++        }
++        val swap = bassSwap(tb, swapBeat, beats)
++        val duck = bassDuck(tb, swapBeat, beats)
++        val build = ramp(tb, 0.0, swapBeat)
++        val post = ramp(tb, swapBeat, beats.toDouble())
++        val outLow = (0.5f - 0.5f * swap - 0.08f * duck * (1f - swap)).coerceAtLeast(0f)
++        val outMid = (0.5 - 0.3 * ramp(tb, swapBeat * 0.5, beats.toDouble())).toFloat()
++        val outHigh = (0.5 - 0.35 * swap - 0.1 * post).toFloat().coerceAtLeast(0.05f)
++        val outFilter = (0.5 + 0.12 * build + 0.30 * post).toFloat()
++        val inFilter = (0.08 + 0.42 * ramp(tb, 0.0, swapBeat * 0.9)).toFloat()
++        return ProFrame(xf.toFloat(), outLow, outMid, outHigh, outFilter, 0.5f * swap, inFilter)
++    }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -695,8 +695,12 @@
+                 16 -> Style.RISER
+                 else -> when {
+                     // 3.7.189: sem andamento utilizável (confiança < 30% ou incompatível): estilos perdoadores em rodízio, mistura curta
+-                    k == null || shaky -> listOf(Style.ECHO, Style.FILTER, Style.WASH, Style.FADE)[playedCount % 4]
++                    k == null && shaky -> Style.FADE            // 3.7.191: FADE só quando NADA serve (sem andamento comum E grade sem confiança)
++                    k == null || shaky -> listOf(Style.ECHO, Style.FILTER, Style.WASH)[playedCount % 3]
+                     softGrid -> Style.FILTER       // 3.7.189: grade pouco confiável: filtro (perdoa batida meio fora) em vez de troca de graves precisa
++                    // 3.7.191: voz forte nas duas: nunca duas vozes juntas (STEMS tira a voz de uma; sem stems, FILTER abafa a que sai)
++                    next.vocal >= 0.35f && (vm.tracks.value.firstOrNull { it.id == dc.trackId }?.vocal ?: -1f) >= 0.35f ->
++                        if (bothStems) Style.STEMS else Style.FILTER
+                     dist >= 3 && bothStems -> Style.STEMS     // 3.7.189: tons que chocam e stems prontos: entra só bateria e melodia (sem voz nem baixo)
+                     dist >= 3 -> Style.FILTER      // tons que chocam, mas no mesmo andamento: batida casada e filtro (não eco/fade)
+                     prof.styles.isNotEmpty() -> {
+@@ -1069,6 +1073,9 @@
+         if (style == Style.FILTERX) vm.setFilter(other, 0.08f)      // a que entra começa abafada (passa-baixa) e vai abrindo
+         // curva "mixagem": as duas músicas ficam com volume cheio no meio (a de potência constante faz a que sai cair desde o começo)
+         val xfCurveBefore = vm.xfCurve.value
++        // 3.7.191: onde cai a troca principal dos graves (metade da mixagem; com drop da que entra, o drop cai nela — ver "drop swap" abaixo)
++        val eqSwapBeat = (Math.round(beats / 8.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4)).toDouble()
++        if (style == Style.EQ || style == Style.FILTER) { vm.setFilter(other, 0.08f); vm.setEq(other, 0, 0f) }
+         NativeEngine.nativeSetCrossfaderCurve(1)
+         lastPair = dc.trackId to dn.trackId
+         lastMixStartNs = System.nanoTime()
+@@ -1266,34 +1273,17 @@
+             }
+             val s = (t * t * t * (t * (t * 6 - 15) + 10)).toFloat()   // curva suave nas pontas (sem arrancada nem freada brusca)
+             when (style) {
+-                Style.EQ -> {
+-                    // Troca de graves de DJ: a que entra sobe depressa, SEM graves, e fica ao lado da que sai (as duas
+-                    // com volume cheio, curva de mixagem). No compasso do meio os graves trocam em 1 batida. Depois,
+-                    // a que sai perde médios e agudos aos poucos e só nas últimas batidas o volume dela some.
++                Style.EQ, Style.FILTER -> {
++                    // 3.7.191: MIXAGEM DE DJ (MixRules.proFrame): construção com a que entra sem graves e abafada, crossfader em degraus
++                    // sincronizados com as batidas, troca de graves musical e saída com passa-alta na que sai. FILTER troca mais tarde (60%).
+                     val tb = t * beats
+-                    val swapBeat = (Math.round(beats / 8.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4)).toDouble()
+-                    // 3.7.189: curva de troca mais musical (MixRules.bassSwap): mistura longa troca os graves em 1,5 batida e abre espaço antes
+-                    val swap = MixRules.bassSwap(tb, swapBeat, beats)
+-                    val duck = MixRules.bassDuck(tb, swapBeat, beats)
+-                    val inUp = (tb / maxOf(2.0, swapBeat * 0.5)).coerceIn(0.0, 1.0)
+-                    val tailLen = minOf(8.0, maxOf(3.0, beats / 6.0))   // a que sai some em 3 a 8 batidas (antes 2 a 4), não de uma vez
+-                    val outDownRaw = ((tb - (beats - tailLen)) / tailLen).coerceIn(0.0, 1.0)
+-                    val outDown = outDownRaw * outDownRaw * (3 - 2 * outDownRaw)
+-                    val thin = ((tb - swapBeat) / (beats - tailLen - swapBeat).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+-                    val xf = 0.5 * (inUp * inUp * (3 - 2 * inUp)) + 0.5 * outDown
+-                    vm.setCrossfader(curSide + (nextSide - curSide) * xf.toFloat())
+-                    // Vande Veire e De Bie (EURASIP 2018): na troca, só UMA música fica com graves E agudos; a que entra sobe com os dois
+-                    // abafados e eles viram juntos no ponto da troca. Aqui os agudos da que entra partem de 35% (não zero) e os da que sai caem a 30%.
+-                    vm.setEq(cur, 0, (0.5f - 0.5f * swap - 0.08f * duck * (1f - swap)).coerceAtLeast(0f))
+-                    vm.setEq(cur, 1, (0.5 - 0.3 * thin).toFloat())
+-                    vm.setEq(cur, 2, (0.5 - 0.35 * swap - 0.1 * thin).toFloat().coerceAtLeast(0.05f))
+-                    vm.setEq(other, 0, 0.5f * swap)
+-                    vm.setEq(other, 2, 0.5f * (0.35f + 0.65f * swap))
+-                }
+-                Style.FILTER -> {
+-                    vm.setCrossfader(curSide + (nextSide - curSide) * s)
+-                    vm.setFilter(cur, (0.5 + 0.42 * t).toFloat())          // a que sai vai perdendo os graves pelo filtro
+-                    vm.setEq(other, 0, (0.5 * ((t - 0.4) / 0.3).coerceIn(0.0, 1.0)).toFloat())
++                    val sb = if (style == Style.FILTER) (Math.round(beats * 0.6 / 4.0).toInt() * 4).coerceIn(4, maxOf(4, beats - 4)).toDouble() else eqSwapBeat
++                    val f = MixRules.proFrame(tb, beats, sb)
++                    vm.setCrossfader(curSide + (nextSide - curSide) * f.xf)
++                    vm.setEq(cur, 0, f.outLow); vm.setEq(cur, 1, f.outMid); vm.setEq(cur, 2, f.outHigh)
++                    vm.setFilter(cur, f.outFilter)
++                    vm.setEq(other, 0, f.inLow)
++                    vm.setFilter(other, f.inFilter)
+                 }
+                 Style.STEMS -> {
+                     // a que entra sobe na primeira metade; no meio a voz e o baixo passam de uma para a outra
+@@ -1422,8 +1412,9 @@
+         if (outLooped && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (style == Style.ROLL && vm.decks.value[cur].loopBeats != 0) vm.toggleLoop(cur, vm.decks.value[cur].loopBeats)
+         if (style == Style.ECHO || style == Style.REVERB || style == Style.WASH || style == Style.RISER) vm.restoreFx(cur)   // volta o efeito que o DJ tinha escolhido
+-        if (style == Style.FILTER || style == Style.DROP || style == Style.FILTERX || style == Style.WASH || style == Style.RISER) vm.setFilter(cur, 0.5f)
+-        if (style == Style.FILTERX) vm.setFilter(other, 0.5f)
++        if (style == Style.EQ || style == Style.FILTER || style == Style.DROP || style == Style.FILTERX || style == Style.WASH || style == Style.RISER) vm.setFilter(cur, 0.5f)
++        if (style == Style.FILTERX || style == Style.EQ || style == Style.FILTER) vm.setFilter(other, 0.5f)
++        if (style == Style.EQ || style == Style.FILTER) { for (b in 0..2) { vm.setEq(cur, b, 0.5f); vm.setEq(other, b, 0.5f) } }
+         if (style == Style.LOOP && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (guardVoice) { vm.setStemGain(other, 0, 1f); vm.stemPreset(cur, 0) }
+         vm.setCrossfader(nextSide)

@@ -1,0 +1,397 @@
+diff --git a/app/src/androidTest/java/app/djfusion/E2ETest.kt b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+--- a/app/src/androidTest/java/app/djfusion/E2ETest.kt
++++ b/app/src/androidTest/java/app/djfusion/E2ETest.kt
+@@ -939,6 +939,17 @@
+             SystemClock.sleep(300)
+             val exp = p0 + (SystemClock.uptimeMillis() - t0) / 1000.0 * 48000 * vm.decks.value[0].rate
+             check(abs(pos(0) - exp) < 48000 * 0.45, "depois da censura: ${pos(0) / 48000.0} s, esperado ${exp / 48000.0} s")
++            log("info  censura 1: desvio ${"%.0f".format((pos(0) - exp) / 48.0)} ms")
++            // segunda censura logo em seguida e um toque duplo: o segundo toque não pode atrapalhar (a censura agora é feita no motor)
++            val q0 = pos(0); val u0 = SystemClock.uptimeMillis()
++            rule.runOnUiThread { vm.censor(0); vm.censor(0) }
++            SystemClock.sleep(200)
++            check(vm.decks.value[0].reverse, "segunda censura não começou")
++            waitFor(4000, "segunda censura acabar") { !vm.decks.value[0].reverse }
++            SystemClock.sleep(300)
++            val exp2 = q0 + (SystemClock.uptimeMillis() - u0) / 1000.0 * 48000 * vm.decks.value[0].rate
++            log("info  censura 2 (toque duplo): desvio ${"%.0f".format((pos(0) - exp2) / 48.0)} ms")
++            check(abs(pos(0) - exp2) < 48000 * 0.45, "depois da segunda censura: ${pos(0) / 48000.0} s, esperado ${exp2 / 48000.0} s")
+         }
+         if (vm.decks.value[0].playing) runCatching { tap("Pausar deck A") }
+         SystemClock.sleep(300)
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2096,22 +2096,20 @@
+         val d = _decks.value[deck]
+         if (!d.playing) { say("CENSURA precisa do deck ${deckName(deck)} tocando."); return }
+         if (d.reverse) return
+-        val beatMs = if (d.hasBpm) (60000.0 / d.playedBpm).toLong() else 500L
+-        val st = LongArray(4)
+-        NativeEngine.nativeDeckState(deck, st)
+-        val from = st[1]
+-        val t0 = android.os.SystemClock.elapsedRealtime()
+-        runFx(deck) {
+-            setDeck(deck) { it.copy(reverse = true) }
+-            NativeEngine.nativeScratch(deck, true, -d.rate)
+-            delay(beatMs * 2)
+-            NativeEngine.nativeScratch(deck, false, 0f)
+-            val elapsed = android.os.SystemClock.elapsedRealtime() - t0
+-            NativeEngine.nativeSeek(deck, from + (elapsed / 1000.0 * NativeEngine.SAMPLE_RATE * d.rate).toLong())
+-            setDeck(deck) { it.copy(reverse = false) }
+-        }
++        val beatSec = if (d.hasBpm) 60.0 / d.playedBpm else 0.5
++        // feita dentro do motor de áudio: 2 batidas ao contrário e volta onde a música estaria, contado em quadros de áudio
++        // (antes dependia do relógio do app e de 3 comandos separados; um que se atrasasse ou se perdesse deixava a música no lugar errado)
++        fxJobs[deck]?.cancel()
++        censorSeen[deck] = false
++        censorAt[deck] = android.os.SystemClock.elapsedRealtime()
++        setDeck(deck) { it.copy(reverse = true) }
++        NativeEngine.nativeCensor(deck, (beatSec * 2 * NativeEngine.SAMPLE_RATE).toLong(), d.rate)
+     }
+ 
++    /** CENSURA em andamento no motor: [censorAt] = quando começou (0 = nenhuma); [censorSeen] = o motor já confirmou que começou. */
++    private val censorAt = LongArray(DECKS)
++    private val censorSeen = BooleanArray(DECKS)
++
+     // ------------------------------------------------------------------ STEMS
+ 
+     private var neuralHintShown = false
+@@ -2482,12 +2480,19 @@
+                     val nl = listOf(if (lf > -60f) Math.round(lf) else -99, Math.round(ld))
+                     if (_loud.value != nl) _loud.value = nl
+                 }
++                val nowCs = android.os.SystemClock.elapsedRealtime()
+                 _decks.update { list ->
+                     list.mapIndexed { i, d ->
+                         val flags = states[i][0]
+                         val playing = (flags and 2L) != 0L
+                         val loaded = (flags and 1L) != 0L
+-                        if (d.playing == playing && d.loaded == loaded) d else d.copy(playing = playing, loaded = loaded)
++                        // CENSURA: o motor avisa (bit 4) enquanto ela dura; ao acabar, o estado "reverso" do app é desligado
++                        var rev = d.reverse
++                        if (censorAt[i] != 0L) {
++                            if ((flags and 4L) != 0L) censorSeen[i] = true
++                            else if (censorSeen[i] || nowCs - censorAt[i] > 6000L) { censorAt[i] = 0L; censorSeen[i] = false; rev = false }
++                        }
++                        if (d.playing == playing && d.loaded == loaded && d.reverse == rev) d else d.copy(playing = playing, loaded = loaded, reverse = rev)
+                     }
+                 }
+                 val mask = NativeEngine.nativeSamplerMask()
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -162,6 +162,7 @@
+      *  (técnica, batidas, nota total, nota objetiva), mínimo 12. Devolve quantas alternativas (0 = sem resultado). */
+     @JvmStatic external fun nativePlanTransition(a: Int, b: Int, bpmA: Double, bpmB: Double, exitSec: Double, entrySec: Double, keyDist: Int, out: DoubleArray): Int
+     /** PLANEJADOR DE SET: devolve em out a ordem (índices) de menor custo de transição; fixedFirst >= 0 trava a primeira. false = falhou (use a ordenação antiga). */
++    @JvmStatic external fun nativeCensor(deck: Int, frames: Long, rate: Float)
+     @JvmStatic external fun nativeSetVocoder(on: Boolean)
+     @JvmStatic external fun nativeSetMultiband(on: Boolean)
+     @JvmStatic external fun nativeSetTpLimiter(on: Boolean)
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -254,6 +254,7 @@
+ JNI(void, nativeSeek)(JNIEnv*, jclass, jint deck, jlong frame) { engine().seekFrames(deck, frame); }
+ JNI(void, nativeSetVolume)(JNIEnv*, jclass, jint deck, jfloat v) { engine().setVolume(deck, v); }
+ JNI(void, nativeSetCrossfader)(JNIEnv*, jclass, jfloat x) { engine().setCrossfader(x); }
++JNI(void, nativeCensor)(JNIEnv*, jclass, jint deck, jlong frames, jfloat rate) { engine().censor(deck, frames, rate); }
+ JNI(void, nativeSetVocoder)(JNIEnv*, jclass, jboolean on) { engine().setVocoder(on == JNI_TRUE); }
+ JNI(void, nativeSetMultiband)(JNIEnv*, jclass, jboolean on) { engine().setMultiband(on == JNI_TRUE); }
+ JNI(void, nativeSetTpLimiter)(JNIEnv*, jclass, jboolean on) { engine().setTpLimiter(on == JNI_TRUE); }
+@@ -578,7 +579,7 @@
+ // out: [bit0 carregada | bit1 tocando, posição, cue, tamanho], tudo em quadros
+ JNI(void, nativeDeckState)(JNIEnv* env, jclass, jint deck, jlongArray out) {
+   const djf::Engine::DeckInfo info = engine().deckInfo(deck);
+-  jlong v[4] = {(info.loaded ? 1 : 0) | (info.playing ? 2 : 0), info.positionFrames, info.cueFrames,
++  jlong v[4] = {(info.loaded ? 1 : 0) | (info.playing ? 2 : 0) | (info.censoring ? 4 : 0), info.positionFrames, info.cueFrames,
+                 info.lengthFrames};
+   env->SetLongArrayRegion(out, 0, 4, v);
+ }
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -33,6 +33,7 @@
+     int64_t cueFrames = 0;
+     int64_t lengthFrames = 0;
+     float peak = 0.f;           // 0 a 1, com queda gradual
++    bool censoring = false;     // CENSURA em andamento (feita no motor)
+   };
+ 
+   Engine(int sampleRate, int maxBlockFrames);
+@@ -49,6 +50,8 @@
+   void seekFrames(int deck, int64_t frame);
+   void setVolume(int deck, float v);      // 0 a 1
+   void setCrossfader(float x);            // 0 = só A, 1 = só B, potência constante
++  // CENSURA: toca `frames` quadros ao contrário (na velocidade `rate`) e volta sozinha onde a música estaria; tudo contado em quadros de áudio no motor.
++  void censor(int deck, int64_t frames, float rate);
+   void setVocoder(bool on) { pvOn_.store(on, std::memory_order_relaxed); }   // key-lock por vocoder de fase (em vez do WSOLA), experimental
+   void setMultiband(bool on) { mbOn_.store(on, std::memory_order_relaxed); }   // compressor multibanda suave no master, experimental
+   void setTpLimiter(bool on) { tpLimOn_.store(on, std::memory_order_relaxed); }   // limitador de pico verdadeiro (-1 dBTP), experimental
+@@ -152,7 +155,7 @@
+   float micPeak() const { return micPeak_.load(std::memory_order_relaxed); }
+ 
+  private:
+-  enum class CmdType : uint8_t { Play, Pause, Cue, Seek, Volume, Crossfader, Master, Load, Rate, Eq, Filter, LoopOn, LoopOff, Fx, KeyLock, Scratch, HpCue, HpLevel, HpMix, PlaySynced, SampLoad, SampPlay, SampStop, SampVol, SampRate, StemGain, KeyShift, Trim, XfCurve, ScratchMove, Nudge, MicOn, MicGain, Talkover };
++  enum class CmdType : uint8_t { Play, Pause, Cue, Seek, Volume, Crossfader, Master, Load, Rate, Eq, Filter, LoopOn, LoopOff, Fx, KeyLock, Scratch, HpCue, HpLevel, HpMix, PlaySynced, SampLoad, SampPlay, SampStop, SampVol, SampRate, StemGain, KeyShift, Trim, XfCurve, ScratchMove, Nudge, MicOn, MicGain, Talkover, Censor };
+   struct Cmd {
+     CmdType type = CmdType::Play;
+     uint8_t deck = 0;
+@@ -194,6 +197,11 @@
+     // scratch por posição (jog de controladora): a agulha persegue o ponto para onde a mão levou o disco
+     bool scratchPos = false;
+     double scratchTarget = 0;
++    // CENSURA feita dentro do motor: ao contrário por censLeft quadros e volta onde a música estaria (contado em quadros de áudio, sem relógio do app)
++    int64_t censLeft = 0, censElapsed = 0;
++    double censPos0 = 0.0;
++    float censRate = 1.f;
++    bool censJump = false;   // o salto de volta da censura está pendente: ao aplicá-lo a velocidade já é a normal (sem rampa vinda do reverso)
+     // empurrão do prato (ajuste fino): quadros a avançar (+) ou atrasar (-), distribuídos em ~15 ms
+     double nudgeLeft = 0;
+     float kickLp1 = 0.f, kickLp2 = 0.f, kickEnv = 0.f;   // ouvido: graves e envelope
+@@ -234,6 +242,7 @@
+     std::atomic<int64_t> length{0};
+     std::atomic<float> peak{0.f};
+     std::atomic<uint32_t> appliedSeq{0};
++    std::atomic<bool> censoring{false};
+   };
+ 
+   struct Retired {
+diff --git a/app/src/main/cpp/core/engine.cpp b/app/src/main/cpp/core/engine.cpp
+--- a/app/src/main/cpp/core/engine.cpp
++++ b/app/src/main/cpp/core/engine.cpp
+@@ -202,6 +202,12 @@
+   send(c);
+ }
+ 
++void Engine::censor(int deck, int64_t frames, float rate) {
++  if (deck < 0 || deck >= kDecks || frames < 64 || frames > static_cast<int64_t>(sr_) * 20 || !(rate == rate) || rate < 0.05f || rate > 4.f) return;
++  Cmd c; c.type = CmdType::Censor; c.deck = static_cast<uint8_t>(deck); c.i = frames; c.f = rate;
++  send(c);
++}
++
+ void Engine::scratchMove(int deck, double frames) {
+   if (deck < 0 || deck >= kDecks || !(frames == frames) || std::fabs(frames) > 1e7) return;
+   Cmd c; c.type = CmdType::ScratchMove; c.deck = static_cast<uint8_t>(deck); c.d[0] = frames;
+@@ -367,6 +373,7 @@
+   info.cueFrames = p.cue.load(std::memory_order_relaxed);
+   info.lengthFrames = p.length.load(std::memory_order_relaxed);
+   info.peak = p.peak.load(std::memory_order_relaxed);
++  info.censoring = p.censoring.load(std::memory_order_relaxed);
+   return info;
+ }
+ 
+@@ -457,8 +464,17 @@
+           P.cue.store(D.cue, std::memory_order_relaxed);
+         }
+         break;
++      case CmdType::Censor:
++        if (!D.track || !D.wantPlay || D.censLeft > 0 || D.scratch || c.i <= 0) break;
++        D.censPos0 = D.pos; D.censElapsed = 0; D.censLeft = c.i; D.censRate = c.f;
++        D.scratchSm = D.playGain > 0.f ? D.rateSm : 0.f;
++        D.scratchGain = 1.f;
++        D.scratch = true; D.scratchVel = -c.f; D.scratchPos = false;
++        pub_[c.deck].censoring.store(true, std::memory_order_relaxed);
++        break;
+       case CmdType::Seek:
+         if (!D.track) break;
++        if (D.censLeft > 0) { D.censLeft = 0; D.scratch = false; D.scratchPos = false; D.rateSm = D.scratchSm; D.stretchReset = true; pub_[c.deck].censoring.store(false, std::memory_order_relaxed); }
+         D.pendingSeek = std::max<int64_t>(0, std::min(c.i, D.track->frames));
+         break;
+       case CmdType::Volume:
+@@ -507,6 +523,7 @@
+         }
+         break;
+       case CmdType::Scratch:
++        if (c.i != 0 && D.censLeft > 0) { D.censLeft = 0; pub_[c.deck].censoring.store(false, std::memory_order_relaxed); }   // a mão do DJ assume
+         if (c.i != 0) {
+           if (!D.scratch) {
+             // ao tocar no prato, a velocidade parte da atual (segurar o disco em movimento)
+@@ -525,6 +542,7 @@
+         break;
+       case CmdType::ScratchMove:
+         if (!D.track) break;
++        if (D.censLeft > 0) { D.censLeft = 0; pub_[c.deck].censoring.store(false, std::memory_order_relaxed); }
+         if (!D.scratch || !D.scratchPos) {
+           if (!D.scratch) {
+             D.scratchSm = (D.wantPlay && D.playGain > 0.f) ? D.rateSm : 0.f;
+@@ -824,6 +842,26 @@
+     float mixL = 0.f, mixR = 0.f, cueL = 0.f, cueR = 0.f;
+     for (int d = 0; d < kDecks; ++d) {
+       DeckAudio& D = d_[d];
++      if (D.censLeft > 0) {
++        if (!D.track || !D.wantPlay) {   // parou ou descarregou no meio: encerra o desvio sem voltar
++          D.censLeft = 0; D.scratch = false; D.scratchPos = false; D.rateSm = D.scratchSm; D.stretchReset = true;
++          pub_[d].censoring.store(false, std::memory_order_relaxed);
++        } else {
++          ++D.censElapsed;
++          if (--D.censLeft == 0) {
++            // acabou: solta o disco e volta onde a música estaria (tempo decorrido em quadros de áudio + a rampa do salto)
++            D.scratch = false; D.scratchPos = false; D.rateSm = D.scratchSm; D.stretchReset = true;
++            const int64_t ramp = static_cast<int64_t>(1.f / rampStep_) + 2;
++            double tgt = D.censPos0 + static_cast<double>(D.censElapsed + ramp) * static_cast<double>(D.censRate);
++            const double last = static_cast<double>(D.track->frames) - 1.0;
++            if (tgt > last) tgt = last;
++            if (tgt < 0.0) tgt = 0.0;
++            D.pendingSeek = static_cast<int64_t>(tgt);
++            D.censJump = true;
++            pub_[d].censoring.store(false, std::memory_order_relaxed);
++          }
++        }
++      }
+       const bool scr = D.scratch && D.track != nullptr;
+       const bool run = (D.track != nullptr) && (D.wantPlay || scr) && D.pendingSeek < 0;
+       if (!run) D.stretchReset = true;
+@@ -834,6 +872,7 @@
+       if (D.pendingSeek >= 0 && D.playGain <= 0.f) {
+         D.pos = D.track ? static_cast<double>(std::min(D.pendingSeek, D.track->frames)) : 0.0;
+         D.pendingSeek = -1;
++        if (D.censJump) { D.censJump = false; D.rateSm = D.rate; }
+         D.stretchReset = true;
+         D.scratchTarget = D.pos;
+         D.nudgeLeft = 0.0;
+diff --git a/ci/e2e.sh b/ci/e2e.sh
+--- a/ci/e2e.sh
++++ b/ci/e2e.sh
+@@ -87,15 +87,18 @@
+ grep -E '^BENCH|^INFO' e2e/lab-normal-saida.txt | sed 's/^/info  /' >> e2e/relatorio.txt || true
+ LAB_ARGS="" run_lab asan_ubsan -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
+ LAB_ARGS="" run_lab tsan -O1 -g -fsanitize=thread
+-# motor real (Engine) com o vocoder de fase em fluxo: normal e com AddressSanitizer+UBSan
+-for modo in normal asan_ubsan; do
+-  if [ "$modo" = normal ]; then FL="-O2"; else FL="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"; fi
+-  if g++ -std=c++17 -pthread $FL fonte/ci/engine_pv_test.cpp fonte/app/src/main/cpp/core/engine.cpp -o "e2e/engpv_$modo" 2> "e2e/engpv-$modo-build.txt" && "e2e/engpv_$modo" > "e2e/engpv-$modo-saida.txt" 2>&1; then
+-    echo "OK    MOTOR + VOCODER ($modo): $(tail -1 "e2e/engpv-$modo-saida.txt")" >> e2e/relatorio.txt
+-    grep -E '^INFO' "e2e/engpv-$modo-saida.txt" | sed 's/^/info  /' >> e2e/relatorio.txt || true
+-  else
+-    echo "FALHA MOTOR + VOCODER ($modo): $(head -c 300 "e2e/engpv-$modo-build.txt" | tr '\n' ' ') $(grep -E 'FALHA|ERROR|runtime error' "e2e/engpv-$modo-saida.txt" | head -6 | tr '\n' ' ' | cut -c1-500)" >> e2e/relatorio.txt
+-  fi
++# motor real (Engine): vocoder de fase em fluxo e CENSURA feita no motor; normal e com AddressSanitizer+UBSan
++for teste in engine_pv_test:MOTOR_+_VOCODER engine_censor_test:MOTOR_+_CENSURA; do
++  arq="${teste%%:*}"; rot="$(echo "${teste##*:}" | tr '_' ' ')"
++  for modo in normal asan_ubsan; do
++    if [ "$modo" = normal ]; then FL="-O2"; else FL="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"; fi
++    if g++ -std=c++17 -pthread $FL fonte/ci/$arq.cpp fonte/app/src/main/cpp/core/engine.cpp -o "e2e/${arq}_$modo" 2> "e2e/$arq-$modo-build.txt" && "e2e/${arq}_$modo" > "e2e/$arq-$modo-saida.txt" 2>&1; then
++      echo "OK    $rot ($modo): $(tail -1 "e2e/$arq-$modo-saida.txt")" >> e2e/relatorio.txt
++      grep -E '^INFO' "e2e/$arq-$modo-saida.txt" | sed 's/^/info  /' >> e2e/relatorio.txt || true
++    else
++      echo "FALHA $rot ($modo): $(head -c 300 "e2e/$arq-$modo-build.txt" | tr '\n' ' ') $(grep -E 'FALHA|ERROR|runtime error' "e2e/$arq-$modo-saida.txt" | head -6 | tr '\n' ' ' | cut -c1-500)" >> e2e/relatorio.txt
++    fi
++  done
+ done
+ # análise estática do código nativo novo e do teste (clang, avisos como erro)
+ if command -v clang++ >/dev/null 2>&1; then
+diff --git a/ci/engine_censor_test.cpp b/ci/engine_censor_test.cpp
+new file mode 100644
+--- /dev/null
++++ b/ci/engine_censor_test.cpp
+@@ -0,0 +1,108 @@
++// Teste da CENSURA feita dentro do motor (Engine): ao contrário por N quadros e volta onde a música estaria, contado em quadros de áudio.
++// Compilado junto com core/engine.cpp.
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <memory>
++#include <vector>
++
++#include "../app/src/main/cpp/core/dsp_lab.h"
++#include "../app/src/main/cpp/core/engine.h"
++#include "../app/src/main/cpp/core/track.h"
++
++using namespace djf;
++static int g_checks = 0, g_fails = 0;
++#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fails; printf("FALHA "); printf(__VA_ARGS__); printf("\n"); } } while (0)
++static const int sr = 48000;
++
++static std::shared_ptr<Track> makeTrack(double sec) {
++  const lab::SynthTrack st = lab::makeSynthTrack(sr, 124, sec, 0.0, 55.0, 5);
++  auto t = std::make_shared<Track>(); t->sampleRate = sr; t->frames = static_cast<int64_t>(st.mix.size()); t->pcm.resize(static_cast<size_t>(t->frames) * 2);
++  for (int64_t i = 0; i < t->frames; ++i) { t->pcm[2 * i] = static_cast<int16_t>(st.mix.l[i] * 32767); t->pcm[2 * i + 1] = static_cast<int16_t>(st.mix.r[i] * 32767); }
++  return t;
++}
++struct Rig {
++  Engine e{sr, 2048};
++  std::vector<float> buf = std::vector<float>(2048 * 2);
++  int64_t rendered = 0;   // quadros renderizados desde o início
++  bool bad = false; float peak = 0.f;
++  void render(int frames) {
++    while (frames > 0) { const int n = std::min(frames, 2048); e.render(buf.data(), n); for (int i = 0; i < n * 2; ++i) { if (!std::isfinite(buf[i])) bad = true; peak = std::max(peak, std::fabs(buf[i])); } rendered += n; frames -= n; }
++  }
++  // blocos de tamanho irregular (como o motor de áudio real, que varia)
++  void renderIrregular(int frames, unsigned& seed) {
++    while (frames > 0) { seed = seed * 1664525u + 1013904223u; const int n = std::min(frames, 32 + static_cast<int>((seed >> 16) % 1500)); render(n); frames -= n; }
++  }
++  int64_t pos() { return e.deckInfo(0).positionFrames; }
++};
++
++int main() {
++  auto trk = makeTrack(90.0);
++  // 1. volta no ponto certo, em várias velocidades, posições e com blocos irregulares
++  for (float rate : {0.92f, 1.0f, 1.08f}) {
++    for (int64_t startSec : {12, 31, 55}) {
++      Rig r; r.e.loadTrack(0, trk); r.e.setVolume(0, 1.f); r.e.setMaster(1.f); r.e.setCrossfader(0.f);
++      r.e.setRate(0, rate); r.e.seekFrames(0, sr * startSec); r.e.play(0);
++      unsigned seed = 7 + static_cast<unsigned>(startSec);
++      r.renderIrregular(sr, seed);
++      const int64_t from = r.pos(), t0 = r.rendered;
++      const int64_t frames = static_cast<int64_t>(2 * 60.0 / (124.0 * rate) * sr);
++      r.e.censor(0, frames, rate);
++      r.render(1);   // o comando entra no próximo bloco
++      CHECK(r.e.deckInfo(0).censoring, "censura não começou (rate %.2f)", rate);
++      r.renderIrregular(static_cast<int>(frames / 2), seed);
++      const int64_t mid = r.pos();
++      CHECK(mid < from, "durante a censura a música deveria ir para trás (%.3f -> %.3f)", from / (double)sr, mid / (double)sr);
++      r.renderIrregular(frames + sr / 4, seed);
++      CHECK(!r.e.deckInfo(0).censoring, "censura não terminou");
++      const double expect = from + static_cast<double>(r.rendered - t0) * rate;
++      const double dev = (r.pos() - expect) / sr;
++      printf("INFO censura rate %.2f início %lds: desvio do ponto esperado %.1f ms\n", rate, (long)startSec, dev * 1000.0);
++      CHECK(std::fabs(dev) < 0.06, "censura volta fora do ponto: desvio %.3f s (rate %.2f)", dev, rate);
++      CHECK(!r.bad && r.peak < 1.5f, "censura: saída inválida (pico %.2f)", r.peak);
++    }
++  }
++  // 2. dez censuras seguidas, sem acumular erro
++  {
++    Rig r; r.e.loadTrack(0, trk); r.e.setVolume(0, 1.f); r.e.setMaster(1.f); r.e.setCrossfader(0.f); r.e.play(0);
++    unsigned seed = 3; r.renderIrregular(sr, seed);
++    const int64_t from = r.pos(), t0 = r.rendered;
++    for (int k = 0; k < 10; ++k) {
++      r.e.censor(0, static_cast<int64_t>(2 * 60.0 / 124.0 * sr), 1.f); r.render(1);
++      r.renderIrregular(static_cast<int>(2 * 60.0 / 124.0 * sr) + sr / 3, seed);
++    }
++    const double dev = (r.pos() - (from + static_cast<double>(r.rendered - t0))) / sr;
++    CHECK(std::fabs(dev) < 0.12, "10 censuras seguidas: desvio acumulado %.3f s", dev);
++  }
++  // 3. sem tocar, ou com valores absurdos, a censura é ignorada
++  {
++    Rig r; r.e.loadTrack(0, trk); r.e.setVolume(0, 1.f); r.e.setMaster(1.f); r.e.setCrossfader(0.f); r.e.seekFrames(0, sr * 5);
++    r.render(sr / 2);
++    r.e.censor(0, sr, 1.f); r.render(sr / 2);
++    CHECK(!r.e.deckInfo(0).censoring && std::llabs(r.pos() - sr * 5) < 2048, "censura com o deck parado deveria ser ignorada");
++    r.e.play(0); r.render(sr / 2);
++    r.e.censor(0, 10, 1.f); r.e.censor(0, sr, NAN); r.e.censor(0, sr, 0.f); r.e.censor(9, sr, 1.f); r.render(2048);
++    CHECK(!r.e.deckInfo(0).censoring, "valores absurdos não podem iniciar a censura");
++  }
++  // 4. mexer no meio: SEEK vence; o prato (scratch) assume; pausar encerra sem pular
++  {
++    Rig r; r.e.loadTrack(0, trk); r.e.setVolume(0, 1.f); r.e.setMaster(1.f); r.e.setCrossfader(0.f); r.e.play(0);
++    unsigned seed = 11; r.renderIrregular(sr, seed);
++    r.e.censor(0, sr * 2, 1.f); r.render(sr / 4);
++    r.e.seekFrames(0, sr * 40); r.render(sr);
++    CHECK(!r.e.deckInfo(0).censoring, "seek no meio da censura deveria cancelá-la");
++    CHECK(std::fabs(r.pos() - sr * 41.0) < sr * 0.3, "depois do seek a música deveria seguir de 40 s (%.2f s)", r.pos() / (double)sr);
++    r.e.censor(0, sr * 2, 1.f); r.render(sr / 4);
++    r.e.scratch(0, true, 0.f); r.render(sr);
++    CHECK(!r.e.deckInfo(0).censoring, "o prato deveria assumir a censura");
++    r.e.scratch(0, false, 0.f); r.render(sr / 2);
++    r.e.censor(0, sr * 2, 1.f); r.render(sr / 4);
++    r.e.pause(0); r.render(sr);
++    CHECK(!r.e.deckInfo(0).censoring, "pausar deveria encerrar a censura");
++    const int64_t p = r.pos(); r.render(sr / 2);
++    CHECK(std::llabs(r.pos() - p) < 4096, "parado depois de pausar a censura, mas a posição andou");
++    CHECK(!r.bad, "saída inválida depois de cancelar a censura");
++  }
++  printf("%d verificações, %d falhas\n", g_checks, g_fails);
++  return g_fails ? 1 : 0;
++}

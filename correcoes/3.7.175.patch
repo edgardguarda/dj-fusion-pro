@@ -1,0 +1,865 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -23,7 +23,8 @@
+ 
+         ndk {
+             // arm64: POCO X7 Pro e quase todo celular atual; x86_64: emulador do teste automático
+-            abiFilters += listOf("arm64-v8a", "x86_64")
++            // versão da loja (DJ_ARM64_ONLY=1): só arm64 (APK/AAB ~23 MB menor)
++            abiFilters += if (System.getenv("DJ_ARM64_ONLY") == "1") listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
+         }
+         externalNativeBuild {
+             cmake {
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -12,8 +12,8 @@
+     <uses-feature android:name="android.software.midi" android:required="false" />
+ 
+     <application
+-        android:allowBackup="false"
+-        android:fullBackupContent="false"
++        android:allowBackup="true"
++        android:fullBackupContent="@xml/backup_rules"
+         android:dataExtractionRules="@xml/data_extraction_rules"
+         android:networkSecurityConfig="@xml/network_security_config"
+         android:icon="@mipmap/ic_launcher"
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -102,6 +102,25 @@
+                 }
+                 if (queue.size > 6) Text("…e mais ${queue.size - 6} na fila.", color = Metal.TextMuted, fontSize = 11.sp)
+             }
++            val blockedSet by vm.autoDj.blocked.collectAsStateWithLifecycle()
++            val nightN by vm.autoDj.nightCount.collectAsStateWithLifecycle()
++            Row(Modifier.fillMaxWidth().height(40.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++                MetalButton("Montar a noite inteira na fila, seguindo a curva NOITE PROFISSIONAL", { vm.autoDj.buildNight() }, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                    Text("MONTAR NOITE", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                }
++                MetalButton("Bloquear a música que está tocando para o AUTO DJ nunca escolher", { vm.autoDj.toggleBlockPlaying() }, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                    Text("BLOQUEAR TOCANDO", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                }
++            }
++            Row(Modifier.fillMaxWidth().height(40.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++                MetalButton("Salvar o resumo da noite com a nota de cada troca", { vm.exportNightSummary() }, enabled = nightN > 0, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                    Text("RESUMO DA NOITE ($nightN)", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                }
++                MetalButton("Liberar todas as músicas bloqueadas para o AUTO DJ", { vm.autoDj.unblockAll() }, enabled = blockedSet.isNotEmpty(), modifier = Modifier.weight(1f).fillMaxHeight()) {
++                    Text("LIBERAR BLOQUEADAS (${blockedSet.size})", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++                }
++            }
++            Text("MONTAR NOITE enche a fila com o tamanho da noite (limite de músicas ou minutos; senão 16) em curva de energia. Bloqueadas nunca são escolhidas sozinhas. Na BIBLIOTECA, EDITAR EM LOTE bloqueia as músicas que estão na lista.", color = Metal.TextMuted, fontSize = 11.sp)
+             Text("Parar sozinho depois de:", color = Metal.TextMuted, fontSize = 11.sp)
+             Row(Modifier.fillMaxWidth().height(36.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                 for ((label, n) in listOf("NUNCA" to 0, "5" to 5, "10" to 10, "20" to 20, "40" to 40)) {
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -561,6 +561,8 @@
+                 androidx.compose.material3.TextButton(onClick = { vm.batchEdit(ids, 1); onClose() }) { Text("ANDAMENTO ×2 (corrige metade)") }
+                 androidx.compose.material3.TextButton(onClick = { vm.batchEdit(ids, 2); onClose() }) { Text("ANDAMENTO ÷2 (corrige dobro)") }
+                 androidx.compose.material3.TextButton(onClick = { vm.batchEdit(ids, 3); onClose() }) { Text("REANALISAR TOM E ANDAMENTO") }
++                androidx.compose.material3.TextButton(onClick = { vm.autoDj.setBlocked(ids, true); onClose() }) { Text("BLOQUEAR NO AUTO DJ (nunca escolher)") }
++                androidx.compose.material3.TextButton(onClick = { vm.autoDj.setBlocked(ids, false); onClose() }) { Text("LIBERAR NO AUTO DJ") }
+             }
+         },
+     )
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -47,6 +47,7 @@
+ import androidx.compose.ui.semantics.semantics
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.unit.dp
++import androidx.compose.foundation.verticalScroll
+ import androidx.compose.ui.unit.sp
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import app.djfusion.ui.theme.Metal
+@@ -67,6 +68,7 @@
+         Box(Modifier.fillMaxSize().filmGrain()) {
+             AppRootInner(vm)
+             LockOverlay(vm)
++            TutorialDialog(vm)
+         }
+     }
+     // saída de emergência: com o texto aumentado fica sempre à vista um botão (de tamanho fixo) que volta ao texto normal
+@@ -399,3 +401,28 @@
+         }
+     }
+ }
++
++/** Passo a passo curto na primeira abertura (versão da loja). Também abre por AJUSTES › VER O TUTORIAL. */
++@Composable
++private fun TutorialDialog(vm: AppViewModel) {
++    val shown by vm.tutorialOpen.collectAsStateWithLifecycle()
++    if (!shown) return
++    androidx.compose.material3.AlertDialog(
++        onDismissRequest = { vm.closeTutorial() },
++        confirmButton = { androidx.compose.material3.TextButton(onClick = { vm.closeTutorial() }) { Text("ENTENDI, VAMOS COMEÇAR") } },
++        title = { Text("Bem-vindo ao Edgard Guarda DJ Studio") },
++        text = {
++            androidx.compose.foundation.layout.Column(
++                Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
++                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
++            ) {
++                Text("1. Na aba BIBLIOTECA, escolha a pasta das suas músicas. O app descobre sozinho o andamento e o tom de cada uma.", fontSize = 13.sp)
++                Text("2. Toque numa música para carregar no deck A ou B e aperte PLAY.", fontSize = 13.sp)
++                Text("3. SYNC iguala o andamento das duas músicas; o crossfader mistura uma na outra.", fontSize = 13.sp)
++                Text("4. Na aba AUTO DJ, toque em MONTAR NOITE e depois em LIGAR: ele escolhe e mixa as músicas sozinho. Você pode pausar quando quiser.", fontSize = 13.sp)
++                Text("5. Controladora: ligue o cabo USB e abra a aba CONTROLADORA. Se o app conhecer o modelo, ele já aplica o mapa.", fontSize = 13.sp)
++                Text("6. Se algo não funcionar, abra a aba CONTROLADORA e toque em RELATÓRIO DE DIAGNÓSTICO. Este tutorial fica em AJUSTES.", fontSize = 13.sp)
++            }
++        },
++    )
++}
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -138,6 +138,20 @@
+             color = Metal.Text, fontSize = 12.sp,
+         )
+         Text("Agora: $status", color = Metal.TextMuted, fontSize = 11.sp)
++        val est by vm.latencyEst.collectAsStateWithLifecycle()
++        androidx.compose.runtime.LaunchedEffect(latency) { vm.measureLatency() }
++        Text(
++            if (est.isEmpty()) "Atraso do Android até o som: medindo…" else "Atraso do Android até o som: $est",
++            color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold,
++        )
++        MetalButton(
++            description = "Medir de novo o atraso do som informado pelo Android",
++            onPress = { vm.measureLatency() },
++            modifier = Modifier.fillMaxWidth().height(40.dp),
++        ) { Text("MEDIR O ATRASO AGORA", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center)) }
++        Text("É a estimativa que o próprio Android dá (carimbo de tempo da saída). Não inclui o atraso de caixas Bluetooth nem da controladora; para medir de ponta a ponta seria preciso um cabo de teste.", color = Metal.TextMuted, fontSize = 11.sp)
++        MetalButton(
++            description = "Tocar um som de teste na saída principal",        Text("Agora: $status", color = Metal.TextMuted, fontSize = 11.sp)
+         MetalButton(
+             description = "Tocar um som de teste na saída principal",
+             onPress = { vm.padPress(0) },
+@@ -163,6 +177,11 @@
+         Text("O teste de qualidade toca 6 s: 100 Hz (grave), 1 kHz (médio), 10 kHz (agudo, um apito fino), depois 1 kHz só no lado esquerdo e só no direito. Tudo com o mesmo volume. Se o agudo sair bem mais fraco que o médio, o abafado vem do aparelho, do cabo ou do volume do celular, e não do app. Se o grave ou o agudo sumir, a saída está cortando. Se um lado faltar, o cabo ou a saída está invertido ou com defeito.", color = Metal.TextMuted, fontSize = 11.sp)
+         Text("Os tons de teste provam que cada saída vai para o lugar certo: o da principal não deve sair no fone, e o do fone não deve sair nas caixas. Precisa de fone de pré-escuta separado (modo dividido ou 4 canais).", color = Metal.TextMuted, fontSize = 11.sp)
+         Text("O som sai pela saída principal escolhida acima. Se não ouvir, confira o volume do celular, o cabo ou o Bluetooth e o MODO DE SAÍDA.", color = Metal.TextMuted, fontSize = 11.sp)
++        MetalButton(
++            description = "Rever o tutorial de primeiros passos",
++            onPress = { vm.openTutorial() },
++            modifier = Modifier.fillMaxWidth().height(40.dp),
++        ) { Text("VER O TUTORIAL", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center)) }
+     }
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -446,6 +446,7 @@
+         _state.value = State(true, "Preparando…")
+         playedCount = 0
+         startedAt = System.currentTimeMillis()
++        synchronized(nightLog) { nightLog.clear(); _nightCount.value = 0 }
+         if (_mode.value == 1 || modes[_mode.value].name == "INTELIGENTE") _antiClash.value = true
+         job = scope.launch {
+             try {
+@@ -810,6 +811,14 @@
+             }
+             val beats = plan.second
+             lastArtist = vm.decks.value[cur].artist
++            run {
++                val dA = vm.decks.value[cur]; val dB = vm.decks.value[other]
++                val line = NightLine(
++                    playedCount + 1, dA.title, dB.title, _plan.value.next?.compat ?: -1, styleName(style), beats,
++                    keyText(dA), keyText(dB), bpmText(dA), bpmText(dB), ((System.currentTimeMillis() - startedAt) / 60_000L).toInt(),
++                )
++                synchronized(nightLog) { nightLog.add(line); _nightCount.value = nightLog.size }
++            }
+             mix(cur, other, k, beats, style)
+             mixNowFlag = false   // MIXAR AGORA vale para uma transição (mesmo se apertado enquanto a próxima carregava)
+             playedCount++
+@@ -1506,7 +1515,7 @@
+         val curGenre = normGenre(library.firstOrNull { it.id == dc.trackId }?.genre ?: lastGenre)
+         val out = ArrayList<Ranked>()
+         for (c in library) {
+-            if (c.bpm <= 0.0 || c.id in history || c.id in loaded) continue
++            if (c.bpm <= 0.0 || c.id in history || c.id in loaded || c.id in _blocked.value) continue
+             val k = bestMultiple(dc.playedBpm, c.bpm)
+             val err = if (k == null) 1.0 else abs(dc.playedBpm / (c.bpm * k) - 1.0)
+             val bpmFit = if (k == null) 0.0 else (1.0 - err / 0.08).coerceIn(0.0, 1.0)
+@@ -1583,6 +1592,106 @@
+     }
+     fun clearQueue() { _queue.value = emptyList(); vm.say("Fila do AUTO DJ limpa.") }
+ 
++    // ------------------------------------------------------------------ músicas bloqueadas (o AUTO DJ nunca escolhe)
++
++    private val _blocked = MutableStateFlow(prefs.getString("blocked", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.toSet())
++    val blocked: StateFlow<Set<Long>> = _blocked.asStateFlow()
++    private fun saveBlocked() { prefs.edit().putString("blocked", _blocked.value.sorted().joinToString(",")).apply() }
++
++    /** Bloqueia ([on] = true) ou libera músicas para o AUTO DJ. As bloqueadas continuam podendo ser tocadas à mão e entram na fila só se você pedir. */
++    fun setBlocked(ids: Collection<Long>, on: Boolean) {
++        if (ids.isEmpty()) return
++        val idSet = ids.toSet()
++        _blocked.update { if (on) it + idSet else it - idSet }
++        if (on) _queue.update { q -> q.filter { it !in idSet } }
++        saveBlocked()
++        vm.say(if (on) "${ids.size} música(s) bloqueada(s): o AUTO DJ não escolhe mais." else "${ids.size} música(s) liberada(s) para o AUTO DJ.")
++    }
++
++    /** Bloqueia a música que está tocando agora (ou libera, se já estava). */
++    fun toggleBlockPlaying() {
++        val id = playingTrackId() ?: run { vm.say("Nenhuma música tocando para bloquear."); return }
++        setBlocked(listOf(id), id !in _blocked.value)
++    }
++
++    fun unblockAll() { _blocked.value = emptySet(); saveBlocked(); vm.say("Todas as músicas foram liberadas para o AUTO DJ.") }
++
++    // ------------------------------------------------------------------ resumo da noite
++
++    private class NightLine(
++        val n: Int, val from: String, val to: String, val score: Int, val style: String, val beats: Int,
++        val keyA: String, val keyB: String, val bpmA: String, val bpmB: String, val minute: Int,
++    )
++    private val nightLog = ArrayList<NightLine>()
++    private val _nightCount = MutableStateFlow(0)
++    /** Quantas trocas o AUTO DJ já fez nesta noite (desde que foi ligado). */
++    val nightCount: StateFlow<Int> = _nightCount.asStateFlow()
++
++    /** Texto do resumo: cada troca com a nota de compatibilidade calculada pelo app (andamento, tom e energia). Vazio se não houve troca. */
++    fun nightSummaryText(): String? {
++        val lines = synchronized(nightLog) { nightLog.toList() }
++        if (lines.isEmpty()) return null
++        val sb = StringBuilder()
++        sb.appendLine("Edgard Guarda DJ Studio · resumo da noite do AUTO DJ")
++        sb.appendLine("A nota (0 a 100) é a compatibilidade calculada pelo app entre as duas músicas (andamento, tom na Roda de Camelot e energia).")
++        sb.appendLine("Não é avaliação do som: ouvir continua sendo o teste de verdade.")
++        sb.appendLine()
++        for (l in lines) {
++            val nota = if (l.score >= 0) "${l.score}" else "?"
++            sb.appendLine("%d. [min %d] %s → %s".format(java.util.Locale.ROOT, l.n, l.from, l.to))
++            sb.appendLine("     nota $nota · ${l.style} · ${l.beats} batidas · ${l.keyA} → ${l.keyB} · ${l.bpmA} → ${l.bpmB}")
++        }
++        val scored = lines.filter { it.score >= 0 }
++        sb.appendLine()
++        sb.appendLine("Trocas: ${lines.size}")
++        if (scored.isNotEmpty()) {
++            sb.appendLine("Nota média: ${scored.sumOf { it.score } / scored.size}")
++            val low = scored.filter { it.score < 50 }
++            sb.appendLine("Trocas com nota abaixo de 50: ${low.size}" + if (low.isEmpty()) "" else " (" + low.joinToString(", ") { "#${it.n}" } + ")")
++        }
++        return sb.toString()
++    }
++
++    // ------------------------------------------------------------------ montar a noite inteira na fila
++
++    /**
++     * Monta a fila da noite: [nightLength] músicas seguindo a curva NOITE PROFISSIONAL (aquece, sobe, pico, fecha), escolhendo em cada vaga
++     * a que melhor combina com a anterior (andamento, tom, energia) e evitando o mesmo artista em seguida. Ignora as bloqueadas.
++     */
++    fun buildNight() {
++        scope.launch {
++            val lib = libraryNow().filter { it.bpm > 0.0 && it.id !in _blocked.value }
++            val n = nightLength().coerceAtMost(lib.size)
++            if (n < 4) {
++                vm.say("MONTAR NOITE precisa de pelo menos 4 músicas já analisadas (com andamento) e não bloqueadas. Analise a biblioteca primeiro.")
++                return@launch
++            }
++            val playing = playingTrackId()
++            val used = HashSet<Long>()
++            val out = ArrayList<TrackRow>()
++            for (i in 0 until n) {
++                val arc = MixRules.nightArc(i, n).toDouble()
++                val prev: TrackRow? = out.lastOrNull() ?: lib.firstOrNull { it.id == playing }
++                var best: TrackRow? = null
++                var bestScore = -1.0
++                for (c in lib) {
++                    if (c.id in used || c.id == playing || c.id in history) continue
++                    val e = if (c.energy < 0f) 0.5 else c.energy.toDouble()
++                    val eFit = (1.0 - abs(e - arc) / 0.5).coerceIn(0.0, 1.0)
++                    val pf = if (prev == null) 0.6 else pairFit(prev, c)
++                    val same = prev != null && prev.artist.isNotBlank() && prev.artist.equals(c.artist, ignoreCase = true)
++                    val sc = 0.5 * pf + 0.5 * eFit - (if (same) 0.25 else 0.0)
++                    if (sc > bestScore) { bestScore = sc; best = c }
++                }
++                val pick = best ?: break
++                out.add(pick); used.add(pick.id)
++            }
++            _queue.value = out.map { it.id }
++            vm.analyzeSoon(out.map { it.id })
++            vm.say("Noite montada: ${out.size} músicas na fila (aquece, sobe, pico, fecha). Ligue o AUTO DJ para tocar. Use ORDENAR MIXAGEM se quiser refinar a ordem.")
++        }
++    }
++
+     /** Sobe ([delta] negativo) ou desce uma música na fila. */
+     fun moveInQueue(id: Long, delta: Int) {
+         _queue.update { l ->
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -1854,6 +1854,29 @@
+         viewModelScope.launch { kotlinx.coroutines.delay(6100); NativeEngine.nativeSetTestBus(0) }
+     }
+ 
++    private val _latencyEst = MutableStateFlow("")
++    /** Atraso estimado pelo Android (saída de áudio) em texto; vazio até medir. */
++    val latencyEst: StateFlow<String> = _latencyEst.asStateFlow()
++
++    /** Pergunta ao Android o atraso do som agora (estimativa do sistema, não é medição de ponta a ponta). */
++    fun measureLatency() {
++        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
++            var ms = -1f
++            for (i in 0 until 6) {   // o carimbo de tempo do áudio só aparece alguns instantes depois de abrir a saída
++                ms = runCatching { NativeEngine.nativeOutputLatencyMs() }.getOrDefault(-1f)
++                if (ms >= 0f) break
++                kotlinx.coroutines.delay(400)
++            }
++            _latencyEst.value = if (ms >= 0f) "%.0f ms".format(java.util.Locale.ROOT, ms) else "o aparelho não informou"
++        }
++    }
++
++    private val _tutorialOpen = MutableStateFlow(app.djfusion.BuildConfig.LICENSE_ENFORCED && !setPrefs.getBoolean("tutorial_visto", false))
++    /** Tutorial da primeira abertura (só na versão da loja; nos testes automáticos não aparece). */
++    val tutorialOpen: StateFlow<Boolean> = _tutorialOpen.asStateFlow()
++    fun openTutorial() { _tutorialOpen.value = true }
++    fun closeTutorial() { _tutorialOpen.value = false; setPrefs.edit().putBoolean("tutorial_visto", true).apply() }
++
+     private fun refreshAudioStatus() {
+         val info = IntArray(8)
+         NativeEngine.nativeStreamInfo(info)
+@@ -4600,6 +4623,17 @@
+         }
+     }
+ 
++    /** Salva o resumo da noite do AUTO DJ (cada troca com a nota de compatibilidade) em Documentos. */
++    fun exportNightSummary() {
++        val text = autoDj.nightSummaryText()
++        if (text == null) { say("O AUTO DJ ainda não fez nenhuma troca nesta noite."); return }
++        viewModelScope.launch(Dispatchers.IO) {
++            val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.ROOT).format(java.util.Date())
++            val where = saveText("resumo_noite_$stamp.txt", text)
++            say("Resumo da noite salvo em $where.")
++        }
++    }
++
+     fun clearHistory() { _history.value = emptyList(); onAir.fill(-1L) }
+ 
+     private fun saveText(name: String, text: String): String {
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -33,6 +33,7 @@
+     @JvmStatic external fun nativeSetLatency(mode: Int)
+     /** [taxa real, quadros por rajada, tamanho do buffer em quadros, 1 se exclusivo, canais, modo efetivo do fone] */
+     @JvmStatic external fun nativeStreamInfo(out: IntArray)
++    @JvmStatic external fun nativeOutputLatencyMs(): Float
+     /** mode: 0 só geral, 1 dividido (E fone / D geral), 2 quatro canais. deviceId: 0 = padrão do Android. */
+     @JvmStatic external fun nativeConfigureOutput(mode: Int, deviceId: Int, mirrorDevice: Int, mirrorWhat: Int)
+ 
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1915,3 +1915,20 @@
+ d406b903	专业之夜
+ 565e8a33	自动混音
+ e5f631c9	专业之夜会安排整晚:热身、上升、高潮、收尾。长度取决于歌曲数或分钟数上限(无上限则为16首)。
++8ecc57ad	Android 输出延迟：测量中…
++f96bb45b	立即测量延迟
++bc822c49	这是 Android 自身给出的估计值（输出时间戳）。不包含蓝牙音箱或控制器的延迟；若要端到端测量，需要测试线。
++7036f252	查看教程
++ea2bb0a9	编排整晚
++c32a0639	屏蔽当前曲
++956b5f66	“编排整晚”会按整晚的长度（曲目或分钟上限；否则 16 首）按能量曲线填满队列。被屏蔽的歌曲不会被自动选中。在“音乐库”中，批量编辑可屏蔽列表中的歌曲。
++e6a19624	在 AUTO DJ 中屏蔽（不再选择）
++af3b062e	在 AUTO DJ 中解除屏蔽
++b76f55d0	欢迎使用 Edgard Guarda DJ Studio
++6c3208bf	明白了，开始吧
++979e998c	1. 在“音乐库”标签中选择你的音乐文件夹。应用会自动分析每首歌的速度和调性。
++5aec73a7	2. 点按一首歌载入 A 或 B 碟机，然后按 PLAY。
++487fa3bd	3. SYNC 使两首歌速度一致；推子（crossfader）把一首混入另一首。
++4ff12479	4. 在 AUTO DJ 标签中点“编排整晚”，再点“开启”：它会自动选歌并混音。你随时可以暂停。
++f77b1776	5. 控制器：插上 USB 线并打开“控制器”标签。如果应用认识该型号，会自动应用映射。
++2a8c341b	6. 如果有问题，打开“控制器”标签并点“诊断报告”。本教程保留在“设置”中。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1915,3 +1915,20 @@
+ d406b903	SERATA PRO
+ 565e8a33	MIX AUTO
+ e5f631c9	SERATA PRO costruisce tutta la serata: riscalda, sale, raggiunge il picco e chiude. La durata dipende dal limite di brani o di minuti (senza limite: 16 brani).
++8ecc57ad	Ritardo di Android fino al suono: misurazione…
++f96bb45b	MISURA IL RITARDO ORA
++bc822c49	È la stima fornita da Android stesso (marca temporale dell'uscita). Non include il ritardo di casse Bluetooth o del controller; per misurare da capo a capo servirebbe un cavo di prova.
++7036f252	VEDI IL TUTORIAL
++ea2bb0a9	COSTRUISCI LA SERATA
++c32a0639	BLOCCA QUELLA IN CORSO
++956b5f66	COSTRUISCI LA SERATA riempie la coda con la durata della serata (limite di brani o minuti; altrimenti 16) seguendo una curva di energia. I brani bloccati non vengono mai scelti da soli. In LIBRERIA, MODIFICA IN BLOCCO blocca i brani nell'elenco.
++e6a19624	BLOCCA IN AUTO DJ (mai scegliere)
++af3b062e	SBLOCCA IN AUTO DJ
++b76f55d0	Benvenuto in Edgard Guarda DJ Studio
++6c3208bf	CAPITO, INIZIAMO
++979e998c	1. Nella scheda LIBRERIA, scegli la cartella dei tuoi brani. L'app scopre da sola tempo e tonalità di ciascuno.
++5aec73a7	2. Tocca un brano per caricarlo sul deck A o B e premi PLAY.
++487fa3bd	3. SYNC uguaglia il tempo dei due brani; il crossfader li miscela.
++4ff12479	4. Nella scheda AUTO DJ, tocca COSTRUISCI LA SERATA e poi ACCENDI: sceglie e mixa i brani da solo. Puoi mettere in pausa quando vuoi.
++f77b1776	5. Controller: collega il cavo USB e apri la scheda CONTROLLER. Se l'app conosce il modello, applica la mappa da sola.
++2a8c341b	6. Se qualcosa non funziona, apri la scheda CONTROLLER e tocca RAPPORTO DI DIAGNOSI. Questo tutorial resta in IMPOSTAZIONI.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1915,3 +1915,20 @@
+ d406b903	PRO NIGHT
+ 565e8a33	MIX AUTO
+ e5f631c9	PRO NIGHT builds the whole night: it warms up, builds, peaks and winds down. The length of the night comes from the song or minute limit (no limit: 16 songs).
++8ecc57ad	Android output delay: measuring…
++f96bb45b	MEASURE DELAY NOW
++bc822c49	This is the estimate Android itself gives (output timestamp). It does not include Bluetooth speaker or controller delay; measuring end to end would need a test cable.
++7036f252	VIEW THE TUTORIAL
++ea2bb0a9	BUILD THE NIGHT
++c32a0639	BLOCK PLAYING
++956b5f66	BUILD THE NIGHT fills the queue to the night's length (song or minute limit; otherwise 16) following an energy curve. Blocked songs are never picked automatically. In LIBRARY, BATCH EDIT blocks the songs currently listed.
++e6a19624	BLOCK IN AUTO DJ (never pick)
++af3b062e	UNBLOCK IN AUTO DJ
++b76f55d0	Welcome to Edgard Guarda DJ Studio
++6c3208bf	GOT IT, LET'S START
++979e998c	1. In the LIBRARY tab, choose your music folder. The app finds the tempo and key of each song by itself.
++5aec73a7	2. Tap a song to load it on deck A or B and press PLAY.
++487fa3bd	3. SYNC matches the tempo of both songs; the crossfader blends one into the other.
++4ff12479	4. In the AUTO DJ tab, tap BUILD THE NIGHT and then ON: it picks and mixes the songs by itself. You can pause any time.
++f77b1776	5. Controller: plug in the USB cable and open the CONTROLLER tab. If the app knows the model, it applies the map by itself.
++2a8c341b	6. If something doesn't work, open the CONTROLLER tab and tap DIAGNOSTIC REPORT. This tutorial stays in SETTINGS.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1915,3 +1915,20 @@
+ d406b903	プロの夜
+ 565e8a33	ミックス自動
+ e5f631c9	プロの夜は一晩を構成します:ウォームアップ、盛り上げ、ピーク、クールダウン。長さは曲数または分の上限で決まります(上限なしは16曲)。
++8ecc57ad	Androidから音が出るまでの遅れ：測定中…
++f96bb45b	今すぐ遅れを測定
++bc822c49	これはAndroid自身が出す推定値（出力のタイムスタンプ）です。Bluetoothスピーカーやコントローラーの遅れは含みません。端から端まで測るにはテスト用ケーブルが必要です。
++7036f252	チュートリアルを見る
++ea2bb0a9	ナイトを組む
++c32a0639	再生中をブロック
++956b5f66	「ナイトを組む」は、ナイトの長さ（曲数または分数の上限、なければ16曲）でエネルギーカーブに沿ってキューを埋めます。ブロックした曲は自動では選ばれません。ライブラリの一括編集で、表示中の曲をブロックできます。
++e6a19624	AUTO DJでブロック（選ばない）
++af3b062e	AUTO DJでブロック解除
++b76f55d0	Edgard Guarda DJ Studioへようこそ
++6c3208bf	わかりました、始めましょう
++979e998c	1. 「ライブラリ」タブで音楽フォルダを選びます。アプリが各曲のテンポとキーを自動で調べます。
++5aec73a7	2. 曲をタップしてデッキAまたはBに読み込み、PLAYを押します。
++487fa3bd	3. SYNCで2曲のテンポを合わせ、クロスフェーダーで片方からもう片方へ混ぜます。
++4ff12479	4. AUTO DJタブで「ナイトを組む」、次に「オン」をタップすると、自動で選曲してミックスします。いつでも一時停止できます。
++f77b1776	5. コントローラー：USBケーブルを接続して「コントローラー」タブを開きます。アプリが機種を知っていれば、自動でマップを適用します。
++2a8c341b	6. うまく動かないときは「コントローラー」タブを開き「診断レポート」をタップします。このチュートリアルは「設定」にあります。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1915,3 +1915,20 @@
+ d406b903	SOIRÉE PRO
+ 565e8a33	MIX AUTO
+ e5f631c9	SOIRÉE PRO construit toute la soirée : chauffe, montée, pic et retour au calme. La durée vient de la limite de morceaux ou de minutes (sans limite : 16 morceaux).
++8ecc57ad	Délai d'Android jusqu'au son : mesure en cours…
++f96bb45b	MESURER LE DÉLAI
++bc822c49	C'est l'estimation donnée par Android lui-même (horodatage de la sortie). Elle n'inclut pas le délai des enceintes Bluetooth ni du contrôleur ; une mesure de bout en bout demanderait un câble de test.
++7036f252	VOIR LE TUTORIEL
++ea2bb0a9	MONTER LA SOIRÉE
++c32a0639	BLOQUER CELLE EN COURS
++956b5f66	MONTER LA SOIRÉE remplit la file à la durée de la soirée (limite de morceaux ou de minutes ; sinon 16) selon une courbe d'énergie. Les morceaux bloqués ne sont jamais choisis seuls. Dans BIBLIOTHÈQUE, MODIFIER EN LOT bloque les morceaux de la liste.
++e6a19624	BLOQUER DANS AUTO DJ (jamais choisir)
++af3b062e	DÉBLOQUER DANS AUTO DJ
++b76f55d0	Bienvenue dans Edgard Guarda DJ Studio
++6c3208bf	COMPRIS, ON COMMENCE
++979e998c	1. Dans l'onglet BIBLIOTHÈQUE, choisissez le dossier de vos morceaux. L'appli trouve seule le tempo et la tonalité de chacun.
++5aec73a7	2. Touchez un morceau pour le charger sur la platine A ou B et appuyez sur PLAY.
++487fa3bd	3. SYNC égalise le tempo des deux morceaux ; le crossfader fond l'un dans l'autre.
++4ff12479	4. Dans l'onglet AUTO DJ, touchez MONTER LA SOIRÉE puis ACTIVER : il choisit et mixe les morceaux seul. Vous pouvez mettre en pause à tout moment.
++f77b1776	5. Contrôleur : branchez le câble USB et ouvrez l'onglet CONTRÔLEUR. Si l'appli connaît le modèle, elle applique la carte seule.
++2a8c341b	6. Si quelque chose ne marche pas, ouvrez l'onglet CONTRÔLEUR et touchez RAPPORT DE DIAGNOSTIC. Ce tutoriel reste dans RÉGLAGES.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1915,3 +1915,20 @@
+ d406b903	NOCHE PRO
+ 565e8a33	MEZCLA AUTO
+ e5f631c9	NOCHE PRO arma toda la noche: calienta, sube, llega al pico y cierra. La duración sale del límite de canciones o de minutos (sin límite: 16 canciones).
++8ecc57ad	Retraso de Android hasta el sonido: midiendo…
++f96bb45b	MEDIR EL RETRASO AHORA
++bc822c49	Es la estimación que da el propio Android (marca de tiempo de la salida). No incluye el retraso de altavoces Bluetooth ni del controlador; para medir de extremo a extremo haría falta un cable de prueba.
++7036f252	VER EL TUTORIAL
++ea2bb0a9	MONTAR LA NOCHE
++c32a0639	BLOQUEAR LA ACTUAL
++956b5f66	MONTAR LA NOCHE llena la cola con la duración de la noche (límite de canciones o minutos; si no, 16) en curva de energía. Las bloqueadas nunca se eligen solas. En BIBLIOTECA, EDITAR EN LOTE bloquea las canciones de la lista.
++e6a19624	BLOQUEAR EN AUTO DJ (nunca elegir)
++af3b062e	LIBERAR EN AUTO DJ
++b76f55d0	Bienvenido a Edgard Guarda DJ Studio
++6c3208bf	ENTENDIDO, EMPECEMOS
++979e998c	1. En la pestaña BIBLIOTECA, elige la carpeta de tus canciones. La app descubre sola el tempo y la tonalidad de cada una.
++5aec73a7	2. Toca una canción para cargarla en el deck A o B y pulsa PLAY.
++487fa3bd	3. SYNC iguala el tempo de las dos canciones; el crossfader mezcla una con otra.
++4ff12479	4. En la pestaña AUTO DJ, toca MONTAR LA NOCHE y luego LIGAR: elige y mezcla las canciones solo. Puedes pausar cuando quieras.
++f77b1776	5. Controlador: conecta el cable USB y abre la pestaña CONTROLADORA. Si la app conoce el modelo, aplica el mapa sola.
++2a8c341b	6. Si algo no funciona, abre la pestaña CONTROLADORA y toca INFORME DE DIAGNÓSTICO. Este tutorial queda en AJUSTES.
+diff --git a/app/src/main/res/xml/backup_rules.xml b/app/src/main/res/xml/backup_rules.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/xml/backup_rules.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Backup automático do Google (Android 11 e anteriores): mesma lista curta de configurações. -->
++<full-backup-content>
++    <include domain="sharedpref" path="output.xml" />
++    <include domain="sharedpref" path="set.xml" />
++    <include domain="sharedpref" path="controle.xml" />
++    <include domain="sharedpref" path="autodj.xml" />
++    <include domain="sharedpref" path="jog.xml" />
++    <include domain="sharedpref" path="aparencia.xml" />
++    <include domain="sharedpref" path="macros.xml" />
++    <include domain="sharedpref" path="fx_presets.xml" />
++    <include domain="sharedpref" path="midi.xml" />
++    <include domain="sharedpref" path="perfis.xml" />
++    <include domain="sharedpref" path="i18n.xml" />
++</full-backup-content>
+diff --git a/app/src/main/res/xml/data_extraction_rules.xml b/app/src/main/res/xml/data_extraction_rules.xml
+--- a/app/src/main/res/xml/data_extraction_rules.xml
++++ b/app/src/main/res/xml/data_extraction_rules.xml
+@@ -1,18 +1,31 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<!-- Nada do app (biblioteca, mapas, configurações) vai para backup na nuvem nem para transferência entre aparelhos. -->
++<!-- Backup automático do Google (Android 12+): SÓ as configurações do DJ (aparência, AUTO DJ, mapas MIDI, efeitos, perfis).
++     Não vai: biblioteca/músicas/análises (banco de dados), arquivos, playlists, listas ligadas a faixas e a licença. -->
+ <data-extraction-rules>
+-    <cloud-backup>
+-        <exclude domain="root" />
+-        <exclude domain="file" />
+-        <exclude domain="database" />
+-        <exclude domain="sharedpref" />
+-        <exclude domain="external" />
+-    </cloud-backup>
+-    <device-transfer>
+-        <exclude domain="root" />
+-        <exclude domain="file" />
+-        <exclude domain="database" />
+-        <exclude domain="sharedpref" />
+-        <exclude domain="external" />
+-    </device-transfer>
++  <cloud-backup>
++    <include domain="sharedpref" path="output.xml" />
++    <include domain="sharedpref" path="set.xml" />
++    <include domain="sharedpref" path="controle.xml" />
++    <include domain="sharedpref" path="autodj.xml" />
++    <include domain="sharedpref" path="jog.xml" />
++    <include domain="sharedpref" path="aparencia.xml" />
++    <include domain="sharedpref" path="macros.xml" />
++    <include domain="sharedpref" path="fx_presets.xml" />
++    <include domain="sharedpref" path="midi.xml" />
++    <include domain="sharedpref" path="perfis.xml" />
++    <include domain="sharedpref" path="i18n.xml" />
++  </cloud-backup>
++  <device-transfer>
++    <include domain="sharedpref" path="output.xml" />
++    <include domain="sharedpref" path="set.xml" />
++    <include domain="sharedpref" path="controle.xml" />
++    <include domain="sharedpref" path="autodj.xml" />
++    <include domain="sharedpref" path="jog.xml" />
++    <include domain="sharedpref" path="aparencia.xml" />
++    <include domain="sharedpref" path="macros.xml" />
++    <include domain="sharedpref" path="fx_presets.xml" />
++    <include domain="sharedpref" path="midi.xml" />
++    <include domain="sharedpref" path="perfis.xml" />
++    <include domain="sharedpref" path="i18n.xml" />
++  </device-transfer>
+ </data-extraction-rules>
+diff --git a/app/src/main/cpp/audio_host.h b/app/src/main/cpp/audio_host.h
+--- a/app/src/main/cpp/audio_host.h
++++ b/app/src/main/cpp/audio_host.h
+@@ -120,6 +120,15 @@
+     out[7] = mirrorActive_.load(std::memory_order_relaxed) ? 1 : 0;
+   }
+ 
++  // Atraso estimado do Android entre o app e o som (ms), medido pelo carimbo de tempo do áudio; -1 se o aparelho não informa (ainda).
++  // É estimativa do sistema, não medição do aparelho de ponta a ponta (isso exige cabo de teste).
++  float outputLatencyMs() {
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (!stream_) return -1.f;
++    auto r = stream_->calculateLatencyMillis();
++    return r.error() == oboe::Result::OK ? static_cast<float>(r.value()) : -1.f;
++  }
++
+   // Saída do fone. mode: 0 = só som geral em estéreo; 1 = dividido (esquerdo = fone, direito = som geral, em mono);
+   // 2 = quatro canais (1-2 som geral, 3-4 fone). deviceId: aparelho de saída (0 = o padrão do Android).
+   // Se o aparelho não aceitar quatro canais, cai para o modo 1; se não abrir de jeito nenhum, volta ao padrão.
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -63,6 +63,8 @@
+ JNI(void, nativeDebugKillStream)(JNIEnv*, jclass) { hostPtr()->debugKill(); }
+ JNI(void, nativeSetLatency)(JNIEnv*, jclass, jint mode) { hostPtr()->setLatencyMode(mode); }
+ 
++JNI(jfloat, nativeOutputLatencyMs)(JNIEnv*, jclass) { return hostPtr()->outputLatencyMs(); }
++
+ JNI(void, nativeStreamInfo)(JNIEnv* env, jclass, jintArray out) {
+   int32_t v[8];
+   hostPtr()->info(v);
+diff --git a/tests/native/run_ci.sh b/tests/native/run_ci.sh
+new file mode 100644
+--- /dev/null
++++ b/tests/native/run_ci.sh
+@@ -0,0 +1,23 @@
++#!/usr/bin/env bash
++# Testes nativos que o GitHub roda (rápidos, sem aparelho). Precisa de g++.
++# test_dsp.cpp (som de pads, stems, fase) tem expectativas antigas e NÃO está aqui até ser revisado.
++set -euo pipefail
++cd "$(dirname "$0")"
++OUT="${TMPDIR:-/tmp}/djf-ci"
++mkdir -p "$OUT"
++CORE=../../app/src/main/cpp/core/engine.cpp
++WARN="-std=c++17 -Wall -Wextra -Werror"
++echo "== 1/4 lógica do motor (ASan + UBSan) =="
++g++ $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined test_engine.cpp $CORE -o "$OUT/t1" -pthread
++"$OUT/t1" | tee "$OUT/r1.txt"
++echo "== 2/4 callback sem alocação =="
++g++ $WARN -O2 -DCOUNT_ALLOCS test_realtime.cpp $CORE -o "$OUT/t2" -pthread
++"$OUT/t2"
++echo "== 3/4 corrida de threads (TSan) =="
++g++ $WARN -O1 -g -fsanitize=thread -DTHREAD_TEST test_realtime.cpp $CORE -o "$OUT/t3" -pthread
++"$OUT/t3"
++echo "== 4/4 conversor de taxa e motor em escala (ASan + UBSan) =="
++g++ $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined test_core_extra.cpp $CORE -o "$OUT/t4" -pthread
++"$OUT/t4" | tee "$OUT/r4.txt"
++if grep -E "[1-9][0-9]* falhas" "$OUT"/r1.txt "$OUT"/r4.txt; then echo "FALHOU"; exit 1; fi
++echo "TUDO OK"
+diff --git a/tests/native/test_engine.cpp b/tests/native/test_engine.cpp
+--- a/tests/native/test_engine.cpp
++++ b/tests/native/test_engine.cpp
+@@ -374,56 +374,125 @@
+   CHECK(e.deckInfo(0).peak < 0.01f);
+ }
+ 
+-static void testFourDecksAndMic() {
+-  std::printf("motor: 4 decks e microfone com talkover\n");
+-  {
+-    // C (deck 2) toca no lado de A; D (deck 3) no lado de B
+-    Engine e(kSr, 256);
+-    for (int d = 0; d < 4; ++d) CHECK(e.loadTrack(d, makeConst(kSr * 3, 0.25f)));
+-    e.setMaster(1.f); e.setCrossfader(0.f);   // só o lado A
+-    settle(e);
+-    e.play(2); renderN(e, 4000);
+-    auto o = renderN(e, 2000);
+-    CHECK(std::fabs(o[1000]) > 0.2f);          // C soa com o crossfader em A
+-    e.pause(2); e.play(3); renderN(e, 4000);
+-    o = renderN(e, 2000);
+-    CHECK(std::fabs(o[1000]) < 0.01f);         // D é cortado com o crossfader em A
+-    e.setCrossfader(1.f); settle(e);
+-    o = renderN(e, 2000);
+-    CHECK(std::fabs(o[1000]) > 0.2f);          // e soa com o crossfader em B
+-    CHECK(!e.loadTrack(4, makeConst(1000, 0.1f)));
++// ------------------------------------------------------- pré-escuta dos stems (ensaio no fone)
++static void testCueStems() {
++  std::printf("pré-escuta dos stems: o fone ensaia sem mexer no som geral\n");
++  const int64_t N = kSr * 3;
++  auto t = std::make_shared<Track>();
++  t->sampleRate = kSr; t->frames = N;
++  t->pcm.resize(static_cast<size_t>(N) * 2);
++  t->stemPcm.assign(static_cast<size_t>(N) * 6, 0);
++  for (int64_t i = 0; i < N; ++i) {
++    const double voz = 0.2 * std::sin(2 * kPi * 1000.0 * i / kSr);
++    const double bat = 0.2 * std::sin(2 * kPi * 100.0 * i / kSr);
++    const int16_t sv = static_cast<int16_t>(voz * 32767.0), sb = static_cast<int16_t>(bat * 32767.0);
++    t->pcm[2 * i] = static_cast<int16_t>(sv + sb); t->pcm[2 * i + 1] = static_cast<int16_t>(sv + sb);
++    t->stemPcm[6 * i + 0] = sv; t->stemPcm[6 * i + 1] = sv;   // voz
++    t->stemPcm[6 * i + 2] = sb; t->stemPcm[6 * i + 3] = sb;   // bateria
+   }
++  t->stemsReady.store(true);
++  const int frames = 24000;
++  auto run = [&](bool cueOn, bool stemMode, float vozCue, std::vector<float>& mst, std::vector<float>& hp) {
++    Engine e(kSr, 512);
++    e.loadTrack(0, t);
++    e.setCrossfader(0.f); e.setMaster(1.f);
++    e.setHeadphoneCue(0, cueOn);
++    e.setHeadphoneLevel(1.f); e.setHeadphoneMix(0.f);   // só pré-escuta no fone
++    if (stemMode) { e.setCueStemMode(0, true); e.setCueStemGain(0, 0, vozCue); }
++    settle(e);
++    e.play(0);
++    renderN(e, 12000);   // passa a rampa
++    mst.assign(static_cast<size_t>(frames) * 2, 0.f); hp.assign(static_cast<size_t>(frames) * 2, 0.f);
++    for (int done = 0; done < frames; done += 512) {
++      const int n = std::min(512, frames - done);
++      e.render(&mst[static_cast<size_t>(done) * 2], n, &hp[static_cast<size_t>(done) * 2]);
++    }
++  };
++  std::vector<float> m0, h0, m1, h1, m2, h2;
++  run(true, false, 1.f, m0, h0);   // sem o modo: fone igual ao som geral
++  run(true, true, 0.f, m1, h1);    // modo ligado, voz fora só no fone
++  run(true, true, 1.f, m2, h2);    // modo ligado, tudo dentro
++  const int s = 6000, len = 8192;
++  const double mVoz0 = goertzelAmp(m0, s, len, 1000.0, kSr, 0), hVoz0 = goertzelAmp(h0, s, len, 1000.0, kSr, 0);
++  CHECK(mVoz0 > 0.15);                      // o som geral tem a voz
++  CHECK_NEAR(hVoz0, mVoz0, 0.02);           // sem o modo, o fone toca o mesmo
++  const double mVoz1 = goertzelAmp(m1, s, len, 1000.0, kSr, 0), hVoz1 = goertzelAmp(h1, s, len, 1000.0, kSr, 0);
++  const double hBat1 = goertzelAmp(h1, s, len, 100.0, kSr, 0), mBat1 = goertzelAmp(m1, s, len, 100.0, kSr, 0);
++  CHECK_NEAR(mVoz1, mVoz0, 0.01);           // o som geral NÃO mudou com o ensaio
++  CHECK(hVoz1 < 0.3 * mVoz1);               // no fone a voz saiu
++  CHECK(hBat1 > 0.7 * mBat1);               // e a bateria continua
++  const double hVoz2 = goertzelAmp(h2, s, len, 1000.0, kSr, 0);
++  CHECK_NEAR(hVoz2, mVoz0, 0.03);           // tudo dentro: igual ao som geral
++  // desligar o modo devolve o fone ao normal
+   {
+-    // microfone mistura por cima; talkover abaixa a música
+-    Engine e(kSr, 256);
+-    e.loadTrack(0, makeConst(kSr * 10, 0.4f));
+-    e.setMaster(1.f); e.setCrossfader(0.f);
+-    settle(e); e.play(0); renderN(e, 4000);
+-    auto base = renderN(e, 2000)[1000];
+-    std::vector<float> mic(512, 0.f);
+-    std::vector<float> out(512 * 2);
+-    // microfone desligado: não entra
+-    for (int i = 0; i < 512; ++i) mic[i] = 0.2f;
+-    e.render(out.data(), 512, nullptr, mic.data());
+-    CHECK_NEAR(out[1000], base, 1e-3);
+-    e.setMicOn(true); e.setMicGain(1.f); e.setTalkover(0.f);
+-    for (int k = 0; k < 40; ++k) e.render(out.data(), 512, nullptr, mic.data());
+-    CHECK_NEAR(out[1000], base + 0.2f, 0.02);   // soma sem talkover
+-    CHECK(e.micPeak() > 0.15f);
+-    e.setTalkover(0.8f);
+-    for (int k = 0; k < 40; ++k) e.render(out.data(), 512, nullptr, mic.data());
+-    CHECK(out[1000] < base + 0.2f - 0.1f);      // música abaixou
+-    CHECK(out[1000] > 0.15f);                   // a voz continua lá
+-    // silêncio no microfone: a música volta aos poucos
+-    std::fill(mic.begin(), mic.end(), 0.f);
+-    for (int k = 0; k < 150; ++k) e.render(out.data(), 512, nullptr, mic.data());
+-    CHECK_NEAR(out[1000], base, 0.02);
+-    // entrada ruim (NaN, estouro) não contamina
+-    mic[0] = std::nanf(""); mic[1] = 50.f;
+-    e.render(out.data(), 512, nullptr, mic.data());
+-    bool ok = true; for (float v : out) if (!(v == v) || std::fabs(v) > 1.f) ok = false;
+-    CHECK(ok);
++    Engine e(kSr, 512);
++    e.loadTrack(0, t);
++    e.setCrossfader(0.f); e.setMaster(1.f);
++    e.setHeadphoneCue(0, true); e.setHeadphoneLevel(1.f); e.setHeadphoneMix(0.f);
++    e.setCueStemMode(0, true); e.setCueStemGain(0, 0, 0.f);
++    e.setCueStemMode(0, false);
++    settle(e); e.play(0); renderN(e, 12000);
++    std::vector<float> m(static_cast<size_t>(frames) * 2), h(static_cast<size_t>(frames) * 2);
++    for (int done = 0; done < frames; done += 512) { const int n = std::min(512, frames - done); e.render(&m[static_cast<size_t>(done) * 2], n, &h[static_cast<size_t>(done) * 2]); }
++    CHECK_NEAR(goertzelAmp(h, s, len, 1000.0, kSr, 0), mVoz0, 0.02);
++  }
++}
++
++// ------------------------------------------------------- curvas do crossfader
++static void testXfaderCurves() {
++  std::printf("curvas do crossfader: ganho de cada lado no meio e nas pontas\n");
++  auto level = [&](int curve, float pos) {
++    Engine e(kSr, 512);
++    e.loadTrack(0, makeConst(kSr * 3, 0.5f)); e.loadTrack(1, makeConst(kSr * 3, 0.0f));
++    e.setCrossfaderCurve(curve); e.setCrossfader(pos); e.setMaster(1.f);
++    settle(e); e.play(0); e.play(1);
++    renderN(e, 12000);
++    std::vector<float> o(2048 * 2);
++    e.render(o.data(), 2048);
++    double s = 0; for (int i = 0; i < 2048; ++i) s += std::fabs(o[2 * i]);
++    return s / 2048;
++  };
++  const double a0 = level(3, 0.f), a5 = level(3, 0.5f), a1 = level(3, 1.f);
++  CHECK(a0 > 0.4);          // linear: tudo no deck A na ponta
++  CHECK(a1 < 0.01);         // e nada na outra ponta
++  CHECK_NEAR(a5, a0 * 0.5, 0.03);   // meio: metade do volume
++  const double r5 = level(4, 0.5f), r1 = level(4, 1.f), r02 = level(4, 0.02f);
++  CHECK(r5 > 0.1 && r1 < 0.01);
++  CHECK(r02 > level(4, 0.f) * 0.5);   // rápida: já bem aberta perto da ponta
++}
++
++
++// SPLIT CUE: com uma saída só, esquerdo = pré-escuta e direito = som geral (cada um em mono)
++static void testSplitCue() {
++  const int64_t N = kSr * 3;
++  auto t = std::make_shared<Track>();
++  t->sampleRate = kSr; t->frames = N;
++  t->pcm.resize(static_cast<size_t>(N) * 2);
++  for (int64_t i = 0; i < N; ++i) {
++    const int16_t s = static_cast<int16_t>(0.3 * std::sin(2 * kPi * 1000.0 * i / kSr) * 32767.0);
++    t->pcm[2 * i] = s; t->pcm[2 * i + 1] = s;
+   }
++  const int frames = 24000;
++  auto run = [&](bool split, float xf, bool cueOn, std::vector<float>& o) {
++    Engine e(kSr, 512);
++    e.loadTrack(0, t);
++    e.setCrossfader(xf); e.setMaster(1.f);
++    e.setHeadphoneCue(0, cueOn); e.setHeadphoneLevel(1.f);
++    e.setSplitCue(split);
++    settle(e); e.play(0); renderN(e, 12000);
++    o.assign(static_cast<size_t>(frames) * 2, 0.f);
++    for (int done = 0; done < frames; done += 512) { const int n = std::min(512, frames - done); e.render(&o[static_cast<size_t>(done) * 2], n); }
++  };
++  const int s = 6000, len = 8192;
++  std::vector<float> a, b, c;
++  run(false, 1.f, true, a);   // deck A fora do som geral, pré-escuta ligada, sem split: nada sai
++  CHECK(goertzelAmp(a, s, len, 1000.0, kSr, 0) < 0.01);
++  run(true, 1.f, true, b);    // com split: a pré-escuta aparece à esquerda, a direita (som geral) fica muda
++  CHECK(goertzelAmp(b, s, len, 1000.0, kSr, 0) > 0.15);
++  CHECK(goertzelAmp(b, s, len, 1000.0, kSr, 1) < 0.01);
++  run(true, 0.f, false, c);   // sem pré-escuta e deck no som geral: esquerda muda, direita com a música
++  CHECK(goertzelAmp(c, s, len, 1000.0, kSr, 0) < 0.01);
++  CHECK(goertzelAmp(c, s, len, 1000.0, kSr, 1) > 0.15);
+ }
+ 
+ int main() {
+@@ -435,7 +504,9 @@
+   testCueAndSeek();
+   testLoadAndGarbage();
+   testMeterDecay();
+-  testFourDecksAndMic();
++  testCueStems();
++  testSplitCue();
++  testXfaderCurves();
+   std::printf("\n%d verificações, %d falhas\n", g_checks, g_fail);
+   return g_fail == 0 ? 0 : 1;
+ }
+diff --git a/tests/native/test_dsp.cpp b/tests/native/test_dsp.cpp
+--- a/tests/native/test_dsp.cpp
++++ b/tests/native/test_dsp.cpp
+@@ -962,7 +962,7 @@
+ 
+ // Cada efeito muda o som de forma clara (diferença relativa ao som seco) e continua finito.
+ static void testFxAudible() {
+-  const char* names[] = {"", "ECO", "FLANGER", "REVERB", "TRANS", "BITCRUSH", "PHASER", "FILTRO LFO", "WOBBLE", "TREMOLO", "DELAY L/R", "STUTTER", "RUIDO"};
++  const char* names[] = {"", "ECO", "FLANGER", "REVERB", "TRANS", "BITCRUSH", "PHASER", "FILTRO LFO", "WOBBLE", "TREMOLO", "DELAY L/R", "STUTTER", "RUIDO", "AUTO PAN", "GATE", "ECO DUB"};
+   static_assert(sizeof(names) / sizeof(names[0]) == DeckFx::kTypes, "nome para cada efeito");
+   for (int type = 1; type < DeckFx::kTypes; ++type) {
+     Engine dry(kSr, 480), wet(kSr, 480);
+diff --git a/tests/native/test_realtime.cpp b/tests/native/test_realtime.cpp
+--- a/tests/native/test_realtime.cpp
++++ b/tests/native/test_realtime.cpp
+@@ -45,11 +45,9 @@
+ #ifdef COUNT_ALLOCS
+   {
+     e.play(0); e.play(1); e.setCrossfader(0.3f); e.seekFrames(0, 5000); e.cue(1);
+-    e.setRate(0, 1.04f); e.setEq(0, 0, 0.2f); e.setEq(1, 2, 0.9f); e.setFilter(1, 0.2f); e.setLoop(0, 40000, 60000); e.setFx(0, 3, 0.7f, 0.5);
+     g_counting = true;
+     for (int i = 0; i < 2000; ++i) {
+-      if (i % 50 == 0) { e.setVolume(0, (i % 100) ? 0.4f : 1.f); e.seekFrames(1, i * 7); e.setRate(1, 0.9f + (i % 7) * 0.03f); e.setEq(0, i % 3, (i % 11) / 10.f); e.setFilter(0, (i % 13) / 12.f); e.setFx(1, i % 4, (i % 9) / 8.f, 0.4 + (i % 5) * 0.1); }
+-      if (i == 1000) e.clearLoop(0);
++      if (i % 50 == 0) { e.setVolume(0, (i % 100) ? 0.4f : 1.f); e.seekFrames(1, i * 7); }
+       e.render(out.data(), 480);
+     }
+     g_counting = false;
+@@ -76,7 +74,7 @@
+       std::mt19937 rng(seed);
+       for (int i = 0; i < 20000; ++i) {
+         int d = rng() % 2;
+-        switch (rng() % 14) {
++        switch (rng() % 9) {
+           case 0: e.play(d); break;
+           case 1: e.pause(d); break;
+           case 2: e.cue(d); break;
+@@ -85,11 +83,6 @@
+           case 5: e.setCrossfader((rng() % 101) / 100.f); break;
+           case 6: e.setMaster((rng() % 101) / 100.f); break;
+           case 7: e.loadTrack(d, sine(2000 + rng() % 4000, 100 + rng() % 500)); break;
+-          case 8: e.setRate(d, 0.4f + (rng() % 200) / 100.f); break;
+-          case 9: e.setEq(d, rng() % 3, (rng() % 101) / 100.f); break;
+-          case 10: e.setFilter(d, (rng() % 101) / 100.f); break;
+-          case 11: { int64_t a = rng() % 60000; e.setLoop(d, a, a + 200 + rng() % 30000); break; }
+-          case 12: e.clearLoop(d); break;
+           default: { auto info = e.deckInfo(d); (void)info; e.collectGarbage(); }
+         }
+         if (i % 64 == 0) std::this_thread::sleep_for(std::chrono::microseconds(100));

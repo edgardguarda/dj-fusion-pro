@@ -1,0 +1,1402 @@
+diff --git a/app/src/test/java/app/djfusion/LinkImportTest.kt b/app/src/test/java/app/djfusion/LinkImportTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/LinkImportTest.kt
+@@ -0,0 +1,62 @@
++package app.djfusion
++
++import app.djfusion.data.LinkImport
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/** Baixar músicas de link (3.7.202): Google Drive, Dropbox, link direto; recusa streaming. */
++class LinkImportTest {
++    private fun dl(s: String) = (LinkImport.plan(s) as LinkImport.Plan.Download).url
++
++    @Test fun googleDriveViraDownloadDireto() {
++        val id = "1AbCdEfGhIjKlMnOpQrStUvWxYz_-123"
++        val want = "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
++        assertEquals(want, dl("https://drive.google.com/file/d/$id/view?usp=sharing"))
++        assertEquals(want, dl("https://drive.google.com/open?id=$id"))
++        assertEquals(want, dl("drive.google.com/uc?export=download&id=$id"))
++    }
++
++    @Test fun dropboxBaixaOArquivo() {
++        assertEquals("https://www.dropbox.com/s/abc/musica.mp3?dl=1", dl("https://www.dropbox.com/s/abc/musica.mp3?dl=0"))
++        assertEquals("https://www.dropbox.com/scl/fi/x/m.mp3?rlkey=k&dl=1", dl("https://www.dropbox.com/scl/fi/x/m.mp3?rlkey=k&dl=0"))
++        assertEquals("https://www.dropbox.com/s/abc/m.mp3?dl=1", dl("https://www.dropbox.com/s/abc/m.mp3"))
++    }
++
++    @Test fun recusaStreamingERedesSociais() {
++        for (u in listOf("https://www.youtube.com/watch?v=x", "youtu.be/x", "https://open.spotify.com/track/x", "https://soundcloud.com/a/b",
++                "https://m.youtube.com/watch?v=1", "https://music.amazon.com.br/x", "https://www.instagram.com/p/x"))
++            assertTrue(u, LinkImport.plan(u) is LinkImport.Plan.Refuse)
++        assertTrue(LinkImport.plan("http://site.com/a.mp3") is LinkImport.Plan.Refuse)
++        assertTrue(LinkImport.plan("") is LinkImport.Plan.Refuse)
++        assertEquals("https://site.com/a.mp3", dl("https://site.com/a.mp3"))
++    }
++
++    @Test fun reconheceOTipoPelosPrimeirosBytes() {
++        fun k(vararg x: Int) = LinkImport.sniff(ByteArray(x.size) { x[it].toByte() }, x.size)
++        fun k(s: String) = LinkImport.sniff(s.toByteArray(), s.length)
++        assertEquals("mp3", k("ID3\u0004"))
++        assertEquals("mp3", k(0xff, 0xfb, 0x90, 0x00))
++        assertEquals("flac", k("fLaC...."))
++        assertEquals("wav", k("RIFF\u0000\u0000\u0000\u0000WAVEfmt "))
++        assertEquals("m4a", k("\u0000\u0000\u0000\u0020ftypM4A "))
++        assertEquals("html", k("  <!DOCTYPE html><html>"))
++        assertEquals("", k("xyzw"))
++    }
++
++    @Test fun nomeDoArquivo() {
++        assertEquals("Faixa 1.mp3", LinkImport.fileName("attachment; filename=\"Faixa 1.mp3\"", "https://x/download", "mp3"))
++        assertEquals("Música.flac", LinkImport.fileName("attachment; filename*=UTF-8''M%C3%BAsica.flac", "https://x/a", "flac"))
++        assertEquals("set_ao_vivo.mp3", LinkImport.fileName(null, "https://x.com/dir/set_ao_vivo.mp3?x=1", "mp3"))
++        assertEquals("musica_baixada.wav", LinkImport.fileName(null, "https://drive.usercontent.google.com/download?id=1", "wav"))
++        assertEquals("a_b.mp3", LinkImport.fileName("attachment; filename=\"a/b.mp3\"", "https://x", "mp3"))
++    }
++
++    @Test fun nuvemGanhaCopiaLocal() {
++        assertTrue(LinkImport.isLocalProvider("content", "com.android.externalstorage.documents"))
++        assertTrue(LinkImport.isLocalProvider("file", null))
++        assertFalse(LinkImport.isLocalProvider("content", "com.google.android.apps.docs.storage"))
++        assertFalse(LinkImport.isLocalProvider("content", "com.microsoft.skydrive.content.StorageAccessProvider"))
++    }
++}
+diff --git a/app/src/test/java/app/djfusion/SyncTest.kt b/app/src/test/java/app/djfusion/SyncTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/SyncTest.kt
+@@ -0,0 +1,61 @@
++package app.djfusion
++
++import app.djfusion.sync.SyncMath
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++/** EG SYNC (3.7.202): relógio do líder estimado pelo seguidor, erro de fase e dobro/metade de andamento. */
++class SyncTest {
++    private val ms = 1_000_000L
++
++    @Test fun relogioUsaARespostaMaisRapidaEDescontaMeioCaminho() {
++        val c = SyncMath.ClockEstimator()
++        val bpm = 120.0                       // 2 batidas por segundo
++        // líder: batidas(t) = 10 + 2 * t(s), no relógio do seguidor. Respostas com atrasos de rede diferentes.
++        fun leaderBeats(tN: Long) = 10.0 + 2.0 * tN / 1e9
++        // resposta lenta e assimétrica (ida 80 ms, volta 5 ms): ruim
++        run { val s = 1000 * ms; val made = s + 80 * ms; c.add(s, made + 5 * ms, bpm, leaderBeats(made), true) }
++        // resposta rápida e simétrica (3 ms + 3 ms): boa
++        run { val s = 1200 * ms; val made = s + 3 * ms; c.add(s, made + 3 * ms, bpm, leaderBeats(made), true) }
++        // última resposta lenta de novo
++        run { val s = 1400 * ms; val made = s + 60 * ms; c.add(s, made + 2 * ms, bpm, leaderBeats(made), true) }
++        val r = c.remote(1500 * ms)
++        assertNotNull(r)
++        val t = 1500 * ms
++        val err = r!!.beatsAt(t) - leaderBeats(t)
++        // erro menor que 5 ms (0,01 batida a 120 BPM); com a resposta lenta seria ~30 ms
++        assertEquals(0.0, err, 0.01)
++        assertEquals(6.0, r.rttMs, 0.01)
++    }
++
++    @Test fun semRespostaHaMaisDeDoisSegundosNaoSegue() {
++        val c = SyncMath.ClockEstimator()
++        c.add(0, 5 * ms, 124.0, 1.0, true)
++        assertNotNull(c.remote(1000 * ms))
++        assertNull(c.remote(2100 * ms))
++    }
++
++    @Test fun respostaInvalidaEhIgnorada() {
++        val c = SyncMath.ClockEstimator()
++        c.add(100 * ms, 50 * ms, 124.0, 1.0, true)        // chegou antes de sair
++        c.add(0, 1500 * ms, 124.0, 1.0, true)             // demorou demais
++        c.add(0, 5 * ms, 1000.0, 1.0, true)               // andamento absurdo
++        assertNull(c.remote(10 * ms))
++    }
++
++    @Test fun erroDeFaseDaVoltaNaBatida() {
++        assertEquals(0.1, SyncMath.phaseError(3.0, 7.1, 1.0), 1e-9)
++        assertEquals(-0.1, SyncMath.phaseError(3.1, 7.0, 1.0), 1e-9)
++        assertEquals(-0.2, SyncMath.phaseError(0.9, 2.7, 1.0), 1e-9)   // 0,7 - 0,9: não pula uma batida inteira
++        // seguidor a 64 BPM, líder a 128: cada batida do seguidor vale 2 do líder
++        assertEquals(0.0, SyncMath.phaseError(1.25, 6.5, 2.0), 1e-9)
++    }
++
++    @Test fun escolheDobroOuMetade() {
++        assertEquals(1.0, SyncMath.bestMultiple(124.0, 126.0), 0.0)
++        assertEquals(2.0, SyncMath.bestMultiple(64.0, 128.0), 0.0)
++        assertEquals(0.5, SyncMath.bestMultiple(170.0, 86.0), 0.0)
++    }
++}
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -4,6 +4,8 @@
+     <!-- Internet só para baixar, uma vez, o modelo de IA dos stems (Spleeter) quando o usuário pedir. As músicas são abertas pelo seletor de arquivos do Android. -->
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
++    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
++    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+ 
+     <!-- Microfone: só é usado quando o usuário liga o botão MIC (microfone com talkover). O pedido aparece nessa hora. -->
+     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -360,7 +360,7 @@
+             MetalButton("Planejador (experimental): simula as trocas possíveis com o áudio real antes de cada mixagem e escolhe a de maior nota (só no modo automático)", { a.togglePlanner() }, led = Metal.Success, ledOn = plannerOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("PLANEJADOR: ${if (plannerOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+-            MetalButton("Vocoder de fase (experimental): o key-lock passa a usar vocoder de fase em vez do WSOLA, com a batida alinhada; liga só com key-lock", { a.toggleVocoder() }, led = Metal.Success, ledOn = pvOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++            MetalButton("Vocoder de fase: o key-lock usa vocoder de fase em vez do WSOLA (mais fiel nas medições); desligue se o aparelho engasgar", { a.toggleVocoder() }, led = Metal.Success, ledOn = pvOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                 Text("VOCODER: ${if (pvOn) "LIGADO" else "DESLIGADO"}", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+             }
+             MetalButton("Multibanda (experimental): compressor suave de 3 bandas no master (grave, médio, agudo), taxa 2:1, para uniformizar a mixagem", { a.toggleMultiband() }, led = Metal.Success, ledOn = mbOn, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -87,6 +87,7 @@
+             else -> Column(Modifier.weight(1f).fillMaxHeight().scrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                 OptionsPanel(vm)
+                 MidiClockPanel(vm)
++                EgSyncPanel(vm)
+             }
+         }
+     }
+@@ -268,6 +269,40 @@
+     }
+ }
+ 
++/** EG SYNC (3.7.202): sincronia de andamento e batida entre aparelhos com este app, pelo Wi-Fi. */
++@Composable
++private fun EgSyncPanel(vm: AppViewModel) {
++    val mode by vm.egMode.collectAsStateWithLifecycle()
++    val status by vm.egStatus.collectAsStateWithLifecycle()
++    val off by vm.egOffsetMs.collectAsStateWithLifecycle()
++    Panel("EG SYNC (WI-FI)") {
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(44.dp)) {
++            MetalButton("EG SYNC desligado", { vm.setEgMode(0) }, led = Metal.Success, ledOn = mode == 0, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                Text("DESLIGADO", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++            }
++            MetalButton("Este aparelho é o líder: os outros seguem o andamento e a batida dele", { vm.setEgMode(1) }, led = Metal.Success, ledOn = mode == 1, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                Text("LÍDER", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++            }
++            MetalButton("Este aparelho segue o líder da rede Wi-Fi", { vm.setEgMode(2) }, led = Metal.Success, ledOn = mode == 2, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                Text("SEGUIR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++            }
++        }
++        if (mode != 0 && status.isNotEmpty()) Text(status, color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.Bold)
++        if (mode == 2) {
++            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                MetalButton("Atrasar este aparelho 5 ms", { vm.setEgOffset(off - 5) }, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                    Text("− 5 ms", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++                }
++                Text("AJUSTE ${if (off > 0) "+" else ""}$off ms", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.2f))
++                MetalButton("Adiantar este aparelho 5 ms", { vm.setEgOffset(off + 5) }, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                    Text("+ 5 ms", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++                }
++            }
++        }
++        Text("Sincroniza aparelhos com este app na mesma rede Wi-Fi (ou no roteador do celular de um deles): escolha LÍDER em um e SEGUIR nos outros. O deck que está tocando no seguidor acompanha o andamento e a batida do líder. Se a batida soar fora, use o AJUSTE. Não conversa com outros apps de DJ; para baterias eletrônicas e programas use o RELÓGIO MIDI.", color = Metal.TextMuted, fontSize = 11.sp)
++    }
++}
++
+ /** Relógio MIDI de saída (3.7.201): baterias eletrônicas, sintetizadores e outros apps seguem o andamento do deck que manda. */
+ @Composable
+ private fun MidiClockPanel(vm: AppViewModel) {
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -99,6 +99,8 @@
+     }
+ 
+     var showSuggestions by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
++    var showLink by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
++    if (showLink) LinkDownloadDialog(vm) { showLink = false }
+     var confirmClear by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+     Row(Modifier.fillMaxSize().background(Metal.Bg).padding(horizontal = 14.dp, vertical = 8.dp)) {
+     Column(Modifier.weight(1f).fillMaxHeight()) {
+@@ -125,6 +127,17 @@
+                     Text(if (folders.isEmpty()) "PASTA INTEIRA" else "PASTA (${folders.size})", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                 }
+             }
++            Spacer(Modifier.width(8.dp))
++            MetalButton(
++                description = "Baixar música de um link: Google Drive, Dropbox ou link direto de arquivo",
++                onPress = { showLink = true },
++                modifier = Modifier.weight(1f).height(40.dp),
++            ) {
++                Column(horizontalAlignment = Alignment.CenterHorizontally) {
++                    Text("BAIXAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
++                    Text("DE LINK", color = Metal.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
++                }
++            }
+             if (folders.isNotEmpty()) {
+                 Spacer(Modifier.width(8.dp))
+                 MetalButton(
+@@ -566,4 +579,40 @@
+             }
+         },
+     )
++}
++
++/** BAIXAR DE LINK (3.7.202): Google Drive, Dropbox ou link direto de MP3/FLAC/WAV/M4A/OGG. Não baixa de streaming. */
++@Composable
++private fun LinkDownloadDialog(vm: AppViewModel, onClose: () -> Unit) {
++    var link by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
++    val busy by vm.linkBusy.collectAsStateWithLifecycle()
++    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
++    AlertDialog(
++        onDismissRequest = onClose,
++        containerColor = Metal.Surface,
++        title = { Text("BAIXAR MÚSICA DE LINK", color = Metal.Text, fontWeight = FontWeight.ExtraBold) },
++        text = {
++            Column(Modifier.scrollWithBar(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                Text("Cole o link de um arquivo seu: Google Drive (compartilhado como \"Qualquer pessoa com o link\"), Dropbox, ou link direto de MP3, FLAC, WAV, M4A ou OGG. A música fica guardada no aparelho e toca sem internet.", color = Metal.TextMuted, fontSize = 12.sp)
++                OutlinedTextField(
++                    value = link, onValueChange = { link = it.take(2000) }, singleLine = true,
++                    placeholder = { Text("https://…") }, modifier = Modifier.fillMaxWidth(),
++                )
++                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
++                    MetalButton("Colar o link copiado", { clip.getText()?.text?.let { link = it.trim().take(2000) } }, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                        Text("COLAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++                    }
++                    MetalButton("Baixar a música deste link", { if (!busy) { vm.downloadLink(link); link = "" } }, enabled = !busy && link.isNotBlank(), led = Metal.Success, ledOn = busy, modifier = Modifier.weight(1f).fillMaxHeight()) {
++                        Text(if (busy) "BAIXANDO…" else "BAIXAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++                    }
++                }
++                Text("Para pegar do Google Drive sem link: toque em IMPORTAR MÚSICAS e escolha Drive no menu do seletor. O app não baixa de YouTube, Spotify, SoundCloud nem redes sociais (direitos autorais e regras da Play Store).", color = Metal.TextMuted, fontSize = 11.sp)
++            }
++        },
++        confirmButton = {
++            MetalButton("Fechar", onClose, modifier = Modifier.width(96.dp).height(44.dp)) {
++                Text("FECHAR", color = Metal.OnMetal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++            }
++        },
++    )
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -178,20 +178,21 @@
+     /**
+      * CONFIGURAÇÃO RECOMENDADA: estilo e duração automáticos, ajuste de tom, co-piloto, mistura de andamento, anti-choque,
+      * PLANEJADOR e LIMITADOR DE PICO ligados (os dois foram medidos nos testes e não mudam o som abaixo do limite).
+-     * MULTIBANDA e VOCODER ficam desligados: mudam o timbre e só valem se você gostar ao ouvir no seu aparelho.
++     * VOCODER ligado (3.7.202: no laboratório, com 20 músicas a ±8%, ficou mais fiel que o WSOLA em 20 de 20).
++     * MULTIBANDA fica desligado: muda o timbre e só vale se você gostar ao ouvir no seu aparelho.
+      */
+     fun applyRecommended() {
+         _styleChoice.value = 0; _beatsChoice.value = 0; _autoKey.value = true; _coPilot.value = true
+         _tempoBlend.value = true; _antiClash.value = true; _keepTempo.value = false
+-        _planner.value = true; _tpLimiter.value = true; _multiband.value = false; _vocoder.value = false
++        _planner.value = true; _tpLimiter.value = true; _multiband.value = false; _vocoder.value = true
+         prefs.edit().putInt("style", 0).putInt("beats", 0).putBoolean("autoKey", true).putBoolean("coPilot", true)
+             .putBoolean("tempoBlend", true).putBoolean("antiClash", true).putBoolean("keepTempo", false)
+-            .putBoolean("planner", true).putBoolean("tpLimiter", true).putBoolean("multiband", false).putBoolean("vocoder", false).apply()
+-        runCatching { NativeEngine.nativeSetTpLimiter(true); NativeEngine.nativeSetMultiband(false); NativeEngine.nativeSetVocoder(false) }
++            .putBoolean("planner", true).putBoolean("tpLimiter", true).putBoolean("multiband", false).putBoolean("vocoder2", true).apply()
++        runCatching { NativeEngine.nativeSetTpLimiter(true); NativeEngine.nativeSetMultiband(false); NativeEngine.nativeSetVocoder(true) }
+     }
+-    private val _vocoder = MutableStateFlow(prefs.getBoolean("vocoder", false).also { runCatching { NativeEngine.nativeSetVocoder(it) } })
++    private val _vocoder = MutableStateFlow(prefs.getBoolean("vocoder2", true).also { runCatching { NativeEngine.nativeSetVocoder(it) } })
+     val vocoder: StateFlow<Boolean> = _vocoder.asStateFlow()
+-    fun toggleVocoder() { _vocoder.value = !_vocoder.value; prefs.edit().putBoolean("vocoder", _vocoder.value).apply(); runCatching { NativeEngine.nativeSetVocoder(_vocoder.value) } }
++    fun toggleVocoder() { _vocoder.value = !_vocoder.value; prefs.edit().putBoolean("vocoder2", _vocoder.value).apply(); runCatching { NativeEngine.nativeSetVocoder(_vocoder.value) } }
+     private val _tpLimiter = MutableStateFlow(prefs.getBoolean("tpLimiter", true).also { runCatching { NativeEngine.nativeSetTpLimiter(it) } })
+     val tpLimiter: StateFlow<Boolean> = _tpLimiter.asStateFlow()
+     fun toggleTpLimiter() { _tpLimiter.value = !_tpLimiter.value; prefs.edit().putBoolean("tpLimiter", _tpLimiter.value).apply(); runCatching { NativeEngine.nativeSetTpLimiter(_tpLimiter.value) } }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2856,6 +2856,7 @@
+                     val x = ld?.let { _decks.value[it] }
+                     midi.clockTempo(x?.playedBpm ?: 0.0, x != null && x.playing && x.bpm > 0.0)
+                 }
++                egSyncTick(tick)
+                 if (++tick % 30 == 0) launch(Dispatchers.Default) { NativeEngine.nativeCollectGarbage() }
+                 delay(33)
+             }
+@@ -4567,6 +4568,118 @@
+         say(if (on) "RELÓGIO MIDI ligado: aparelhos e apps conectados seguem o andamento do deck que está tocando." else "RELÓGIO MIDI desligado.")
+     }
+ 
++    // ------------------------------------------------------------------ EG SYNC: sincronia entre aparelhos pelo Wi-Fi (3.7.202)
++
++    val egSync by lazy { app.djfusion.sync.EgSync(app) }
++    private val _egMode = MutableStateFlow(0)
++    /** 0 = desligado, 1 = LÍDER (os outros seguem este aparelho), 2 = SEGUIR (este aparelho segue o líder). Começa sempre desligado. */
++    val egMode: StateFlow<Int> = _egMode.asStateFlow()
++    private val _egStatus = MutableStateFlow("")
++    val egStatus: StateFlow<String> = _egStatus.asStateFlow()
++    private val _egOffsetMs = MutableStateFlow(outPrefs.getInt("egOffsetMs", 0).coerceIn(-100, 100))
++    /** Ajuste fino da sincronia (ms): positivo adianta este aparelho em relação ao líder. Compensa caixas de som com atraso diferente. */
++    val egOffsetMs: StateFlow<Int> = _egOffsetMs.asStateFlow()
++    private var egLatSec = 0.0
++    private var egLatAt = 0L
++    private var egSent = 0f
++    private var egBigErrSince = 0L
++    private var egDeck = -1
++
++    fun setEgMode(m: Int) {
++        val mode = m.coerceIn(0, 2)
++        _egMode.value = mode
++        egSync.start(when (mode) { 1 -> app.djfusion.sync.EgSync.Mode.LEADER; 2 -> app.djfusion.sync.EgSync.Mode.FOLLOWER; else -> app.djfusion.sync.EgSync.Mode.OFF })
++        if (mode != 0 && egSync.mode == app.djfusion.sync.EgSync.Mode.OFF) {
++            _egMode.value = 0
++            say("EG SYNC: não foi possível abrir a rede (outro app pode estar usando a porta 20809).")
++            return
++        }
++        egDeck = -1; egBigErrSince = 0L
++        say(when (mode) {
++            1 -> "EG SYNC: este aparelho é o LÍDER. Nos outros, escolha SEGUIR (mesma rede Wi-Fi)."
++            2 -> "EG SYNC: procurando o líder na rede Wi-Fi…"
++            else -> "EG SYNC desligado."
++        })
++    }
++
++    fun setEgOffset(ms: Int) {
++        _egOffsetMs.value = ms.coerceIn(-100, 100)
++        outPrefs.edit().putInt("egOffsetMs", _egOffsetMs.value).apply()
++    }
++
++    /** Batidas audíveis do deck agora (posição do motor menos o atraso de saída deste aparelho). */
++    private fun egAudibleBeats(deck: Int, now: Long): Double? {
++        val d = _decks.value[deck]
++        if (d.bpm <= 0.0) return null
++        if (now - egLatAt > 2_000_000_000L) {
++            egLatAt = now
++            val ms = runCatching { NativeEngine.nativeOutputLatencyMs() }.getOrDefault(-1f)
++            egLatSec = if (ms in 0f..500f) ms / 1000.0 else 0.0
++        }
++        val buf = LongArray(4)
++        NativeEngine.nativeDeckState(deck, buf)
++        val beatFrames = 60.0 * NativeEngine.SAMPLE_RATE / d.bpm
++        return (buf[1] - d.firstBeatFrame) / beatFrames - egLatSec * d.playedBpm / 60.0
++    }
++
++    /** Chamado ~30 vezes por segundo pelo laço principal. */
++    private fun egSyncTick(tick: Int) {
++        val mode = _egMode.value
++        if (mode == 0) return
++        val now = System.nanoTime()
++        if (mode == 1) {
++            val ld = leadDeck()
++            val d = ld?.let { _decks.value[it] }
++            val beats = ld?.let { egAudibleBeats(it, now) }
++            egSync.leaderState = if (d != null && beats != null) app.djfusion.sync.EgSync.LeaderState(d.playedBpm, beats, now, d.playing)
++                else egSync.leaderState?.copy(playing = false)
++            if (tick % 15 == 0) {
++                val n = egSync.followers
++                _egStatus.value = "LÍDER · " + (if (n == 0) "nenhum aparelho seguindo" else if (n == 1) "1 aparelho seguindo" else "$n aparelhos seguindo") +
++                    (d?.let { " · %.1f BPM".format(java.util.Locale.ROOT, it.playedBpm) } ?: "")
++            }
++            return
++        }
++        val r = egSync.remote(now)
++        if (tick % 15 == 0) {
++            _egStatus.value = when {
++                r == null && egSync.peerName.isEmpty() -> "Procurando o líder na rede Wi-Fi…"
++                r == null -> "Líder encontrado (${egSync.peerName}), esperando resposta…"
++                else -> "SEGUINDO " + egSync.peerName + " · %.1f BPM · rede %.0f ms".format(java.util.Locale.ROOT, r.bpm, r.rttMs) + (if (r.playing) "" else " · líder parado")
++            }
++        }
++        if (r == null || !r.playing) return
++        val ld = leadDeck() ?: return
++        val me = _decks.value[ld]
++        if (!me.playing || !me.hasBpm || me.syncLock || me.reverse || bending[ld] || slipFrom[ld] != null || me.rollBeats > 0f) return
++        if (ld != egDeck) { egDeck = ld; egBigErrSince = 0L; egSent = 0f }
++        val k = app.djfusion.sync.SyncMath.bestMultiple(me.bpm, r.bpm)
++        val target = (r.bpm / (me.bpm * k)).toFloat()
++        if (target !in 0.5f..1.5f) return
++        if (kotlin.math.abs(target - me.rate) > 1e-4f) setDeck(ld) { it.copy(rate = target) }
++        val local = egAudibleBeats(ld, now) ?: return
++        val beatSec = 60.0 / r.bpm
++        val remote = r.beatsAt(now) - _egOffsetMs.value / 1000.0 / beatSec
++        val err = app.djfusion.sync.SyncMath.phaseError(local, remote, k)
++        val adj = if (kotlin.math.abs(err) < 0.004) 0.0 else (err * beatSec * 1.2).coerceIn(-0.035, 0.035)
++        val nowMs = android.os.SystemClock.elapsedRealtime()
++        if (kotlin.math.abs(err) > 0.08) {
++            if (egBigErrSince == 0L) egBigErrSince = nowMs
++            else if (nowMs - egBigErrSince > 1500) {
++                val pos = _live.value.decks[ld].positionFrames
++                val dFrames = (err * 60.0 * NativeEngine.SAMPLE_RATE / me.bpm / k).toLong()
++                NativeEngine.nativeSeek(ld, (pos + dFrames).coerceAtLeast(0L))
++                egBigErrSince = 0L
++                return
++            }
++        } else egBigErrSince = 0L
++        val send = (target * (1.0 + adj)).toFloat()
++        if (kotlin.math.abs(send - egSent) > 0.0002f) {
++            egSent = send
++            NativeEngine.nativeSetRate(ld, send)
++        }
++    }
++
+     /**
+      * Músicas recebidas de outro app ("Compartilhar" / "Abrir com"): a permissão desses arquivos é temporária, então o app guarda uma
+      * cópia na pasta dele (Músicas recebidas) e importa a cópia — a música não some da biblioteca depois.
+@@ -4574,29 +4687,136 @@
+     fun importShared(uris: List<Uri>) {
+         if (uris.isEmpty()) return
+         viewModelScope.launch(Dispatchers.IO) {
+-            val ctx = getApplication<Application>()
+-            val dir = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Musicas recebidas").apply { mkdirs() }
+-            val copies = ArrayList<Uri>()
+-            for (u in uris) runCatching {
+-                var name = "musica_${System.currentTimeMillis()}.mp3"
+-                ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+-                    if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0)
+-                }
+-                name = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+-                val f = java.io.File(dir, name)
+-                if (!f.exists()) ctx.contentResolver.openInputStream(u)?.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+-                if (f.exists() && f.length() > 0) copies.add(Uri.fromFile(f))
+-            }.onFailure { app.djfusion.ErrorLog.add("Importação", "Não recebeu ${u.lastPathSegment}: ${it.message}") }
++            val copies = copyLocal(uris, "Musicas recebidas")
+             if (copies.isEmpty()) { say("Não deu para ler a música recebida."); return@launch }
+             say("Recebendo ${copies.size} música(s) de outro app…")
+             addUris(copies)
+         }
+     }
+ 
++    /** Copia arquivos para a pasta do app (permissão temporária ou arquivo na nuvem): a música continua tocando sem internet. */
++    private fun copyLocal(uris: List<Uri>, folder: String): List<Uri> {
++        val ctx = getApplication<Application>()
++        val dir = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, folder).apply { mkdirs() }
++        val copies = ArrayList<Uri>()
++        for ((n, u) in uris.withIndex()) runCatching {
++            var name = "musica_${System.currentTimeMillis()}.mp3"
++            ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
++                if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0)
++            }
++            name = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
++            val f = java.io.File(dir, name)
++            if (uris.size > 3) say("Copiando ${n + 1} de ${uris.size}: $name")
++            if (!f.exists() || f.length() == 0L) {
++                val tmp = java.io.File(dir, "$name.parcial")
++                ctx.contentResolver.openInputStream(u)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
++                if (tmp.length() > 0) tmp.renameTo(f) else tmp.delete()
++            }
++            if (f.exists() && f.length() > 0) copies.add(Uri.fromFile(f))
++        }.onFailure { app.djfusion.ErrorLog.add("Importação", "Não copiou ${u.lastPathSegment}: ${it.message}") }
++        return copies
++    }
++
++    private val _linkBusy = MutableStateFlow(false)
++    /** Download de link em andamento (o botão BAIXAR fica esperando). */
++    val linkBusy: StateFlow<Boolean> = _linkBusy.asStateFlow()
++
++    /**
++     * BAIXAR DE LINK (3.7.202): link direto de arquivo de áudio (https), Google Drive ou Dropbox. Salva em "Musicas baixadas"
++     * e importa. Recusa streaming e redes sociais. Limite de 400 MB por arquivo.
++     */
++    fun downloadLink(text: String) {
++        val plan = app.djfusion.data.LinkImport.plan(text)
++        if (plan is app.djfusion.data.LinkImport.Plan.Refuse) { say(plan.reason); return }
++        val url = (plan as app.djfusion.data.LinkImport.Plan.Download).url
++        if (_linkBusy.value) { say("Já tem um download em andamento."); return }
++        _linkBusy.value = true
++        say("Baixando de ${plan.source}…")
++        viewModelScope.launch(Dispatchers.IO) {
++            val ctx = getApplication<Application>()
++            val dir = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Musicas baixadas").apply { mkdirs() }
++            val tmp = java.io.File(dir, "download_${System.currentTimeMillis()}.parcial")
++            try {
++                var u = java.net.URL(url)
++                lateinit var conn: java.net.HttpURLConnection
++                var hops = 0
++                while (true) {
++                    conn = (u.openConnection() as java.net.HttpURLConnection).apply {
++                        instanceFollowRedirects = false; connectTimeout = 15000; readTimeout = 30000
++                        setRequestProperty("User-Agent", "EdgardGuardaDJStudio/${BuildConfig.VERSION_NAME} (Android)")
++                    }
++                    val code = conn.responseCode
++                    if (code in 300..399 && hops < 8) {
++                        val loc = conn.getHeaderField("Location"); conn.disconnect()
++                        if (loc == null) throw java.io.IOException("redirecionamento sem destino")
++                        val next = java.net.URL(u, loc)
++                        if (next.protocol != "https") throw java.io.IOException("o link mandou para um endereço sem segurança")
++                        u = next; hops++; continue
++                    }
++                    if (code !in 200..299) throw java.io.IOException(when (code) {
++                        403, 401 -> "acesso negado (no Google Drive, compartilhe como \"Qualquer pessoa com o link\")"
++                        404 -> "arquivo não encontrado"
++                        429 -> "o site limitou os downloads; tente mais tarde"
++                        else -> "o site respondeu $code"
++                    })
++                    break
++                }
++                val total = conn.contentLengthLong
++                if (total > 400L * 1024 * 1024) throw java.io.IOException("arquivo grande demais (mais de 400 MB)")
++                val head = ByteArray(512)
++                var headN = 0
++                var got = 0L
++                var lastSay = 0L
++                conn.inputStream.use { inp ->
++                    tmp.outputStream().buffered().use { out ->
++                        val buf = ByteArray(64 * 1024)
++                        while (true) {
++                            val n = inp.read(buf)
++                            if (n < 0) break
++                            if (headN < head.size) { val c = minOf(n, head.size - headN); System.arraycopy(buf, 0, head, headN, c); headN += c }
++                            if (headN >= 64 && got == 0L && app.djfusion.data.LinkImport.sniff(head, headN) == "html")
++                                throw java.io.IOException("o link abre uma página, não um arquivo de música (no Google Drive, compartilhe como \"Qualquer pessoa com o link\")")
++                            out.write(buf, 0, n)
++                            got += n
++                            if (got > 400L * 1024 * 1024) throw java.io.IOException("arquivo grande demais (mais de 400 MB)")
++                            val now = android.os.SystemClock.elapsedRealtime()
++                            if (now - lastSay > 700) {
++                                lastSay = now
++                                say(if (total > 0) "Baixando… ${got * 100 / total}% (${got / 1048576} de ${total / 1048576} MB)" else "Baixando… ${got / 1048576} MB")
++                            }
++                        }
++                    }
++                }
++                val kind = app.djfusion.data.LinkImport.sniff(head, headN)
++                if (kind == "html") throw java.io.IOException("o link abre uma página, não um arquivo de música")
++                if (kind == "") throw java.io.IOException("o arquivo baixado não é MP3, FLAC, WAV, M4A nem OGG")
++                val name = app.djfusion.data.LinkImport.fileName(conn.getHeaderField("Content-Disposition"), u.toString(), kind)
++                var f = java.io.File(dir, name)
++                var i = 2
++                while (f.exists()) { f = java.io.File(dir, name.substringBeforeLast('.') + " ($i)." + name.substringAfterLast('.')); i++ }
++                if (!tmp.renameTo(f)) throw java.io.IOException("não deu para salvar o arquivo")
++                say("Baixou: ${f.name}. Importando…")
++                addUris(listOf(Uri.fromFile(f)))
++            } catch (e: Exception) {
++                tmp.delete()
++                app.djfusion.ErrorLog.add("Download", "Falhou: ${e.message}")
++                say("Não deu para baixar: ${e.message ?: "erro de rede"}.")
++            } finally {
++                _linkBusy.value = false
++            }
++        }
++    }
++
+     fun importUris(uris: List<Uri>) {
+         if (uris.isEmpty()) return
+-        say("Importando ${uris.size} arquivo(s)…")
+-        viewModelScope.launch(Dispatchers.IO) { addUris(uris) }
++        // arquivos da nuvem (Google Drive, OneDrive, Dropbox...) ganham cópia no aparelho: tocam sem internet na festa
++        val (local, cloud) = uris.partition { app.djfusion.data.LinkImport.isLocalProvider(it.scheme, it.authority) }
++        say(if (cloud.isEmpty()) "Importando ${uris.size} arquivo(s)…" else "Copiando ${cloud.size} música(s) da nuvem para o aparelho…")
++        viewModelScope.launch(Dispatchers.IO) {
++            val copies = if (cloud.isEmpty()) emptyList() else copyLocal(cloud, "Musicas da nuvem")
++            if (cloud.isNotEmpty() && copies.size < cloud.size) say("${cloud.size - copies.size} música(s) da nuvem não copiaram (sem internet?). Veja o relatório.")
++            addUris(local + copies)
++        }
+     }
+ 
+     /** Importa todas as músicas de uma pasta (e subpastas) escolhida no seletor do Android. */
+@@ -5654,6 +5874,7 @@
+         decodeJobs.forEach { it?.cancel() }
+         if (_recStart.value != null) NativeEngine.nativeRecordStop()
+         midi.stop()
++        runCatching { egSync.stop() }
+         router.stop()
+         NativeEngine.nativeStop()
+     }
+diff --git a/app/src/main/java/app/djfusion/data/LinkImport.kt b/app/src/main/java/app/djfusion/data/LinkImport.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/data/LinkImport.kt
+@@ -0,0 +1,87 @@
++package app.djfusion.data
++
++import java.util.Locale
++
++/**
++ * Baixar músicas de um link (3.7.202): regras sem Android (testadas em LinkImportTest).
++ * Aceita link direto de arquivo de áudio (https) e links de compartilhamento do Google Drive e do Dropbox.
++ * NÃO baixa de serviços de streaming (YouTube, Spotify, SoundCloud, Deezer...): direitos autorais e regras da Play Store.
++ */
++object LinkImport {
++    sealed class Plan {
++        data class Download(val url: String, val source: String) : Plan()
++        data class Refuse(val reason: String) : Plan()
++    }
++
++    private val STREAMING = listOf(
++        "youtube.com", "youtu.be", "music.youtube.com", "spotify.com", "soundcloud.com", "deezer.com", "tidal.com",
++        "music.apple.com", "music.amazon.", "pandora.com", "audiomack.com", "mixcloud.com", "palcomp3.com", "suamusica.com.br",
++        "tiktok.com", "instagram.com", "facebook.com", "kwai.com",
++    )
++
++    fun plan(raw: String): Plan {
++        val text = raw.trim()
++        if (text.isEmpty()) return Plan.Refuse("Cole um link.")
++        val url = if (text.startsWith("http://", true) || text.startsWith("https://", true)) text else "https://$text"
++        val host = runCatching { java.net.URI(url).host?.lowercase(Locale.ROOT) }.getOrNull() ?: return Plan.Refuse("Esse link não parece válido.")
++        if (STREAMING.any { host == it || host.endsWith(".$it") || (it.endsWith(".") && host.contains(it)) })
++            return Plan.Refuse("O app não baixa de serviços de streaming nem de redes sociais (direitos autorais e regras da Play Store). Use um link de arquivo seu: Google Drive, Dropbox ou link direto de MP3, FLAC ou WAV.")
++        if (url.startsWith("http://", true)) return Plan.Refuse("Use um link https:// (o Android bloqueia downloads sem segurança).")
++        driveId(url, host)?.let { return Plan.Download("https://drive.usercontent.google.com/download?id=$it&export=download&confirm=t", "Google Drive") }
++        if (host.endsWith("dropbox.com")) {
++            val u = when {
++                Regex("[?&]dl=0").containsMatchIn(url) -> url.replace(Regex("([?&])dl=0"), "$1dl=1")
++                Regex("[?&]dl=1").containsMatchIn(url) -> url
++                url.contains('?') -> "$url&dl=1"
++                else -> "$url?dl=1"
++            }
++            return Plan.Download(u, "Dropbox")
++        }
++        return Plan.Download(url, host)
++    }
++
++    /** Código do arquivo num link do Google Drive (file/d/CÓDIGO, open?id=, uc?id=), ou nulo. Pastas não são aceitas. */
++    fun driveId(url: String, host: String): String? {
++        if (!(host == "drive.google.com" || host == "docs.google.com" || host == "drive.usercontent.google.com")) return null
++        Regex("/file/d/([A-Za-z0-9_-]{10,})").find(url)?.let { return it.groupValues[1] }
++        Regex("[?&]id=([A-Za-z0-9_-]{10,})").find(url)?.let { return it.groupValues[1] }
++        return null
++    }
++
++    /** Tipo do arquivo pelos primeiros bytes: "mp3", "flac", "wav", "m4a", "ogg", "html" (página, não arquivo) ou "". */
++    fun sniff(b: ByteArray, n: Int): String {
++        fun at(i: Int) = if (i < n) b[i].toInt() and 0xff else -1
++        fun str(i: Int, s: String) = s.indices.all { at(i + it) == s[it].code }
++        if (str(0, "ID3")) return "mp3"
++        if (at(0) == 0xff && (at(1) and 0xe0) == 0xe0) return "mp3"
++        if (str(0, "fLaC")) return "flac"
++        if (str(0, "RIFF") && str(8, "WAVE")) return "wav"
++        if (str(4, "ftyp")) return "m4a"
++        if (str(0, "OggS")) return "ogg"
++        val head = String(b, 0, minOf(n, 256), Charsets.ISO_8859_1).trimStart().lowercase(Locale.ROOT)
++        if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("<?xml") || head.startsWith("{")) return "html"
++        return ""
++    }
++
++    /** Nome do arquivo: do cabeçalho Content-Disposition, senão do fim do link; sem caracteres proibidos; com a extensão certa. */
++    fun fileName(disposition: String?, url: String, kind: String): String {
++        var name = disposition?.let {
++            Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)?.let { s -> runCatching { java.net.URLDecoder.decode(s, "UTF-8") }.getOrNull() }
++                ?: Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)
++        } ?: runCatching { java.net.URLDecoder.decode(url.substringBefore('?').substringAfterLast('/'), "UTF-8") }.getOrDefault("")
++        name = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").trim().take(120)
++        if (name.isEmpty() || name == "download" || name == "uc") name = "musica_baixada"
++        val ext = if (kind.isNotEmpty() && kind != "html") ".$kind" else ""
++        if (ext.isNotEmpty() && !name.lowercase(Locale.ROOT).endsWith(ext)) name = name.substringBeforeLast('.', name).ifEmpty { name } + ext
++        return name
++    }
++
++    /** Provedores que guardam o arquivo no aparelho; os demais (Drive, OneDrive, Dropbox...) são nuvem e ganham cópia local. */
++    fun isLocalProvider(scheme: String?, authority: String?): Boolean {
++        if (scheme == "file") return true
++        return authority in setOf(
++            "com.android.externalstorage.documents", "com.android.providers.media.documents",
++            "com.android.providers.downloads.documents", "media", "com.android.providers.downloads",
++        )
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/sync/EgSync.kt b/app/src/main/java/app/djfusion/sync/EgSync.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/sync/EgSync.kt
+@@ -0,0 +1,157 @@
++package app.djfusion.sync
++
++import android.content.Context
++import android.net.wifi.WifiManager
++import java.net.DatagramPacket
++import java.net.DatagramSocket
++import java.net.InetAddress
++import java.net.InetSocketAddress
++import java.net.NetworkInterface
++import java.net.SocketTimeoutException
++import java.util.Locale
++
++/**
++ * EG SYNC (3.7.202): sincroniza andamento e batida entre aparelhos com o Edgard Guarda DJ Studio na mesma rede Wi-Fi
++ * (ou no roteador/hotspot de um deles). Protocolo próprio, escrito do zero, sem código de terceiros:
++ *
++ *  - O LÍDER anuncia a sessão por difusão UDP (porta 20809) 4 vezes por segundo: "EGS1|B|sessão|nome|bpm|tocando".
++ *  - O SEGUIDOR pergunta 5 vezes por segundo, direto ao líder: "EGS1|P|sessão|t1".
++ *  - O líder responde na hora: "EGS1|O|t1|bpm|batidas|tocando", onde batidas é a contagem contínua de batidas que está
++ *    saindo no alto-falante do líder (já descontado o atraso de saída dele) no instante da resposta.
++ *  - O seguidor mede o tempo de ida e volta (rtt) e assume que a resposta foi criada no meio dele. Fica com as respostas
++ *    mais rápidas (menos atraso de rede = estimativa mais confiável), como o NTP faz.
++ *
++ * Só funciona entre aparelhos com este app. Não é compatível com o Ableton Link (protocolo e marca da Ableton).
++ */
++class EgSync(private val context: Context) {
++    enum class Mode { OFF, LEADER, FOLLOWER }
++
++    /** Estado do líder, atualizado pelo app ~30 vezes por segundo. beats = batidas audíveis no instante atNanos. */
++    data class LeaderState(val bpm: Double, val beats: Double, val atNanos: Long, val playing: Boolean)
++
++    @Volatile var mode: Mode = Mode.OFF; private set
++    @Volatile var leaderState: LeaderState? = null
++    @Volatile var deviceName: String = android.os.Build.MODEL ?: "Android"
++    /** Último líder ouvido (nome) e quantos seguidores perguntaram nos últimos 3 s (no modo líder). */
++    @Volatile var peerName: String = ""; private set
++    @Volatile var followers: Int = 0; private set
++
++    private val clock = SyncMath.ClockEstimator()
++    private val session = (System.nanoTime() and 0x7fffffff).toString(36)
++    @Volatile private var thread: Thread? = null
++    @Volatile private var socket: DatagramSocket? = null
++    private var lock: WifiManager.MulticastLock? = null
++    @Volatile private var leaderAddr: InetSocketAddress? = null
++    @Volatile private var leaderSession: String = ""
++    @Volatile private var lastBeaconNanos = 0L
++    private val followerSeen = HashMap<String, Long>()
++
++    /** Relógio do líder estimado no seguidor (nulo se não há líder ou faz mais de 2 s sem resposta). */
++    fun remote(nowNanos: Long = System.nanoTime()): SyncMath.Remote? = if (mode == Mode.FOLLOWER) clock.remote(nowNanos) else null
++
++    fun start(m: Mode) {
++        stop()
++        if (m == Mode.OFF) return
++        mode = m
++        clock.reset()
++        peerName = ""; followers = 0; leaderAddr = null; leaderSession = ""
++        runCatching {
++            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
++            lock = wm.createMulticastLock("egsync").apply { setReferenceCounted(false); acquire() }
++        }
++        val s = runCatching {
++            DatagramSocket(null).apply { reuseAddress = true; broadcast = true; soTimeout = 50; bind(InetSocketAddress(PORT)) }
++        }.getOrNull()
++        if (s == null) { mode = Mode.OFF; releaseLock(); return }
++        socket = s
++        thread = Thread({ loop(s, m) }, "egsync").apply { isDaemon = true; start() }
++    }
++
++    fun stop() {
++        mode = Mode.OFF
++        val t = thread
++        thread = null
++        runCatching { socket?.close() }
++        socket = null
++        runCatching { t?.join(300) }
++        releaseLock()
++        clock.reset()
++    }
++
++    private fun releaseLock() { runCatching { lock?.release() }; lock = null }
++
++    private fun loop(s: DatagramSocket, m: Mode) {
++        val buf = ByteArray(512)
++        var nextBeacon = 0L
++        var nextPing = 0L
++        while (thread === Thread.currentThread()) {
++            val now = System.nanoTime()
++            if (m == Mode.LEADER && now >= nextBeacon) {
++                nextBeacon = now + 250_000_000L
++                val st = leaderState
++                val msg = "EGS1|B|$session|${deviceName.replace('|', ' ').take(40)}|${fmt(st?.bpm ?: 0.0)}|${if (st?.playing == true) 1 else 0}"
++                for (a in broadcastAddresses()) send(s, msg, InetSocketAddress(a, PORT))
++                synchronized(followerSeen) {
++                    followerSeen.entries.removeAll { now - it.value > 3_000_000_000L }
++                    followers = followerSeen.size
++                }
++            }
++            if (m == Mode.FOLLOWER && now >= nextPing) {
++                nextPing = now + 200_000_000L
++                leaderAddr?.let { send(s, "EGS1|P|$leaderSession|$now", it) }
++                if (now - lastBeaconNanos > 3_000_000_000L) { peerName = ""; leaderAddr = null }
++            }
++            val p = DatagramPacket(buf, buf.size)
++            try { s.receive(p) } catch (_: SocketTimeoutException) { continue } catch (_: Exception) { if (thread !== Thread.currentThread()) return else continue }
++            val recv = System.nanoTime()
++            val f = String(p.data, 0, p.length, Charsets.UTF_8).split('|')
++            if (f.size < 3 || f[0] != "EGS1") continue
++            when {
++                m == Mode.LEADER && f[1] == "P" && f.size >= 4 && f[2] == session -> {
++                    val st = leaderState ?: continue
++                    val t = System.nanoTime()
++                    val beats = SyncMath.beatsAt(st.beats, st.atNanos, st.bpm, if (st.playing) t else st.atNanos)
++                    send(s, "EGS1|O|${f[3]}|${fmt(st.bpm)}|${fmt(beats)}|${if (st.playing) 1 else 0}", InetSocketAddress(p.address, p.port))
++                    synchronized(followerSeen) { followerSeen[p.address.hostAddress + ":" + p.port] = t }
++                }
++                m == Mode.FOLLOWER && f[1] == "B" && f.size >= 6 && f[2] != session -> {
++                    // fica com o primeiro líder que ouvir; troca só se ele sumir por 3 s
++                    if (leaderAddr == null || leaderSession == f[2]) {
++                        leaderAddr = InetSocketAddress(p.address, PORT)
++                        if (leaderSession != f[2]) clock.reset()
++                        leaderSession = f[2]
++                        peerName = f[3]
++                        lastBeaconNanos = recv
++                    }
++                }
++                m == Mode.FOLLOWER && f[1] == "O" && f.size >= 6 -> {
++                    val t1 = f[2].toLongOrNull() ?: continue
++                    val bpm = f[3].toDoubleOrNull() ?: continue
++                    val beats = f[4].toDoubleOrNull() ?: continue
++                    clock.add(t1, recv, bpm, beats, f[5] == "1")
++                }
++            }
++        }
++    }
++
++    private fun send(s: DatagramSocket, msg: String, to: InetSocketAddress) {
++        runCatching { val b = msg.toByteArray(Charsets.UTF_8); s.send(DatagramPacket(b, b.size, to)) }
++    }
++
++    private fun broadcastAddresses(): List<InetAddress> {
++        val out = ArrayList<InetAddress>()
++        runCatching {
++            for (ni in NetworkInterface.getNetworkInterfaces()) {
++                if (!ni.isUp || ni.isLoopback) continue
++                for (ia in ni.interfaceAddresses) ia.broadcast?.let { if (it !in out) out.add(it) }
++            }
++        }
++        runCatching { InetAddress.getByName("255.255.255.255").let { if (it !in out) out.add(it) } }
++        return out
++    }
++
++    companion object {
++        const val PORT = 20809
++        private fun fmt(v: Double) = String.format(Locale.ROOT, "%.6f", v)
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/sync/SyncMath.kt b/app/src/main/java/app/djfusion/sync/SyncMath.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/sync/SyncMath.kt
+@@ -0,0 +1,62 @@
++package app.djfusion.sync
++
++/** Matemática do relógio do EG SYNC, sem Android (testada em SyncTest). */
++object SyncMath {
++    /** Batidas no instante t, a partir de (batidas, instante) e do andamento. */
++    fun beatsAt(beats: Double, atNanos: Long, bpm: Double, t: Long): Double = beats + (t - atNanos) / 1e9 * bpm / 60.0
++
++    /** Relógio do líder visto pelo seguidor. */
++    data class Remote(val bpm: Double, val playing: Boolean, val anchorBeats: Double, val anchorNanos: Long, val rttMs: Double) {
++        fun beatsAt(t: Long): Double = if (playing) SyncMath.beatsAt(anchorBeats, anchorNanos, bpm, t) else anchorBeats
++    }
++
++    /**
++     * Guarda as últimas 16 respostas e usa a de menor ida e volta entre as recentes (a mais confiável), corrigida até agora.
++     * Uma resposta criada no meio do caminho: instante local = envio + rtt/2.
++     */
++    class ClockEstimator {
++        private data class S(val sendN: Long, val recvN: Long, val bpm: Double, val beats: Double, val playing: Boolean)
++        private val samples = ArrayDeque<S>()
++        @Synchronized fun reset() = samples.clear()
++        @Synchronized fun add(sendN: Long, recvN: Long, bpm: Double, beats: Double, playing: Boolean) {
++            if (recvN <= sendN || recvN - sendN > 1_000_000_000L || bpm !in 20.0..400.0) return   // resposta velha ou inválida
++            samples.addLast(S(sendN, recvN, bpm, beats, playing))
++            while (samples.size > 16) samples.removeFirst()
++        }
++        @Synchronized fun remote(now: Long): Remote? {
++            val last = samples.lastOrNull() ?: return null
++            if (now - last.recvN > 2_000_000_000L) return null
++            // andamento e tocando: sempre os da última resposta (mudam na hora); a fase vem da resposta mais rápida das últimas 3 s
++            val recent = samples.filter { now - it.recvN < 3_000_000_000L }
++            val best = recent.minByOrNull { it.recvN - it.sendN } ?: last
++            val mid = best.sendN + (best.recvN - best.sendN) / 2
++            val bAtMid = best.beats
++            // leva a fase da melhor resposta até a última, com o andamento de cada trecho aproximado pelo atual
++            val anchorBeats = if (best === last) bAtMid else beatsAt(bAtMid, mid, last.bpm, last.sendN + (last.recvN - last.sendN) / 2)
++            val anchorN = last.sendN + (last.recvN - last.sendN) / 2
++            val useBeats = if (last.playing && best.playing) anchorBeats else last.beats
++            return Remote(last.bpm, last.playing, useBeats, anchorN, (best.recvN - best.sendN) / 1e6)
++        }
++    }
++
++    /**
++     * Erro de fase em batidas (-0,5..0,5) entre o seguidor e o líder, aceitando dobro/metade de andamento.
++     * k = múltiplo do andamento do seguidor (1, 2 ou 0,5) escolhido por [bestMultiple].
++     */
++    fun phaseError(localBeats: Double, remoteBeats: Double, k: Double): Double {
++        val a = localBeats * k
++        var e = (remoteBeats - Math.floor(remoteBeats)) - (a - Math.floor(a))
++        if (e > 0.5) e -= 1.0 else if (e < -0.5) e += 1.0
++        return e
++    }
++
++    /** Múltiplo (1, 2 ou 0,5) que deixa o andamento do seguidor mais perto do líder. */
++    fun bestMultiple(localBpm: Double, remoteBpm: Double): Double {
++        var k = 1.0; var best = Double.MAX_VALUE
++        for (m in doubleArrayOf(1.0, 2.0, 0.5)) {
++            val e = kotlin.math.abs(remoteBpm / (localBpm * m) - 1.0)
++            if (e < best) { best = e; k = m }
++        }
++        return k
++    }
++}
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1982,3 +1982,34 @@
+ 6ded9b39	时钟开
+ 65870b89	时钟关
+ 43432859	开启后，应用通过 MIDI 输出（USB 线或蓝牙 MIDI）每拍发送 24 个脉冲以及 START/STOP：鼓机、合成器、灯光和音乐应用会跟随正在播放的卡座的速度。
++8257af14	相位声码器：调性锁定使用相位声码器代替 WSOLA（测量中更保真）；如果设备卡顿请关闭
++92d54e32	EG SYNC (WI-FI)
++abfd51c0	EG SYNC 已关闭
++2e08fbc2	本设备为主机：其他设备跟随它的速度和节拍
++b1c2bc85	本设备跟随 Wi-Fi 网络中的主机
++3ea3d85a	关闭
++072639dd	主机
++63a14488	跟随
++2b902db0	本设备延后 5 毫秒
++0ef3ac6c	本设备提前 5 毫秒
++93809a48	在同一 Wi-Fi 网络（或其中一部手机的热点）中同步运行本应用的设备：一台选择“主机”，其他选择“跟随”。跟随设备上正在播放的碟机会跟随主机的速度和节拍。如果节拍听起来不齐，请使用“微调”。不与其他 DJ 应用通信；鼓机和软件请使用 MIDI 时钟。
++8b597ece	从链接下载音乐：Google Drive、Dropbox 或文件直链
++7e755d1e	下载
++92019196	从链接
++6b9b3aa2	从链接下载音乐
++1cb7f1de	粘贴你自己文件的链接：Google Drive（共享为“知道链接的任何人”）、Dropbox，或 MP3、FLAC、WAV、M4A、OGG 直链。音乐会保存在设备上，无需联网即可播放。
++8cf48f6e	粘贴已复制的链接
++0f81a7d7	粘贴
++acb7b6f1	下载此链接的音乐
++77531918	下载中…
++75426522	不用链接从 Google Drive 获取：点按“导入音乐”，在选择器菜单中选择 Drive。本应用不从 YouTube、Spotify、SoundCloud 或社交网络下载（版权和 Play 商店规则）。
++94ab386c	关闭
++5087ceb0	EG SYNC：本设备为主机。在其他设备上选择“跟随”（同一 Wi-Fi 网络）。
++926670cb	EG SYNC：正在 Wi-Fi 网络中寻找主机…
++951bdda3	EG SYNC 已关闭。
++fae28651	正在 Wi-Fi 网络中寻找主机…
++09d4218e	已有下载正在进行。
++b103cd5d	请粘贴链接。
++b4d8aceb	该链接似乎无效。
++f7d541c9	请使用 https:// 链接（Android 会阻止不安全的下载）。
++762061f3	本应用不从流媒体服务或社交网络下载（版权和 Play 商店规则）。请使用你自己文件的链接：Google Drive、Dropbox 或 MP3、FLAC、WAV 直链。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1982,3 +1982,34 @@
+ 6ded9b39	CLOCK ATTIVO
+ 65870b89	CLOCK SPENTO
+ 43432859	Attivo, l'app invia 24 impulsi per battuta e START/STOP dall'uscita MIDI (cavo USB o MIDI Bluetooth): drum machine, sintetizzatori, luci e app musicali seguono il tempo del deck che sta suonando.
++8257af14	Vocoder di fase: il key-lock usa il vocoder di fase invece del WSOLA (più fedele nelle misure); spegnilo se il dispositivo scatta
++92d54e32	EG SYNC (WI-FI)
++abfd51c0	EG SYNC spento
++2e08fbc2	Questo dispositivo è il leader: gli altri seguono il suo tempo e il suo battito
++b1c2bc85	Questo dispositivo segue il leader della rete Wi-Fi
++3ea3d85a	SPENTO
++072639dd	LEADER
++63a14488	SEGUI
++2b902db0	Ritarda questo dispositivo di 5 ms
++0ef3ac6c	Anticipa questo dispositivo di 5 ms
++93809a48	Sincronizza i dispositivi con questa app sulla stessa rete Wi-Fi (o sull'hotspot di uno dei telefoni): scegli LEADER su uno e SEGUI sugli altri. Il deck che suona sul dispositivo che segue si allinea al tempo e al battito del leader. Se il battito suona sfasato, usa la REGOLAZIONE. Non comunica con altre app DJ; per drum machine e programmi usa il CLOCK MIDI.
++8b597ece	Scarica musica da un link: Google Drive, Dropbox o link diretto al file
++7e755d1e	SCARICA
++92019196	DA LINK
++6b9b3aa2	SCARICA MUSICA DA LINK
++1cb7f1de	Incolla il link di un tuo file: Google Drive (condiviso come "Chiunque abbia il link"), Dropbox, o link diretto MP3, FLAC, WAV, M4A o OGG. La musica resta salvata sul dispositivo e suona senza internet.
++8cf48f6e	Incolla il link copiato
++0f81a7d7	INCOLLA
++acb7b6f1	Scarica la musica da questo link
++77531918	SCARICAMENTO…
++75426522	Per prendere da Google Drive senza link: tocca IMPORTA MUSICA e scegli Drive nel menu del selettore. L'app non scarica da YouTube, Spotify, SoundCloud né social network (diritti d'autore e regole del Play Store).
++94ab386c	Chiudi
++5087ceb0	EG SYNC: questo dispositivo è il LEADER. Sugli altri scegli SEGUI (stessa rete Wi-Fi).
++926670cb	EG SYNC: ricerca del leader sulla rete Wi-Fi…
++951bdda3	EG SYNC spento.
++fae28651	Ricerca del leader sulla rete Wi-Fi…
++09d4218e	C'è già un download in corso.
++b103cd5d	Incolla un link.
++b4d8aceb	Questo link non sembra valido.
++f7d541c9	Usa un link https:// (Android blocca i download non sicuri).
++762061f3	L'app non scarica da servizi di streaming né da social network (diritti d'autore e regole del Play Store). Usa il link di un tuo file: Google Drive, Dropbox o link diretto MP3, FLAC o WAV.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1982,3 +1982,34 @@
+ 6ded9b39	CLOCK ON
+ 65870b89	CLOCK OFF
+ 43432859	When on, the app sends 24 pulses per beat and START/STOP through the MIDI output (USB cable or Bluetooth MIDI): drum machines, synthesizers, lights and music apps follow the tempo of the deck that is playing.
++8257af14	Phase vocoder: key lock uses a phase vocoder instead of WSOLA (more faithful in measurements); turn it off if the device stutters
++92d54e32	EG SYNC (WI-FI)
++abfd51c0	EG SYNC off
++2e08fbc2	This device is the leader: the others follow its tempo and beat
++b1c2bc85	This device follows the leader on the Wi-Fi network
++3ea3d85a	OFF
++072639dd	LEADER
++63a14488	FOLLOW
++2b902db0	Delay this device by 5 ms
++0ef3ac6c	Advance this device by 5 ms
++93809a48	Syncs devices running this app on the same Wi-Fi network (or one phone's hotspot): choose LEADER on one and FOLLOW on the others. The deck playing on the follower matches the leader's tempo and beat. If the beat sounds off, use the OFFSET. It does not talk to other DJ apps; for drum machines and software use the MIDI CLOCK.
++8b597ece	Download music from a link: Google Drive, Dropbox or a direct file link
++7e755d1e	DOWNLOAD
++92019196	FROM LINK
++6b9b3aa2	DOWNLOAD MUSIC FROM LINK
++1cb7f1de	Paste the link to a file of yours: Google Drive (shared as "Anyone with the link"), Dropbox, or a direct MP3, FLAC, WAV, M4A or OGG link. The music is saved on the device and plays without internet.
++8cf48f6e	Paste the copied link
++0f81a7d7	PASTE
++acb7b6f1	Download the music from this link
++77531918	DOWNLOADING…
++75426522	To get files from Google Drive without a link: tap IMPORT MUSIC and choose Drive in the picker menu. The app does not download from YouTube, Spotify, SoundCloud or social networks (copyright and Play Store rules).
++94ab386c	Close
++5087ceb0	EG SYNC: this device is the LEADER. On the others, choose FOLLOW (same Wi-Fi network).
++926670cb	EG SYNC: looking for the leader on the Wi-Fi network…
++951bdda3	EG SYNC off.
++fae28651	Looking for the leader on the Wi-Fi network…
++09d4218e	A download is already in progress.
++b103cd5d	Paste a link.
++b4d8aceb	That link doesn't look valid.
++f7d541c9	Use an https:// link (Android blocks insecure downloads).
++762061f3	The app does not download from streaming services or social networks (copyright and Play Store rules). Use a link to a file of yours: Google Drive, Dropbox or a direct MP3, FLAC or WAV link.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1982,3 +1982,34 @@
+ 6ded9b39	クロック オン
+ 65870b89	クロック オフ
+ 43432859	オンにすると、MIDI出力（USBケーブルまたはBluetooth MIDI）から1拍24パルスとSTART/STOPを送ります。ドラムマシン、シンセ、照明、音楽アプリが再生中のデッキのテンポに合わせます。
++8257af14	フェーズボコーダー：キーロックに WSOLA の代わりにフェーズボコーダーを使用（測定でより忠実）。端末がカクつく場合はオフに
++92d54e32	EG SYNC (WI-FI)
++abfd51c0	EG SYNC オフ
++2e08fbc2	この端末がリーダー：他の端末がテンポとビートに従います
++b1c2bc85	この端末は Wi-Fi ネットワークのリーダーに従います
++3ea3d85a	オフ
++072639dd	リーダー
++63a14488	フォロー
++2b902db0	この端末を 5 ms 遅らせる
++0ef3ac6c	この端末を 5 ms 早める
++93809a48	同じ Wi-Fi（またはどれかのスマホのテザリング）でこのアプリの端末を同期します。1台で「リーダー」、他で「フォロー」を選択。フォロー側で再生中のデッキがリーダーのテンポとビートに合わせます。ビートがずれて聞こえたら「調整」を使ってください。他の DJ アプリとは通信しません。ドラムマシンやソフトには MIDI クロックを使用してください。
++8b597ece	リンクから音楽をダウンロード：Google ドライブ、Dropbox、またはファイルの直接リンク
++7e755d1e	ダウンロード
++92019196	リンクから
++6b9b3aa2	リンクから音楽をダウンロード
++1cb7f1de	自分のファイルのリンクを貼り付けてください：Google ドライブ（「リンクを知っている全員」で共有）、Dropbox、または MP3・FLAC・WAV・M4A・OGG の直接リンク。音楽は端末に保存され、ネットなしで再生できます。
++8cf48f6e	コピーしたリンクを貼り付け
++0f81a7d7	貼り付け
++acb7b6f1	このリンクの音楽をダウンロード
++77531918	ダウンロード中…
++75426522	リンクなしで Google ドライブから取り込むには：「音楽をインポート」をタップし、選択画面のメニューでドライブを選びます。YouTube、Spotify、SoundCloud、SNS からはダウンロードしません（著作権と Play ストアの規約）。
++94ab386c	閉じる
++5087ceb0	EG SYNC：この端末がリーダーです。他の端末で「フォロー」を選んでください（同じ Wi-Fi）。
++926670cb	EG SYNC：Wi-Fi でリーダーを探しています…
++951bdda3	EG SYNC オフ。
++fae28651	Wi-Fi でリーダーを探しています…
++09d4218e	すでにダウンロード中です。
++b103cd5d	リンクを貼り付けてください。
++b4d8aceb	このリンクは無効のようです。
++f7d541c9	https:// のリンクを使ってください（Android は安全でないダウンロードをブロックします）。
++762061f3	ストリーミングサービスや SNS からはダウンロードしません（著作権と Play ストアの規約）。自分のファイルのリンクを使ってください：Google ドライブ、Dropbox、または MP3・FLAC・WAV の直接リンク。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1982,3 +1982,34 @@
+ 6ded9b39	HORLOGE ACTIVÉE
+ 65870b89	HORLOGE DÉSACTIVÉE
+ 43432859	Activée, l'app envoie 24 impulsions par temps et START/STOP par la sortie MIDI (câble USB ou MIDI Bluetooth) : boîtes à rythmes, synthétiseurs, lumières et apps de musique suivent le tempo de la platine qui joue.
++8257af14	Vocodeur de phase : le key-lock utilise un vocodeur de phase au lieu du WSOLA (plus fidèle aux mesures) ; désactivez-le si l'appareil saccade
++92d54e32	EG SYNC (WI-FI)
++abfd51c0	EG SYNC désactivé
++2e08fbc2	Cet appareil est le leader : les autres suivent son tempo et son temps
++b1c2bc85	Cet appareil suit le leader du réseau Wi-Fi
++3ea3d85a	DÉSACTIVÉ
++072639dd	LEADER
++63a14488	SUIVRE
++2b902db0	Retarder cet appareil de 5 ms
++0ef3ac6c	Avancer cet appareil de 5 ms
++93809a48	Synchronise les appareils avec cette appli sur le même Wi-Fi (ou le partage de connexion d'un des téléphones) : choisissez LEADER sur l'un et SUIVRE sur les autres. La platine qui joue sur le suiveur suit le tempo et le temps du leader. Si le temps sonne décalé, utilisez le RÉGLAGE. Ne communique pas avec d'autres applis DJ ; pour boîtes à rythmes et logiciels, utilisez l'HORLOGE MIDI.
++8b597ece	Télécharger de la musique depuis un lien : Google Drive, Dropbox ou lien direct vers un fichier
++7e755d1e	TÉLÉCHARGER
++92019196	DEPUIS UN LIEN
++6b9b3aa2	TÉLÉCHARGER DE LA MUSIQUE DEPUIS UN LIEN
++1cb7f1de	Collez le lien d'un de vos fichiers : Google Drive (partagé en « Tous les utilisateurs disposant du lien »), Dropbox, ou lien direct MP3, FLAC, WAV, M4A ou OGG. La musique est enregistrée sur l'appareil et se lit sans internet.
++8cf48f6e	Coller le lien copié
++0f81a7d7	COLLER
++acb7b6f1	Télécharger la musique de ce lien
++77531918	TÉLÉCHARGEMENT…
++75426522	Pour prendre depuis Google Drive sans lien : touchez IMPORTER DE LA MUSIQUE et choisissez Drive dans le menu du sélecteur. L'appli ne télécharge pas depuis YouTube, Spotify, SoundCloud ni les réseaux sociaux (droits d'auteur et règles du Play Store).
++94ab386c	Fermer
++5087ceb0	EG SYNC : cet appareil est le LEADER. Sur les autres, choisissez SUIVRE (même réseau Wi-Fi).
++926670cb	EG SYNC : recherche du leader sur le réseau Wi-Fi…
++951bdda3	EG SYNC désactivé.
++fae28651	Recherche du leader sur le réseau Wi-Fi…
++09d4218e	Un téléchargement est déjà en cours.
++b103cd5d	Collez un lien.
++b4d8aceb	Ce lien ne semble pas valide.
++f7d541c9	Utilisez un lien https:// (Android bloque les téléchargements non sécurisés).
++762061f3	L'appli ne télécharge pas depuis les services de streaming ni les réseaux sociaux (droits d'auteur et règles du Play Store). Utilisez le lien d'un de vos fichiers : Google Drive, Dropbox ou lien direct MP3, FLAC ou WAV.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1982,3 +1982,34 @@
+ 6ded9b39	RELOJ ACTIVADO
+ 65870b89	RELOJ DESACTIVADO
+ 43432859	Activado, la app envía 24 pulsos por tiempo y START/STOP por la salida MIDI (cable USB o MIDI Bluetooth): cajas de ritmo, sintetizadores, luces y apps de música siguen el tempo del deck que está sonando.
++8257af14	Vocoder de fase: el key-lock usa vocoder de fase en lugar de WSOLA (más fiel en las mediciones); apágalo si el dispositivo se traba
++92d54e32	EG SYNC (WI-FI)
++abfd51c0	EG SYNC apagado
++2e08fbc2	Este dispositivo es el líder: los demás siguen su tempo y su beat
++b1c2bc85	Este dispositivo sigue al líder de la red Wi-Fi
++3ea3d85a	APAGADO
++072639dd	LÍDER
++63a14488	SEGUIR
++2b902db0	Retrasar este dispositivo 5 ms
++0ef3ac6c	Adelantar este dispositivo 5 ms
++93809a48	Sincroniza dispositivos con esta app en la misma red Wi-Fi (o en el punto de acceso del celular de uno de ellos): elige LÍDER en uno y SEGUIR en los demás. El deck que suena en el seguidor acompaña el tempo y el beat del líder. Si el beat suena desfasado, usa el AJUSTE. No se comunica con otras apps de DJ; para cajas de ritmos y programas usa el RELOJ MIDI.
++8b597ece	Descargar música de un enlace: Google Drive, Dropbox o enlace directo de archivo
++7e755d1e	DESCARGAR
++92019196	DE ENLACE
++6b9b3aa2	DESCARGAR MÚSICA DE ENLACE
++1cb7f1de	Pega el enlace de un archivo tuyo: Google Drive (compartido como "Cualquier persona con el enlace"), Dropbox, o enlace directo de MP3, FLAC, WAV, M4A u OGG. La música queda guardada en el dispositivo y suena sin internet.
++8cf48f6e	Pegar el enlace copiado
++0f81a7d7	PEGAR
++acb7b6f1	Descargar la música de este enlace
++77531918	DESCARGANDO…
++75426522	Para tomar de Google Drive sin enlace: toca IMPORTAR MÚSICAS y elige Drive en el menú del selector. La app no descarga de YouTube, Spotify, SoundCloud ni redes sociales (derechos de autor y reglas de Play Store).
++94ab386c	Cerrar
++5087ceb0	EG SYNC: este dispositivo es el LÍDER. En los demás, elige SEGUIR (misma red Wi-Fi).
++926670cb	EG SYNC: buscando al líder en la red Wi-Fi…
++951bdda3	EG SYNC apagado.
++fae28651	Buscando al líder en la red Wi-Fi…
++09d4218e	Ya hay una descarga en curso.
++b103cd5d	Pega un enlace.
++b4d8aceb	Ese enlace no parece válido.
++f7d541c9	Usa un enlace https:// (Android bloquea descargas sin seguridad).
++762061f3	La app no descarga de servicios de streaming ni de redes sociales (derechos de autor y reglas de Play Store). Usa un enlace de un archivo tuyo: Google Drive, Dropbox o enlace directo de MP3, FLAC o WAV.
+diff --git a/app/src/main/cpp/core/engine.h b/app/src/main/cpp/core/engine.h
+--- a/app/src/main/cpp/core/engine.h
++++ b/app/src/main/cpp/core/engine.h
+@@ -52,7 +52,7 @@
+   void setCrossfader(float x);            // 0 = só A, 1 = só B, potência constante
+   // CENSURA: toca `frames` quadros ao contrário (na velocidade `rate`) e volta sozinha onde a música estaria; tudo contado em quadros de áudio no motor.
+   void censor(int deck, int64_t frames, float rate);
+-  void setVocoder(bool on) { pvOn_.store(on, std::memory_order_relaxed); }   // key-lock por vocoder de fase (em vez do WSOLA), experimental
++  void setVocoder(bool on) { pvOn_.store(on, std::memory_order_relaxed); }   // key-lock por vocoder de fase (padrão desde 3.7.202) ou WSOLA
+   void setMultiband(bool on) { mbOn_.store(on, std::memory_order_relaxed); }   // compressor multibanda suave no master, experimental
+   void setTpLimiter(bool on) { tpLimOn_.store(on, std::memory_order_relaxed); }   // limitador de pico verdadeiro (-1 dBTP), experimental
+   void setMaster(float v);                // 0 a 1
+@@ -366,7 +366,7 @@
+   KBq kw1_, kw2_;
+   double kwMs_ = 0.0, kwCoef_ = 0.0;
+   std::atomic<float> masterLufs_{-70.f}, limRedDb_{0.f};
+-  std::atomic<bool> pvOn_{false};
++  std::atomic<bool> pvOn_{true};   // 3.7.202: padrão ligado (medido melhor que o WSOLA)
+   djf::lab::PvStream pv_[kDecks];
+   std::atomic<bool> mbOn_{false};
+   djf::lab::MultibandCompressor mb_;
+diff --git a/tests/lab/LEIA-ME.md b/tests/lab/LEIA-ME.md
+--- a/tests/lab/LEIA-ME.md
++++ b/tests/lab/LEIA-ME.md
+@@ -42,3 +42,20 @@
+ | v4 | + fase da grade pela rede Beat This quando concorda no andamento (`--rede`) | **78,7** | 28 ms | -7,2 LU |
+ | v5 | estilo STEMS da 3.7.200 (`--stems-antiga`, stems HTDemucs) | 65,6 | 33 ms | -6,1 LU (graves juntos: 10,2 batidas) |
+ | v6 | STEMS com troca de graves do EQ junto (bumbo de B sem grave na fase 1) | **77,2** | 33 ms | -6,8 LU (graves juntos: 0,3) |
++
++### KEY-LOCK: WSOLA x vocoder de fase (25/12/2026, 3.7.202)
++`keylock_bench.cpp` toca 20 s de cada música no motor real (Engine) a 0,92x e 1,08x com key-lock, nos dois modos, e grava WAVs;
++`keylock_eval.py` compara cada saída com o original "esticado no papel" (só numpy):
++```
++C=../../app/src/main/cpp/core; g++ -O2 -std=c++17 keylock_bench.cpp $C/engine.cpp $C/file_decoder.cpp -o /tmp/klbench -pthread
++/tmp/klbench /tmp/ouv/mus /tmp/ouv/kl 20 60 && python3 -I keylock_eval.py /tmp/ouv/kl
++```
++| andamento | modo | espectro (dB, menor melhor) | ataques (menor melhor) | tom (1 = igual) |
++|---|---|---|---|---|
++| 0,92x | WSOLA | 1,18 | 0,140 | 0,995 |
++| 0,92x | vocoder | **0,81** | **0,026** | 0,998 |
++| 1,08x | WSOLA | 1,16 | 0,115 | 0,995 |
++| 1,08x | vocoder | **0,68** | **0,015** | 0,998 |
++
++Vocoder melhor nas 20 músicas nas duas métricas; largura estéreo -0,3 dB (WSOLA -0,1); custo 3x o do WSOLA (4 decks: 5,7% de um
++núcleo de PC). Por isso virou o padrão na 3.7.202 (botão VOCODER continua para desligar). Ninguém ouviu no aparelho.
+diff --git a/tests/lab/keylock_eval.py b/tests/lab/keylock_eval.py
+new file mode 100644
+--- /dev/null
++++ b/tests/lab/keylock_eval.py
+@@ -0,0 +1,123 @@
++#!/usr/bin/env python3
++"""Medidor do KEY-LOCK: compara o áudio esticado pelo motor com o trecho original "esticado no papel".
++
++Para cada saída sNN_rRRR_<modo>.wav, o quadro de saída no tempo t corresponde ao original no tempo t*rate.
++Métricas (menor é melhor nas duas primeiras):
++  espectro  : diferença média do espectro em bandas mel (dB) entre saída e original no ponto correspondente
++  ataques   : 1 - correlação dos ataques (fluxo espectral), mede batida borrada ou duplicada
++  tom       : correlação do croma (nota) entre saída e original (perto de 1 = tom mantido)
++Uso: python3 keylock_eval.py <pasta_kl>
++Só numpy. Não precisa de modelos.
++"""
++import sys, os, glob, wave
++import numpy as np
++
++SR = 44100
++N = 2048
++HOP = 512
++
++
++def read(p):
++    with wave.open(p) as w:
++        x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
++        return x.reshape(-1, 2).mean(axis=1)
++
++
++def stft_mag(x):
++    win = np.hanning(N).astype(np.float32)
++    n = 1 + (len(x) - N) // HOP
++    idx = np.arange(N)[None, :] + HOP * np.arange(n)[:, None]
++    return np.abs(np.fft.rfft(x[idx] * win, axis=1))
++
++
++def mel_fb(nb=64, fmin=40, fmax=16000):
++    f = np.fft.rfftfreq(N, 1 / SR)
++    m = lambda hz: 2595 * np.log10(1 + hz / 700)
++    im = lambda mm: 700 * (10 ** (mm / 2595) - 1)
++    pts = im(np.linspace(m(fmin), m(fmax), nb + 2))
++    fb = np.zeros((nb, len(f)), np.float32)
++    for i in range(nb):
++        a, c, b = pts[i], pts[i + 1], pts[i + 2]
++        fb[i] = np.clip(np.minimum((f - a) / (c - a), (b - f) / (b - c)), 0, None)
++    return fb
++
++
++def chroma_fb():
++    f = np.fft.rfftfreq(N, 1 / SR)
++    fb = np.zeros((12, len(f)), np.float32)
++    ok = (f > 60) & (f < 4000)
++    pc = np.round(12 * np.log2(f[ok] / 440.0)).astype(int) % 12
++    fb[pc, np.where(ok)[0]] = 1
++    return fb
++
++
++MEL, CHR = mel_fb(), chroma_fb()
++
++
++def feats(x):
++    S = stft_mag(x)
++    lm = 20 * np.log10(S @ MEL.T + 1e-4)
++    flux = np.maximum(np.diff(lm, axis=0), 0).sum(axis=1)
++    flux = np.concatenate([[0], flux])
++    ch = S @ CHR.T
++    return lm, flux, ch
++
++
++def warp(a, rate, n, lag):
++    # quadro j da saída -> quadro j*rate + lag do original (interpolação linear)
++    pos = np.arange(n) * rate + lag
++    i0 = np.clip(np.floor(pos).astype(int), 0, len(a) - 2)
++    fr = (pos - i0)[:, None] if a.ndim == 2 else (pos - i0)
++    return a[i0] * (1 - fr) + a[i0 + 1] * fr
++
++
++def score(out, orig, rate):
++    lo, fo, co = feats(out)
++    lr, fr, cr = feats(orig)
++    n = len(lo) - 20
++    lo, fo, co = lo[10:n], fo[10:n], co[10:n]
++    best = None
++    for lag in np.arange(-6, 6.01, 0.25):  # +-70 ms de atraso do motor
++        lw = warp(lr, rate, len(lo) + 10, 10 * rate + lag)[: len(lo)]
++        d = np.mean(np.abs(lo - lw))
++        if best is None or d < best[0]:
++            best = (d, lag)
++    d, lag = best
++    fw = warp(fr, rate, len(fo) + 10, 10 * rate + lag)[: len(fo)]
++    cw = warp(cr, rate, len(co) + 10, 10 * rate + lag)[: len(co)]
++    att = 1 - np.corrcoef(fo, fw)[0, 1]
++    cn = lambda c: c / (np.linalg.norm(c, axis=1, keepdims=True) + 1e-9)
++    ton = float(np.mean(np.sum(cn(co) * cn(cw), axis=1)))
++    return d, att, ton
++
++
++def main():
++    d = sys.argv[1]
++    rows = []
++    for p in sorted(glob.glob(os.path.join(d, "s??_r*_*.wav"))):
++        b = os.path.basename(p)[:-4]
++        s, r, mode = b.split("_")
++        rate = int(r[1:]) / 100
++        orig = read(os.path.join(d, f"{s}_orig.wav"))
++        rows.append((s, rate, mode) + score(read(p), orig, rate))
++    print("musica rate  modo   espectro_dB ataques tom")
++    for row in rows:
++        print("%s   %.2f  %-6s %6.2f      %.3f   %.3f" % row)
++    print()
++    for rate in sorted({r[1] for r in rows}):
++        for mode in ("wsola", "pv"):
++            sel = [r for r in rows if r[1] == rate and r[2] == mode]
++            if sel:
++                a = np.array([r[3:] for r in sel])
++                print("MEDIA rate %.2f %-6s espectro %.2f dB  ataques %.3f  tom %.3f  (n=%d)" % (rate, mode, *a.mean(axis=0), len(sel)))
++        w = {r[0]: r for r in rows if r[1] == rate and r[2] == "wsola"}
++        v = {r[0]: r for r in rows if r[1] == rate and r[2] == "pv"}
++        both = sorted(set(w) & set(v))
++        if both:
++            win = sum(1 for s in both if v[s][3] < w[s][3])
++            wa = sum(1 for s in both if v[s][4] < w[s][4])
++            print("  vocoder melhor no espectro em %d/%d, nos ataques em %d/%d" % (win, len(both), wa, len(both)))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/lab/keylock_bench.cpp b/tests/lab/keylock_bench.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/lab/keylock_bench.cpp
+@@ -0,0 +1,74 @@
++// Banco de prova do KEY-LOCK com músicas reais: renderiza o motor do app (Engine) mudando o andamento sem mudar o tom,
++// com o WSOLA (padrão) e com o vocoder de fase (botão VOCODER), e grava WAVs para o medidor keylock_eval.py.
++// Uso: keylock_bench <pasta_mus> <pasta_saida> [segundos=20] [inicio=60]
++// Compilar: C=../../app/src/main/cpp/core; g++ -O2 -std=c++17 keylock_bench.cpp $C/engine.cpp $C/file_decoder.cpp -o keylock_bench -pthread
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#include "../../app/src/main/cpp/core/engine.h"
++#include "../../app/src/main/cpp/core/file_decoder.h"
++
++using namespace djf;
++
++static void writeWav(const std::string& path, const std::vector<float>& lr, int sr) {
++  FILE* f = fopen(path.c_str(), "wb");
++  if (!f) return;
++  const uint32_t n = static_cast<uint32_t>(lr.size() / 2), data = n * 4;
++  auto u32 = [&](uint32_t v) { fwrite(&v, 4, 1, f); };
++  auto u16 = [&](uint16_t v) { fwrite(&v, 2, 1, f); };
++  fwrite("RIFF", 1, 4, f); u32(36 + data); fwrite("WAVEfmt ", 1, 8, f);
++  u32(16); u16(1); u16(2); u32(sr); u32(sr * 4); u16(4); u16(16);
++  fwrite("data", 1, 4, f); u32(data);
++  for (float v : lr) { const float c = v > 1.f ? 1.f : (v < -1.f ? -1.f : v); const int16_t s = static_cast<int16_t>(c * 32767); fwrite(&s, 2, 1, f); }
++  fclose(f);
++}
++
++int main(int argc, char** argv) {
++  if (argc < 3) { fprintf(stderr, "uso: keylock_bench <pasta_mus> <pasta_saida> [seg] [inicio]\n"); return 1; }
++  const std::string in = argv[1], out = argv[2];
++  const double sec = argc > 3 ? atof(argv[3]) : 20.0, start = argc > 4 ? atof(argv[4]) : 60.0;
++  const int sr = 44100, blk = 441;
++  mkdir(out.c_str(), 0755);
++  for (int s = 1; s <= 40; ++s) {
++    char name[64]; snprintf(name, sizeof name, "s%02d.wav", s);
++    const std::string p = in + "/" + name;
++    const int fd = open(p.c_str(), O_RDONLY);
++    if (fd < 0) continue;
++    struct stat st; fstat(fd, &st);
++    DecodeOut d = decodeFile(fd, FileKind::Wav, st.st_size, sr, static_cast<int64_t>(sr) * 900, nullptr, nullptr);
++    close(fd);
++    if (!d.track) { fprintf(stderr, "%s: %s\n", name, d.error.c_str()); continue; }
++    const int64_t st0 = static_cast<int64_t>(start * sr);
++    if (d.track->frames < st0 + static_cast<int64_t>(sec * 1.2 * sr)) { fprintf(stderr, "%s: curta\n", name); continue; }
++    for (float rate : {0.92f, 1.08f}) {
++      for (int pv = 0; pv < 2; ++pv) {
++        Engine e(sr, blk);
++        e.loadTrack(0, d.track);
++        e.setVolume(0, 1.f); e.setMaster(1.f); e.setCrossfader(0.f);
++        e.setVocoder(pv != 0);
++        e.setKeyLock(0, true);
++        e.setRate(0, rate);
++        e.seekFrames(0, st0);
++        e.play(0);
++        std::vector<float> buf(blk * 2), all;
++        all.reserve(static_cast<size_t>(sec * sr * 2));
++        for (int n = 0; n < static_cast<int>(sec * sr); n += blk) { e.render(buf.data(), blk); all.insert(all.end(), buf.begin(), buf.end()); }
++        char o[160]; snprintf(o, sizeof o, "%s/s%02d_r%03d_%s.wav", out.c_str(), s, static_cast<int>(rate * 100 + 0.5f), pv ? "pv" : "wsola");
++        writeWav(o, all, sr);
++      }
++    }
++    // trecho original correspondente (para o medidor), sem mudar nada
++    std::vector<float> ref(static_cast<size_t>(sec * 1.2 * sr) * 2);
++    for (size_t i = 0; i < ref.size(); ++i) ref[i] = d.track->pcm[static_cast<size_t>(st0) * 2 + i] / 32768.f;
++    char o[160]; snprintf(o, sizeof o, "%s/s%02d_orig.wav", out.c_str(), s);
++    writeWav(o, ref, sr);
++    fprintf(stderr, "%s ok\n", name);
++  }
++  return 0;
++}

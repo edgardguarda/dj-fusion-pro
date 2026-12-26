@@ -374,6 +374,93 @@ static void testMeterDecay() {
   CHECK(e.deckInfo(0).peak < 0.01f);
 }
 
+// ------------------------------------------------------- pré-escuta dos stems (ensaio no fone)
+static void testCueStems() {
+  std::printf("pré-escuta dos stems: o fone ensaia sem mexer no som geral\n");
+  const int64_t N = kSr * 3;
+  auto t = std::make_shared<Track>();
+  t->sampleRate = kSr; t->frames = N;
+  t->pcm.resize(static_cast<size_t>(N) * 2);
+  t->stemPcm.assign(static_cast<size_t>(N) * 6, 0);
+  for (int64_t i = 0; i < N; ++i) {
+    const double voz = 0.2 * std::sin(2 * kPi * 1000.0 * i / kSr);
+    const double bat = 0.2 * std::sin(2 * kPi * 100.0 * i / kSr);
+    const int16_t sv = static_cast<int16_t>(voz * 32767.0), sb = static_cast<int16_t>(bat * 32767.0);
+    t->pcm[2 * i] = static_cast<int16_t>(sv + sb); t->pcm[2 * i + 1] = static_cast<int16_t>(sv + sb);
+    t->stemPcm[6 * i + 0] = sv; t->stemPcm[6 * i + 1] = sv;   // voz
+    t->stemPcm[6 * i + 2] = sb; t->stemPcm[6 * i + 3] = sb;   // bateria
+  }
+  t->stemsReady.store(true);
+  const int frames = 24000;
+  auto run = [&](bool cueOn, bool stemMode, float vozCue, std::vector<float>& mst, std::vector<float>& hp) {
+    Engine e(kSr, 512);
+    e.loadTrack(0, t);
+    e.setCrossfader(0.f); e.setMaster(1.f);
+    e.setHeadphoneCue(0, cueOn);
+    e.setHeadphoneLevel(1.f); e.setHeadphoneMix(0.f);   // só pré-escuta no fone
+    if (stemMode) { e.setCueStemMode(0, true); e.setCueStemGain(0, 0, vozCue); }
+    settle(e);
+    e.play(0);
+    renderN(e, 12000);   // passa a rampa
+    mst.assign(static_cast<size_t>(frames) * 2, 0.f); hp.assign(static_cast<size_t>(frames) * 2, 0.f);
+    for (int done = 0; done < frames; done += 512) {
+      const int n = std::min(512, frames - done);
+      e.render(&mst[static_cast<size_t>(done) * 2], n, &hp[static_cast<size_t>(done) * 2]);
+    }
+  };
+  std::vector<float> m0, h0, m1, h1, m2, h2;
+  run(true, false, 1.f, m0, h0);   // sem o modo: fone igual ao som geral
+  run(true, true, 0.f, m1, h1);    // modo ligado, voz fora só no fone
+  run(true, true, 1.f, m2, h2);    // modo ligado, tudo dentro
+  const int s = 6000, len = 8192;
+  const double mVoz0 = goertzelAmp(m0, s, len, 1000.0, kSr, 0), hVoz0 = goertzelAmp(h0, s, len, 1000.0, kSr, 0);
+  CHECK(mVoz0 > 0.15);                      // o som geral tem a voz
+  CHECK_NEAR(hVoz0, mVoz0, 0.02);           // sem o modo, o fone toca o mesmo
+  const double mVoz1 = goertzelAmp(m1, s, len, 1000.0, kSr, 0), hVoz1 = goertzelAmp(h1, s, len, 1000.0, kSr, 0);
+  const double hBat1 = goertzelAmp(h1, s, len, 100.0, kSr, 0), mBat1 = goertzelAmp(m1, s, len, 100.0, kSr, 0);
+  CHECK_NEAR(mVoz1, mVoz0, 0.01);           // o som geral NÃO mudou com o ensaio
+  CHECK(hVoz1 < 0.3 * mVoz1);               // no fone a voz saiu
+  CHECK(hBat1 > 0.7 * mBat1);               // e a bateria continua
+  const double hVoz2 = goertzelAmp(h2, s, len, 1000.0, kSr, 0);
+  CHECK_NEAR(hVoz2, mVoz0, 0.03);           // tudo dentro: igual ao som geral
+  // desligar o modo devolve o fone ao normal
+  {
+    Engine e(kSr, 512);
+    e.loadTrack(0, t);
+    e.setCrossfader(0.f); e.setMaster(1.f);
+    e.setHeadphoneCue(0, true); e.setHeadphoneLevel(1.f); e.setHeadphoneMix(0.f);
+    e.setCueStemMode(0, true); e.setCueStemGain(0, 0, 0.f);
+    e.setCueStemMode(0, false);
+    settle(e); e.play(0); renderN(e, 12000);
+    std::vector<float> m(static_cast<size_t>(frames) * 2), h(static_cast<size_t>(frames) * 2);
+    for (int done = 0; done < frames; done += 512) { const int n = std::min(512, frames - done); e.render(&m[static_cast<size_t>(done) * 2], n, &h[static_cast<size_t>(done) * 2]); }
+    CHECK_NEAR(goertzelAmp(h, s, len, 1000.0, kSr, 0), mVoz0, 0.02);
+  }
+}
+
+// ------------------------------------------------------- curvas do crossfader
+static void testXfaderCurves() {
+  std::printf("curvas do crossfader: ganho de cada lado no meio e nas pontas\n");
+  auto level = [&](int curve, float pos) {
+    Engine e(kSr, 512);
+    e.loadTrack(0, makeConst(kSr * 3, 0.5f)); e.loadTrack(1, makeConst(kSr * 3, 0.0f));
+    e.setCrossfaderCurve(curve); e.setCrossfader(pos); e.setMaster(1.f);
+    settle(e); e.play(0); e.play(1);
+    renderN(e, 12000);
+    std::vector<float> o(2048 * 2);
+    e.render(o.data(), 2048);
+    double s = 0; for (int i = 0; i < 2048; ++i) s += std::fabs(o[2 * i]);
+    return s / 2048;
+  };
+  const double a0 = level(3, 0.f), a5 = level(3, 0.5f), a1 = level(3, 1.f);
+  CHECK(a0 > 0.4);          // linear: tudo no deck A na ponta
+  CHECK(a1 < 0.01);         // e nada na outra ponta
+  CHECK_NEAR(a5, a0 * 0.5, 0.03);   // meio: metade do volume
+  const double r5 = level(4, 0.5f), r1 = level(4, 1.f), r02 = level(4, 0.02f);
+  CHECK(r5 > 0.1 && r1 < 0.01);
+  CHECK(r02 > level(4, 0.f) * 0.5);   // rápida: já bem aberta perto da ponta
+}
+
 int main() {
   testQueue();
   testResampler();
@@ -383,6 +470,8 @@ int main() {
   testCueAndSeek();
   testLoadAndGarbage();
   testMeterDecay();
+  testCueStems();
+  testXfaderCurves();
   std::printf("\n%d verificações, %d falhas\n", g_checks, g_fail);
   return g_fail == 0 ? 0 : 1;
 }

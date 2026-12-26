@@ -1,0 +1,317 @@
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -1627,6 +1627,12 @@
+     val zoom by vm.waveZoom.collectAsStateWithLifecycle()
+     val zoomSec = AppViewModel.WAVE_ZOOMS[zoom]
+     var help by remember { mutableStateOf(false) }
++    val locked by vm.wavesLocked.collectAsStateWithLifecycle()
++    val undo by vm.canUndoJump.collectAsStateWithLifecycle()
++    val quant by vm.quantize.collectAsStateWithLifecycle()
++    val hpLevel by vm.hpLevel.collectAsStateWithLifecycle()
++    val hpMix by vm.hpMix.collectAsStateWithLifecycle()
++    val lockedMsg = { vm.say("TRAVA ligada: desligue a TRAVA (embaixo) para pular ou ligar loop por aqui.") }
+     Column(Modifier.fillMaxSize().background(Metal.Bg).padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+         for (deck in listOf(ly[0], ly[1])) {
+             val ui = decks[deck]
+@@ -1669,7 +1675,7 @@
+                         .semantics { contentDescription = "Onda do deck ${AppViewModel.deckName(deck)}, alinhada no tempo com a do outro deck. Toque para ir àquele ponto; toque e segure para mudar o estilo da onda" }
+                         .pointerInput(deck, zoomSec) {
+                             detectTapGestures(
+-                                onTap = { off -> vm.seekBySeconds(deck, (off.x - size.width / 2f) / size.width * zoomSec.toDouble()) },
++                                onTap = { off -> if (locked) lockedMsg() else vm.jumpBySeconds(deck, (off.x - size.width / 2f) / size.width * zoomSec.toDouble()) },
+                                 onLongPress = { DisplayPrefs.wavePicker = true },
+                             )
+                         },
+@@ -1680,13 +1686,13 @@
+                     lengthFrames = ui.lengthFrames,
+                     deckColor = color,
+                     description = "Visão geral do deck ${AppViewModel.deckName(deck)}. Toque para ir a outro ponto da música.",
+-                    onSeek = { vm.seekFraction(deck, it) },
++                    onSeek = { if (locked) lockedMsg() else vm.jumpTo(deck, (it.coerceIn(0f, 1f) * ui.lengthFrames).toLong()) },
+                     modifier = Modifier.fillMaxWidth().height(30.dp).padding(top = 3.dp),
+                     hotcues = ui.hotcues,
+                     bpm = if (ui.hasBpm) ui.bpm else 0.0, firstBeatFrame = ui.firstBeatFrame, vocal = ui.vocal,
+                     loop = loops[deck],
+                 )
+-                DeckMapRow(vm, deck, ui, live)
++                DeckMapRow(vm, deck, ui, live, locked, undo.getOrElse(deck) { false }, quant, lockedMsg)
+             }
+         }
+         // o que combina entre as duas músicas
+@@ -1702,15 +1708,21 @@
+                 Text("   Andamento: ${fit.label}", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+             }
+         }
+-        Text(
+-            if (help) "O QUE É CADA COISA?  ▴" else "O QUE É CADA COISA?  ▾", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+-            modifier = Modifier.clickable { help = !help }.semantics { contentDescription = "Mostrar ou esconder a explicação de cada parte da tela" }.padding(vertical = 2.dp),
+-        )
++        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++            KnobInline("FONE", hpLevel, "Volume do fone", centered = false, onChange = vm::setHeadphoneLevel)
++            KnobInline("MIX FONE", hpMix, "Mistura do fone. Esquerda só o deck em pré-escuta, direita só o som geral.", centered = false, onChange = vm::setHeadphoneMix)
++            MapChip(if (locked) "TRAVA LIGADA" else "TRAVA", Metal.Danger, locked, "Trava da aba ondas. Ligada, tocar nas ondas e nos botões não pula nem liga loop") { vm.toggleWavesLock() }
++            Text(
++                if (help) "O QUE É CADA COISA?  ▴" else "O QUE É CADA COISA?  ▾", color = Metal.Text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
++                modifier = Modifier.clickable { help = !help }.semantics { contentDescription = "Mostrar ou esconder a explicação de cada parte da tela" }.padding(vertical = 2.dp),
++            )
++        }
+         if (help) {
+             Column(Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                 Text("Faixa colorida no alto da visão geral = partes da música (estimadas pela forma de onda). Marca laranja = ponto de saída sugerido. Linhas finas na onda = batidas do outro deck.", color = Metal.TextMuted, fontSize = 11.sp)
+                 Text("Botões coloridos sob cada onda: cada PARTE da música (toque para ir até ela; a atual fica acesa), seus CUES e atalhos de LOOP de 4 a 32 batidas.", color = Metal.TextMuted, fontSize = 11.sp)
+                 Text("Barras verticais mais claras e altas = batida forte; a linha do meio é a posição atual. Toque na onda para pular; toque e segure para mudar o estilo.", color = Metal.TextMuted, fontSize = 11.sp)
++                Text("FONE liga a pré-escuta do deck. ENSAIAR SAÍDA toca no fone o fim da música (só com o fader do deck embaixo). VOLTAR desfaz o último pulo. Segure uma CUE para ligar um loop de 4 batidas a partir dela. TRAVA impede pulos sem querer.", color = Metal.TextMuted, fontSize = 11.sp, lineHeight = 13.sp)
+                 Text("ENTRE AS DUAS: relação de tom na Roda de Camelot (verde combina, amarelo pede cuidado, vermelho só com corte, eco ou filtro) e a diferença de andamento.", color = Metal.TextMuted, fontSize = 11.sp)
+             }
+         }
+@@ -1724,12 +1736,15 @@
+ 
+ /** Botão pequeno do mapa da música: apagado = disponível, aceso = é onde a música está agora. */
+ @Composable
+-private fun MapChip(text: String, color: Color, active: Boolean, description: String, onClick: () -> Unit) {
++private fun MapChip(text: String, color: Color, active: Boolean, description: String, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+     Text(
+         text, color = if (active) Color.Black else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
+         modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(5.dp))
+             .background(if (active) color else color.copy(alpha = 0.22f))
+-            .clickable { onClick() }
++            .then(
++                if (onLongClick == null) Modifier.clickable { onClick() }
++                else Modifier.pointerInput(onLongClick) { detectTapGestures(onTap = { onClick() }, onLongPress = { onLongClick() }) },
++            )
+             .semantics { contentDescription = description }
+             .padding(horizontal = 7.dp, vertical = 5.dp),
+     )
+@@ -1737,7 +1752,10 @@
+ 
+ /** Mapa da música do deck: partes (INTRO, VERSO, REFRÃO…), cues, loops e a saída, tudo a um toque de distância. */
+ @Composable
+-private fun DeckMapRow(vm: AppViewModel, deck: Int, ui: DeckUi, live: State<LiveUi>) {
++private fun DeckMapRow(
++    vm: AppViewModel, deck: Int, ui: DeckUi, live: State<LiveUi>,
++    locked: Boolean, canUndo: Boolean, quant: Boolean, lockedMsg: () -> Unit,
++) {
+     val name = AppViewModel.deckName(deck)
+     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+         if (!ui.loaded || ui.lengthFrames <= 0L) {
+@@ -1745,6 +1763,19 @@
+             return@Row
+         }
+         val beat = if (ui.hasBpm) 48000.0 * 60.0 / ui.bpm else 0.0
++        // pula só se a TRAVA estiver desligada
++        val go = { f: Long -> if (locked) lockedMsg() else vm.jumpTo(deck, f) }
++        fun act(block: () -> Unit) { if (locked) lockedMsg() else block() }
++        // ---- controles do deck
++        MapChip("FONE", Color(0xFF4FC3F7), ui.cueOn, "Pré-escuta no fone do deck $name. Ligado, você ouve este deck no fone") { vm.toggleHeadphoneCue(deck) }
++        MapChip("VOLTAR", Metal.Warning, false, "Desfaz o último pulo feito nesta tela no deck $name") { if (canUndo) vm.undoJump(deck) else vm.say("Nenhum pulo para desfazer no deck $name.") }
++        MapChip("SLIP", Color(0xFF80CBC4), ui.slip, "Slip do deck $name. Depois de loop ou scratch a música volta onde estaria") { vm.toggleSlip(deck) }
++        if (ui.hasBpm) {
++            MapChip("ROLL ½", Metal.Danger, ui.rollBeats == 0.5f, "Roll de meia batida no deck $name. Toque de novo para soltar") { act { vm.roll(deck, 0.5f) } }
++            MapChip("ROLL 1", Metal.Danger, ui.rollBeats == 1f, "Roll de uma batida no deck $name. Toque de novo para soltar") { act { vm.roll(deck, 1f) } }
++        }
++        MapChip(if (quant) "QUANTIZE LIGADO" else "QUANTIZE", Color(0xFFA5D6A7), quant, "Quantize. Ligado, cues e loops caem exatamente na batida") { vm.toggleQuantize() }
++        // ---- mapa da música
+         val secs = remember(ui.wave, ui.firstBeatFrame, ui.bpm, ui.vocal) {
+             if (beat > 0.0) app.djfusion.harmony.TrackShape.sections(ui.wave, ui.firstBeatFrame, beat, ui.vocal) else emptyList()
+         }
+@@ -1758,21 +1789,26 @@
+             val kind = sc.kind.coerceIn(0, app.djfusion.harmony.TrackShape.SECTION_NAMES.size - 1)
+             val start = ui.firstBeatFrame + (sc.startBeat * beat).toLong()
+             val label = app.djfusion.harmony.TrackShape.SECTION_NAMES[kind]
+-            MapChip("$label ${mmss(start)}", SECTION_COLORS[kind], i == cur, "Ir para ${label.lowercase()} do deck $name, em ${mmss(start)}") { vm.seekToFrame(deck, start) }
++            MapChip("$label ${mmss(start)}", SECTION_COLORS[kind], i == cur, "Ir para ${label.lowercase()} do deck $name, em ${mmss(start)}") { go(start) }
+         }
+         for ((i, f) in ui.hotcues.withIndex()) {
+             if (f < 0L) continue
+             val nm = ui.hotcueNames.getOrNull(i).orEmpty().ifBlank { "CUE ${i + 1}" }
+-            MapChip("$nm ${mmss(f)}", Metal.Warning, false, "Ir para o cue $nm do deck $name, em ${mmss(f)}") { vm.seekToFrame(deck, f) }
++            MapChip(
++                "$nm ${mmss(f)}", Metal.Warning, false,
++                "Ir para o cue $nm do deck $name, em ${mmss(f)}. Toque e segure para ligar um loop de 4 batidas a partir dela",
++                onLongClick = { act { vm.cueLoop(deck, i, 4) } },
++            ) { go(f) }
+         }
+         if (ui.hasBpm) {
+             for (n in intArrayOf(4, 8, 16, 32)) {
+-                MapChip("LOOP $n", Metal.Danger, ui.loopBeats == n, "Loop de $n batidas no deck $name. Toque de novo para sair") { vm.toggleLoop(deck, n) }
++                MapChip("LOOP $n", Metal.Danger, ui.loopBeats == n, "Loop de $n batidas no deck $name. Toque de novo para sair") { act { vm.toggleLoop(deck, n) } }
+             }
+             val end = app.djfusion.harmony.TrackShape.musicalEnd(ui.wave, ui.lengthFrames)
+             if (end > 0L) {
+                 val rehearse = (end - (16 * beat).toLong()).coerceAtLeast(0L)
+-                MapChip("SAÍDA ${mmss(end)}", Color(0xFFFFB020), false, "Fim musical da música em ${mmss(end)}. Toque para ouvir as últimas 16 batidas") { vm.seekToFrame(deck, rehearse) }
++                MapChip("SAÍDA ${mmss(end)}", Color(0xFFFFB020), false, "Fim musical da música em ${mmss(end)}. Toque para ir às últimas 16 batidas") { go(rehearse) }
++                MapChip("ENSAIAR SAÍDA NO FONE", Color(0xFF4FC3F7), false, "Toca no fone as últimas 16 batidas do deck $name. Só funciona com o fader do deck embaixo") { vm.rehearseInHeadphones(deck, rehearse) }
+             }
+         }
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2926,6 +2926,81 @@
+     }
+ 
+     /** Vai para um quadro exato da música (toque num botão do mapa da música). */
++    // ---------------- ABA ONDAS: trava, desfazer pulo, cue com loop e ensaio da saída no fone
++
++    private val _wavesLocked = MutableStateFlow(outPrefs.getBoolean("waves_lock", false))
++    /** TRAVA da aba ONDAS: com ela ligada, tocar nas ondas e nos botões do mapa não pula nem liga loop (evita acidente com o público ouvindo). */
++    val wavesLocked: StateFlow<Boolean> = _wavesLocked.asStateFlow()
++    fun toggleWavesLock() {
++        _wavesLocked.value = !_wavesLocked.value
++        outPrefs.edit().putBoolean("waves_lock", _wavesLocked.value).apply()
++        say(if (_wavesLocked.value) "TRAVA ligada: a aba ONDAS não pula nem liga loop até você desligar." else "TRAVA desligada: tocar nas ondas volta a pular.")
++    }
++
++    private val jumpFrom = LongArray(DECKS) { -1L }
++    private val _canUndoJump = MutableStateFlow(List(DECKS) { false })
++    /** Para cada deck: existe um pulo feito pela aba ONDAS que dá para desfazer. */
++    val canUndoJump: StateFlow<List<Boolean>> = _canUndoJump.asStateFlow()
++    private fun markJump(deck: Int, on: Boolean) = _canUndoJump.update { l -> l.mapIndexed { i, o -> if (i == deck) on else o } }
++
++    /** Pula para um quadro guardando de onde saiu (botão VOLTAR). */
++    fun jumpTo(deck: Int, frame: Long) {
++        val d = _decks.value[deck]
++        if (d.lengthFrames <= 0 || d.loading) return
++        jumpFrom[deck] = posOf(deck)
++        markJump(deck, true)
++        seekToFrame(deck, frame)
++    }
++
++    fun jumpBySeconds(deck: Int, sec: Double) {
++        val d = _decks.value[deck]
++        if (d.lengthFrames <= 0 || d.loading) return
++        jumpFrom[deck] = posOf(deck)
++        markJump(deck, true)
++        seekBySeconds(deck, sec)
++    }
++
++    fun undoJump(deck: Int) {
++        val f = jumpFrom[deck]
++        if (f < 0L) return
++        jumpFrom[deck] = -1L
++        markJump(deck, false)
++        seekToFrame(deck, f)
++    }
++
++    /** CUE + LOOP (como no Serato): vai até a cue e já liga um loop de [beats] batidas a partir dela. Chamar de novo com o mesmo loop ligado desliga. */
++    fun cueLoop(deck: Int, slot: Int, beats: Int = 4) {
++        val d = _decks.value[deck]
++        if (!d.loaded || d.loading) { say("Carregue uma música no deck ${deckName(deck)} primeiro."); return }
++        val f = d.hotcues.getOrElse(slot) { -1L }
++        if (f < 0L) return
++        if (d.loopBeats == beats) { clearLoopNative(deck); setDeck(deck) { it.copy(loopBeats = 0) }; slipEnd(deck); return }
++        if (!d.hasBpm) { say("Cue com loop precisa do andamento detectado."); return }
++        val end = f + (beats * 60.0 * NativeEngine.SAMPLE_RATE / d.bpm).toLong()
++        if (end > d.lengthFrames) { say("Perto demais do fim da música para esse loop."); return }
++        jumpFrom[deck] = posOf(deck)
++        markJump(deck, true)
++        if (d.loopBeats == 0) slipBegin(deck)
++        setLoopNative(deck, f, end)
++        setDeck(deck) { it.copy(loopBeats = beats) }
++        NativeEngine.nativeSeek(deck, f)
++        if (!d.playing) NativeEngine.nativePlay(deck)
++    }
++
++    /** Ensaia no fone os últimos compassos antes de [frame] (ponto de saída). Só deixa se o fader do deck estiver embaixo, para o público não ouvir. */
++    fun rehearseInHeadphones(deck: Int, frame: Long) {
++        val d = _decks.value[deck]
++        if (!d.loaded || d.loading) { say("Carregue uma música no deck ${deckName(deck)} primeiro."); return }
++        if (_volumes.value.getOrElse(deck) { 1f } > 0.05f) {
++            say("O fader do deck ${deckName(deck)} está levantado: o público ouviria. Abaixe o fader desse deck para ensaiar só no fone.")
++            return
++        }
++        if (!d.cueOn) toggleHeadphoneCue(deck)
++        jumpTo(deck, frame)
++        if (!d.playing) NativeEngine.nativePlay(deck)
++        say("Ensaiando no fone, deck ${deckName(deck)}. Confira que o volume do fone está ligado; o fader embaixo mantém o som longe do público.")
++    }
++
+     fun seekToFrame(deck: Int, frame: Long) {
+         val d = _decks.value[deck]
+         if (d.lengthFrames <= 0 || d.loading) return
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1946,3 +1946,10 @@
+ 6ba0ebc4	更亮更高的竖条 = 强拍；中间的线是当前位置。点按波形可跳转；长按可更换样式。
+ c8d44ebc	两首之间：Camelot 轮盘上的调性关系（绿色合适，黄色需小心，红色只能用切换、回声或滤波）以及速度差。
+ b6bc1801	清除提示
++efb8f189	ROLL ½
++463f707e	ROLL 1
++d342fbbb	量化
++30119e45	在耳机中预演结尾
++f6d7351c	锁定
++f1ece02f	锁定已开
++bb96a1ce	耳机按钮开启该碟的预听。预演结尾会在耳机里播放歌曲的结尾（仅当该碟推子在最低时）。返回可撤销上一次跳转。长按 CUE 可从该点开启 4 拍循环。锁定可防止误触跳转。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1946,3 +1946,10 @@
+ 6ba0ebc4	Barre verticali più chiare e alte = battuta forte; la linea centrale è la posizione attuale. Tocca l'onda per saltare; tieni premuto per cambiare stile.
+ c8d44ebc	TRA LE DUE: relazione di tonalità sulla ruota di Camelot (verde va bene, giallo richiede attenzione, rosso solo con taglio, eco o filtro) e differenza di tempo.
+ b6bc1801	CANCELLA AVVISO
++efb8f189	ROLL ½
++463f707e	ROLL 1
++d342fbbb	QUANTIZE
++30119e45	PROVA L'USCITA IN CUFFIA
++f6d7351c	BLOCCO
++f1ece02f	BLOCCO ATTIVO
++bb96a1ce	CUFFIA attiva l'ascolto in cuffia del deck. PROVA L'USCITA riproduce la fine del brano in cuffia (solo con il fader del deck abbassato). INDIETRO annulla l'ultimo salto. Tieni premuto un CUE per avviare un loop di 4 battute da lì. BLOCCO evita salti accidentali.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1946,3 +1946,10 @@
+ 6ba0ebc4	Lighter, taller vertical bars = strong beat; the middle line is the current position. Tap the wave to jump; touch and hold to change the style.
+ c8d44ebc	BETWEEN THE TWO: key relation on the Camelot wheel (green fits, yellow needs care, red only with a cut, echo or filter) and the tempo difference.
+ b6bc1801	CLEAR NOTICE
++efb8f189	ROLL ½
++463f707e	ROLL 1
++d342fbbb	QUANTIZE
++30119e45	REHEARSE EXIT IN HEADPHONES
++f6d7351c	LOCK
++f1ece02f	LOCK ON
++bb96a1ce	HEADPHONES turns on the deck's pre-listen. REHEARSE EXIT plays the end of the song in the headphones (only with the deck fader down). BACK undoes the last jump. Hold a CUE to start a 4-beat loop from it. LOCK stops accidental jumps.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1946,3 +1946,10 @@
+ 6ba0ebc4	明るく高い縦棒＝強いビート。中央の線が現在位置です。波形をタップで移動、長押しでスタイル変更。
+ c8d44ebc	2曲の間：カメロットホイール上のキーの関係（緑は合う、黄色は注意、赤はカット・エコー・フィルターのみ）とテンポの差。
+ b6bc1801	通知を消す
++efb8f189	ROLL ½
++463f707e	ROLL 1
++d342fbbb	クオンタイズ
++30119e45	ヘッドホンで終わりをリハーサル
++f6d7351c	ロック
++f1ece02f	ロックON
++bb96a1ce	ヘッドホンはそのデッキのプレリスンをONにします。終わりのリハーサルは曲の終わりをヘッドホンで再生します（そのデッキのフェーダーが下の時のみ）。戻るは直前のジャンプを取り消します。キューを長押しするとそこから4拍のループを開始します。ロックは誤ってジャンプするのを防ぎます。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1946,3 +1946,10 @@
+ 6ba0ebc4	Barres verticales plus claires et plus hautes = temps fort ; la ligne du milieu est la position actuelle. Touchez l'onde pour sauter ; maintenez pour changer de style.
+ c8d44ebc	ENTRE LES DEUX : relation de tonalité sur la roue de Camelot (vert va bien, jaune demande de l'attention, rouge seulement avec coupure, écho ou filtre) et écart de tempo.
+ b6bc1801	EFFACER L'AVIS
++efb8f189	ROLL ½
++463f707e	ROLL 1
++d342fbbb	QUANTIZE
++30119e45	RÉPÉTER LA SORTIE AU CASQUE
++f6d7351c	VERROU
++f1ece02f	VERROU ACTIVÉ
++bb96a1ce	CASQUE active la pré-écoute du deck. RÉPÉTER LA SORTIE joue la fin du morceau au casque (seulement si le fader du deck est en bas). RETOUR annule le dernier saut. Maintenez un CUE pour lancer une boucle de 4 temps depuis ce point. VERROU évite les sauts accidentels.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1946,3 +1946,10 @@
+ 6ba0ebc4	Barras verticales más claras y altas = pulso fuerte; la línea del centro es la posición actual. Toca la onda para saltar; mantén pulsado para cambiar el estilo.
+ c8d44ebc	ENTRE LAS DOS: relación de tono en la Rueda de Camelot (verde combina, amarillo pide cuidado, rojo solo con corte, eco o filtro) y la diferencia de tempo.
+ b6bc1801	BORRAR AVISO
++efb8f189	ROLL ½
++463f707e	ROLL 1
++d342fbbb	QUANTIZE
++30119e45	ENSAYAR SALIDA EN AURICULARES
++f6d7351c	BLOQUEO
++f1ece02f	BLOQUEO ACTIVO
++bb96a1ce	AURICULARES activa la preescucha del deck. ENSAYAR SALIDA reproduce el final de la canción en los auriculares (solo con el fader del deck abajo). VOLVER deshace el último salto. Mantén una CUE para activar un loop de 4 tiempos desde ella. BLOQUEO evita saltos accidentales.

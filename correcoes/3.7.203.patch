@@ -1,0 +1,1922 @@
+diff --git a/app/src/test/java/app/djfusion/LicenseFreeTest.kt b/app/src/test/java/app/djfusion/LicenseFreeTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/LicenseFreeTest.kt
+@@ -0,0 +1,38 @@
++package app.djfusion
++
++import app.djfusion.license.Access
++import app.djfusion.license.LicenseLogic
++import app.djfusion.license.Verdict
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++/** Versão grátis e planos (3.7.203). */
++class LicenseFreeTest {
++    @Test fun acessoCompletoGratisOuBloqueado() {
++        assertEquals(Access.FULL, LicenseLogic.access(Verdict.LIBERADO, false))
++        assertEquals(Access.FULL, LicenseLogic.access(Verdict.LIBERADO, true))
++        assertEquals(Access.BLOCKED, LicenseLogic.access(Verdict.SEM_ASSINATURA, false))
++        assertEquals(Access.FREE, LicenseLogic.access(Verdict.SEM_ASSINATURA, true))
++        assertEquals(Access.FREE, LicenseLogic.access(Verdict.OFFLINE, true))       // grátis funciona sem internet
++        assertEquals(Access.FREE, LicenseLogic.access(Verdict.VERIFICANDO, true))
++        assertEquals(Access.BLOCKED, LicenseLogic.access(Verdict.ADULTERADO, true))  // cópia adulterada nunca abre
++    }
++
++    @Test fun planosPeloPeriodo() {
++        assertEquals(1, LicenseLogic.months("P1M"))
++        assertEquals(12, LicenseLogic.months("P1Y"))
++        assertEquals(6, LicenseLogic.months("P6M"))
++        assertEquals(0, LicenseLogic.months("P1W"))
++        assertEquals("MENSAL", LicenseLogic.planLabel("P1M"))
++        assertEquals("ANUAL", LicenseLogic.planLabel("P1Y"))
++        assertEquals("SEMESTRAL", LicenseLogic.planLabel("P6M"))
++    }
++
++    @Test fun economiaDoAnual() {
++        // R$ 19,90/mês x 12 = 238,80; anual R$ 149,00 → economiza 38%
++        assertEquals(38, LicenseLogic.savingPct(19_900_000L, 149_000_000L, 12))
++        assertEquals(0, LicenseLogic.savingPct(19_900_000L, 19_900_000L, 1))
++        assertEquals(0, LicenseLogic.savingPct(0L, 149_000_000L, 12))
++        assertEquals(0, LicenseLogic.savingPct(10_000_000L, 200_000_000L, 12))      // mais caro que o mensal: não mostra
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/MainActivity.kt b/app/src/main/java/app/djfusion/MainActivity.kt
+--- a/app/src/main/java/app/djfusion/MainActivity.kt
++++ b/app/src/main/java/app/djfusion/MainActivity.kt
+@@ -106,6 +106,9 @@
+         viewModel.updateChecker = { checkPlayUpdate(manual = true) }
+         viewModel.micPermissionRequester = { micPermission.launch(android.Manifest.permission.RECORD_AUDIO) }
+         viewModel.updateInstaller = { runCatching { updates.completeUpdate() } }
++        viewModel.licenseBuy = { plan -> license.buy(this, plan) }
++        viewModel.licenseManage = { license.manage(this) }
++        viewModel.licenseCheck = { license.refresh() }
+         if (savedInstanceState == null) checkPlayUpdate(manual = false)
+         if (savedInstanceState == null) handleShared(intent)
+         // Tela cheia: barras do sistema escondidas (aparecem com um deslize na borda).
+@@ -122,11 +125,19 @@
+         setContent {
+             DjFusionTheme {
+                 val lic by license.ui.collectAsStateWithLifecycle()
+-                val liberado = lic.verdict == app.djfusion.license.Verdict.LIBERADO
+-                androidx.compose.runtime.LaunchedEffect(liberado) { viewModel.setLicenseLocked(!liberado) }
++                // 3.7.203: completo (assinatura ou versão de teste), versão grátis com limites, ou bloqueado
++                val access = lic.access
++                val liberado = access != app.djfusion.license.Access.BLOCKED
++                androidx.compose.runtime.LaunchedEffect(access) {
++                    viewModel.setLicenseLocked(!liberado)
++                    viewModel.setPro(access == app.djfusion.license.Access.FULL)
++                }
++                androidx.compose.runtime.LaunchedEffect(lic) { viewModel.licenseUi.value = lic }
+                 if (!liberado) {
+-                    app.djfusion.ui.Paywall(lic, onBuy = { license.buy(this@MainActivity) }, onCheck = { license.refresh() },
+-                        onManage = { license.manage(this@MainActivity) }, onStore = { license.openStore(this@MainActivity) })
++                    val canFree = lic.verdict == app.djfusion.license.Verdict.SEM_ASSINATURA || lic.verdict == app.djfusion.license.Verdict.OFFLINE
++                    app.djfusion.ui.Paywall(lic, onBuy = { license.buy(this@MainActivity, it) }, onCheck = { license.refresh() },
++                        onManage = { license.manage(this@MainActivity) }, onStore = { license.openStore(this@MainActivity) },
++                        onFree = if (canFree) ({ license.useFree() }) else null)
+                 } else
+                 // A tela é um console de tamanho fixo (986 × 443 dp, como no celular com tamanho de tela padrão).
+                 // Se o usuário aumentar "Tamanho da exibição" ou a fonte do sistema, o layout cortaria botões:
+diff --git a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/PortraitScreen.kt
+@@ -194,11 +194,11 @@
+ 
+ /** Menu da tela em pé: leva às outras telas do app (a mesa completa fica deitada no celular; no tablet abre em pé). */
+ @Composable
+-internal fun PortraitMenu(onPick: (Screen) -> Unit, onClose: () -> Unit) {
++internal fun PortraitMenu(onPick: (Screen) -> Unit, onClose: () -> Unit, easy: Boolean = false) {
+     val items = listOf(
+         "BIBLIOTECA" to Screen.LIBRARY, "AUTO DJ" to Screen.AUTODJ, "EFEITOS" to Screen.FX,
+         "SAMPLERS" to Screen.SAMPLER, "CONTROLADORA" to Screen.MIDI, "AJUSTES" to Screen.SETTINGS,
+-    )
++    ).filter { !easy || it.second !in EASY_HIDDEN }
+     Box(
+         Modifier.fillMaxSize().background(Color(0xCC000000))
+             .clickable(interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource(), indication = null) { onClose() },
+diff --git a/app/src/main/java/app/djfusion/ui/AppRoot.kt b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+--- a/app/src/main/java/app/djfusion/ui/AppRoot.kt
++++ b/app/src/main/java/app/djfusion/ui/AppRoot.kt
+@@ -54,6 +54,8 @@
+ import kotlinx.coroutines.delay
+ 
+ internal enum class Screen { LIVE, LIBRARY, AUTODJ, FX, SAMPLER, MIDI, SETTINGS, STACK }
++/** Telas escondidas no MODO FÁCIL (3.7.203). */
++internal val EASY_HIDDEN = setOf(Screen.STACK, Screen.FX, Screen.SAMPLER)
+ 
+ /** Aplica o tamanho de texto escolhido em AJUSTES › TELA (a fonte do sistema continua valendo, e o escolhido soma a ela). */
+ @Composable
+@@ -70,6 +72,7 @@
+             LockOverlay(vm)
+             TutorialDialog(vm)
+             WaveStyleDialog()
++            PaywallOverlay(vm)
+         }
+     }
+     // saída de emergência: com o texto aumentado fica sempre à vista um botão (de tamanho fixo) que volta ao texto normal
+@@ -101,6 +104,10 @@
+     var showProblems by remember { mutableStateOf(false) }
+     val gotoMidi by vm.gotoMidi.collectAsStateWithLifecycle()
+     LaunchedEffect(gotoMidi) { if (gotoMidi > 0) screen = Screen.MIDI }
++    val easy by vm.easyMode.collectAsStateWithLifecycle()
++    val pro by vm.pro.collectAsStateWithLifecycle()
++    // MODO FÁCIL (3.7.203): telas avançadas escondidas; se estava numa delas, volta para a mesa
++    LaunchedEffect(easy) { if (easy && screen in EASY_HIDDEN) screen = Screen.LIVE }
+ 
+     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+         if (maxHeight > maxWidth) {
+@@ -124,15 +131,16 @@
+                     } else {
+                         Column(Modifier.fillMaxSize()) {
+                             FitTabs(
+-                                listOf("MESA", "BIBLIOTECA", "AUTO DJ", "ONDAS", "EFEITOS", "SAMPLERS", "CONTROLADORA", "AJUSTES"),
++                                if (easy) listOf("MESA", "BIBLIOTECA", "AUTO DJ", "CONTROLADORA", "AJUSTES")
++                                else listOf("MESA", "BIBLIOTECA", "AUTO DJ", "ONDAS", "EFEITOS", "SAMPLERS", "CONTROLADORA", "AJUSTES"),
+                                 Modifier.fillMaxWidth().height(44.dp).background(Color(0xFF16191D)),
+                             ) {
+                                 Tab("MESA", selected = false, enabled = true) { screen = Screen.LIVE }
+                                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
+-                                Tab("ONDAS", selected = screen == Screen.STACK, enabled = true) { screen = Screen.STACK }
+-                                Tab("EFEITOS", selected = screen == Screen.FX, enabled = true) { screen = Screen.FX }
+-                                Tab("SAMPLERS", selected = screen == Screen.SAMPLER, enabled = true) { screen = Screen.SAMPLER }
++                                if (!easy) Tab("ONDAS", selected = screen == Screen.STACK, enabled = true) { screen = Screen.STACK }
++                                if (!easy) Tab("EFEITOS", selected = screen == Screen.FX, enabled = true) { screen = Screen.FX }
++                                if (!easy) Tab("SAMPLERS", selected = screen == Screen.SAMPLER, enabled = true) { screen = Screen.SAMPLER }
+                                 Tab("CONTROLADORA", selected = screen == Screen.MIDI, enabled = true) { screen = Screen.MIDI }
+                                 Tab("AJUSTES", selected = screen == Screen.SETTINGS, enabled = true) { screen = Screen.SETTINGS }
+                             }
+@@ -159,7 +167,7 @@
+                             }
+                         }
+                     }
+-                    if (menuOpen) PortraitMenu(onPick = open, onClose = { menuOpen = false })
++                    if (menuOpen) PortraitMenu(onPick = open, onClose = { menuOpen = false }, easy = easy)
+                     browser?.let { QuickBrowser(vm, it) }
+                     CueEditOverlay(vm)
+                     MidiAssistBanner(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).fillMaxWidth(0.95f))
+@@ -189,18 +197,25 @@
+             ) {
+                 BrandTitle()
+                 FitTabs(
+-                    listOf("DJ LIVE", "BIBLIOTECA", "AUTO DJ", "ONDAS", "EFEITOS", "SAMPLERS", "CONTROLADORA", "AJUSTES"),
++                    if (easy) listOf("DJ LIVE", "BIBLIOTECA", "AUTO DJ", "CONTROLADORA", "AJUSTES")
++                    else listOf("DJ LIVE", "BIBLIOTECA", "AUTO DJ", "ONDAS", "EFEITOS", "SAMPLERS", "CONTROLADORA", "AJUSTES"),
+                     Modifier.weight(1f).fillMaxHeight(),
+                 ) {
+                 Tab("DJ LIVE", selected = screen == Screen.LIVE, enabled = true) { screen = Screen.LIVE }
+                 Tab("BIBLIOTECA", selected = screen == Screen.LIBRARY, enabled = true) { screen = Screen.LIBRARY }
+                 Tab("AUTO DJ", selected = screen == Screen.AUTODJ, enabled = true) { screen = Screen.AUTODJ }
+-                Tab("ONDAS", selected = screen == Screen.STACK, enabled = true) { screen = Screen.STACK }
+-                Tab("EFEITOS", selected = screen == Screen.FX, enabled = true) { screen = Screen.FX }
+-                Tab("SAMPLERS", selected = screen == Screen.SAMPLER, enabled = true) { screen = Screen.SAMPLER }
++                if (!easy) Tab("ONDAS", selected = screen == Screen.STACK, enabled = true) { screen = Screen.STACK }
++                if (!easy) Tab("EFEITOS", selected = screen == Screen.FX, enabled = true) { screen = Screen.FX }
++                if (!easy) Tab("SAMPLERS", selected = screen == Screen.SAMPLER, enabled = true) { screen = Screen.SAMPLER }
+                 Tab("CONTROLADORA", selected = screen == Screen.MIDI, enabled = true) { screen = Screen.MIDI }
+                 Tab("AJUSTES", selected = screen == Screen.SETTINGS, enabled = true) { screen = Screen.SETTINGS }
+                 }
++                if (!pro) {
++                    MetalButton("Versão grátis: toque para ver os planos da versão completa", { vm.openPaywall() }, led = Metal.DeckA, ledOn = true, modifier = Modifier.width(80.dp).height(44.dp)) {
++                        Text("ASSINAR", color = Metal.OnMetal, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
++                    }
++                    Spacer(Modifier.width(6.dp))
++                }
+                 StatusChip(vm) { showProblems = true }
+                 Spacer(Modifier.width(6.dp))
+                 MetalButton(
+@@ -474,3 +489,20 @@
+         },
+     )
+ }
++
++/** Tela de assinatura por cima do app, aberta ao tocar num recurso da versão completa na versão grátis (3.7.203). */
++@Composable
++private fun PaywallOverlay(vm: AppViewModel) {
++    val open by vm.paywallOpen.collectAsStateWithLifecycle()
++    val pro by vm.pro.collectAsStateWithLifecycle()
++    if (!open || pro) return
++    val lic by vm.licenseUi.collectAsStateWithLifecycle()
++    androidx.activity.compose.BackHandler { vm.closePaywall() }
++    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
++        Paywall(
++            lic.copy(verdict = app.djfusion.license.Verdict.SEM_ASSINATURA),
++            onBuy = { vm.licenseBuy?.invoke(it) }, onCheck = { vm.licenseCheck?.invoke() },
++            onManage = { vm.licenseManage?.invoke() }, onStore = {}, onClose = { vm.closePaywall() },
++        )
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -81,7 +81,7 @@
+                 1 -> { MixPanel(vm); PitchPanel(vm); QuantizePanel(vm) }
+                 2 -> { StemsAiPanel(vm); StemsPanel(vm) }
+                 3 -> { SkinPanel(vm); WavePanel() }
+-                4 -> { DisplayPanel(vm); AccessPanel() }
++                4 -> { EasyModePanel(vm); DisplayPanel(vm); AccessPanel() }
+                 5 -> PlattersPanel(vm)
+                 6 -> { ProfilesPanel(vm); MacrosPanel(vm) }
+                 7 -> LanguagePanel()
+@@ -803,12 +803,27 @@
+     Panel("SOBRE") {
+         EgFullLogo(Modifier.fillMaxWidth().height(150.dp))
+         Text("$APP_NAME · versão $ver", color = Metal.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
++        // 3.7.203: avaliar na loja e ver/gerenciar a assinatura
++        val pro by vm.pro.collectAsStateWithLifecycle()
++        ChoiceRow(
++            listOf(
++                "AVALIAR NA PLAY STORE" to "Avaliar o app na Play Store (sua nota ajuda o app a crescer)",
++                (if (pro) "MINHA ASSINATURA" else "VER PLANOS") to (if (pro) "Ver ou cancelar a assinatura na Play Store" else "Ver os planos da versão completa"),
++            ),
++            -1,
++        ) {
++            if (it == 0) {
++                val pkg = ctx.packageName
++                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
++                    .onFailure { runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://play.google.com/store/apps/details?id=$pkg")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
++            } else if (pro) vm.licenseManage?.invoke() else vm.openPaywall()
++        }
+     }
+     var showLegal by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+     Panel("PRIVACIDADE E LICENÇAS") {
+         Text(
+             "O app não tem conta, anúncios nem rastreadores e não envia suas músicas, gravações ou ajustes a ninguém. " +
+-                "O microfone só é usado se você ligar a entrada MIC. A internet só é usada para baixar os modelos de IA (quando você pede) e para checar atualização.",
++                "O microfone só é usado se você ligar a entrada MIC. A internet só é usada quando você pede (baixar os modelos de IA, BAIXAR DE LINK, copiar músicas da nuvem), para checar atualização e para a assinatura pela Google Play. O EG SYNC conversa só com aparelhos da sua rede Wi-Fi e manda apenas andamento e batida, nunca o som.",
+             color = Metal.Text, fontSize = 13.sp,
+         )
+         ChoiceRow(listOf((if (showLegal) "ESCONDER LICENÇAS" else "VER LICENÇAS DE TERCEIROS") to "Mostrar ou esconder os avisos de licença"), -1) { showLegal = !showLegal }
+@@ -990,6 +1005,19 @@
+     "PRIVACIDADE: suas músicas, gravações e ajustes ficam no seu aparelho. O app não tem conta nem anúncios. A internet é usada apenas para a verificação de atualização e, se você pedir, para baixar modelos opcionais. Você pode apagar os dados do app a qualquer momento pelas configurações do Android.",
+ )
+ 
++/** MODO FÁCIL / COMPLETO (3.7.203). */
++@Composable
++private fun EasyModePanel(vm: AppViewModel) {
++    val easy by vm.easyMode.collectAsStateWithLifecycle()
++    Panel("MODO DO APP") {
++        ChoiceRow(
++            listOf("MODO FÁCIL" to "Modo fácil: só as telas essenciais", "MODO COMPLETO" to "Modo completo: todas as telas, com ondas, efeitos e samplers"),
++            if (easy) 0 else 1,
++        ) { vm.setEasyMode(it == 0) }
++        Text("FÁCIL mostra só MESA, BIBLIOTECA, AUTO DJ, CONTROLADORA e AJUSTES. COMPLETO mostra também ONDAS, EFEITOS e SAMPLERS. Nada é apagado ao trocar.", color = Metal.TextMuted, fontSize = 11.sp)
++    }
++}
++
+ /** Equalizador gráfico do som geral (3.7.201): 10 bandas de -12 a +12 dB, com predefinições. */
+ @Composable
+ private fun GraphicEqPanel(vm: AppViewModel) {
+diff --git a/app/src/main/java/app/djfusion/ui/Paywall.kt b/app/src/main/java/app/djfusion/ui/Paywall.kt
+--- a/app/src/main/java/app/djfusion/ui/Paywall.kt
++++ b/app/src/main/java/app/djfusion/ui/Paywall.kt
+@@ -14,7 +14,6 @@
+ import androidx.compose.material3.Button
+ import androidx.compose.material3.CircularProgressIndicator
+ import androidx.compose.material3.OutlinedButton
+-import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+@@ -26,9 +25,18 @@
+ import app.djfusion.license.Verdict
+ import app.djfusion.ui.theme.Metal
+ 
+-/** Tela cheia mostrada quando o app não está liberado (sem assinatura, sem verificação ou cópia não oficial). */
++/** O que a versão grátis não tem (3.7.203). */
++const val FREE_LIMITS = "Versão grátis: mesa, AUTO DJ, efeitos e controladora. Sem stems (separar voz, bateria, baixo), sem GRAVAR o set e sem EG SYNC."
++
++/**
++ * Tela cheia mostrada quando o app não está liberado (sem assinatura, sem verificação ou cópia não oficial).
++ * 3.7.203: mostra os planos (mensal, anual...) e a opção de continuar na versão grátis. Com [onClose], foi aberta de dentro da versão grátis.
++ */
+ @Composable
+-fun Paywall(ui: LicenseUi, onBuy: () -> Unit, onCheck: () -> Unit, onManage: () -> Unit, onStore: () -> Unit) {
++fun Paywall(
++    ui: LicenseUi, onBuy: (String?) -> Unit, onCheck: () -> Unit, onManage: () -> Unit, onStore: () -> Unit,
++    onFree: (() -> Unit)? = null, onClose: (() -> Unit)? = null,
++) {
+     Column(
+         Modifier.fillMaxSize().background(Metal.Bg).verticalScroll(rememberScrollState()).padding(24.dp),
+         horizontalAlignment = Alignment.CenterHorizontally,
+@@ -52,25 +60,58 @@
+                 Text("Não consegui verificar sua assinatura. Conecte o aparelho à internet e toque em tentar de novo.", color = Metal.Text, fontSize = 15.sp, textAlign = TextAlign.Center, modifier = w)
+                 Spacer(Modifier.height(16.dp))
+                 Button(onClick = onCheck, modifier = w) { Text("TENTAR DE NOVO") }
++                if (onFree != null && onClose == null) {
++                    Spacer(Modifier.height(8.dp))
++                    OutlinedButton(onClick = onFree, modifier = w) { Text("USAR A VERSÃO GRÁTIS POR ENQUANTO") }
++                }
+             }
+             Verdict.SEM_ASSINATURA -> {
+-                Text("Assine para usar o app", color = Metal.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
++                Text(if (onClose != null) "Libere a versão completa" else "Assine para usar o app completo", color = Metal.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                 Spacer(Modifier.height(8.dp))
+-                val preco = ui.price.ifEmpty { "R$ 19,90" }
+-                val terms = if (ui.trialDays > 0)
+-                    "Teste grátis por ${ui.trialDays} dias. Depois, $preco por mês, com renovação automática. Cancele quando quiser, antes do fim do teste, em Play Store › Pagamentos e assinaturas › Assinaturas, e nada será cobrado."
+-                else "Assinatura mensal de $preco, com renovação automática. Cancele quando quiser em Play Store › Pagamentos e assinaturas › Assinaturas."
+-                Text(terms, color = Metal.TextMuted, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = w)
++                if (ui.plans.isEmpty()) {
++                    val preco = ui.price.ifEmpty { "R$ 19,90" }
++                    val terms = if (ui.trialDays > 0)
++                        "Teste grátis por ${ui.trialDays} dias. Depois, $preco por mês, com renovação automática. Cancele quando quiser, antes do fim do teste, em Play Store › Pagamentos e assinaturas › Assinaturas, e nada será cobrado."
++                    else "Assinatura mensal de $preco, com renovação automática. Cancele quando quiser em Play Store › Pagamentos e assinaturas › Assinaturas."
++                    Text(terms, color = Metal.TextMuted, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = w)
++                } else {
++                    val trial = ui.plans.maxOf { it.trialDays }
++                    Text(
++                        (if (trial > 0) "Teste grátis por $trial dias. " else "") +
++                            "Renovação automática. Cancele quando quiser em Play Store › Pagamentos e assinaturas › Assinaturas" +
++                            (if (trial > 0) "; cancelando antes do fim do teste, nada é cobrado." else "."),
++                        color = Metal.TextMuted, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = w,
++                    )
++                }
+                 if (ui.message.isNotEmpty()) {
+                     Spacer(Modifier.height(8.dp))
+                     Text(ui.message, color = Metal.Text, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = w)
+                 }
+                 Spacer(Modifier.height(16.dp))
+-                Button(onClick = onBuy, enabled = ui.canBuy, modifier = w) { Text(if (ui.trialDays > 0) "COMEÇAR TESTE GRÁTIS" else "ASSINAR") }
++                if (ui.plans.isEmpty()) {
++                    Button(onClick = { onBuy(null) }, enabled = ui.canBuy, modifier = w) { Text(if (ui.trialDays > 0) "COMEÇAR TESTE GRÁTIS" else "ASSINAR") }
++                } else {
++                    for (p in ui.plans) {
++                        val per = when (p.months) { 1 -> "/mês"; 12 -> "/ano"; 0 -> ""; else -> " a cada ${p.months} meses" }
++                        Button(onClick = { onBuy(p.basePlanId) }, modifier = w) {
++                            Text(p.label + " · " + p.price + per + (if (p.savingPct > 0) " (economize ${p.savingPct}%)" else "") + (if (p.trialDays > 0) " · ${p.trialDays} DIAS GRÁTIS" else ""))
++                        }
++                        Spacer(Modifier.height(8.dp))
++                    }
++                }
+                 Spacer(Modifier.height(8.dp))
+                 OutlinedButton(onClick = onCheck, modifier = w) { Text("JÁ ASSINEI — VERIFICAR") }
+                 Spacer(Modifier.height(8.dp))
+                 OutlinedButton(onClick = onManage, modifier = w) { Text("GERENCIAR ASSINATURA NA PLAY STORE") }
++                if (onClose != null) {
++                    Spacer(Modifier.height(8.dp))
++                    OutlinedButton(onClick = onClose, modifier = w) { Text("VOLTAR À VERSÃO GRÁTIS") }
++                } else if (onFree != null) {
++                    Spacer(Modifier.height(16.dp))
++                    OutlinedButton(onClick = onFree, modifier = w) { Text("CONTINUAR GRÁTIS (COM LIMITES)") }
++                    Spacer(Modifier.height(6.dp))
++                    Text(FREE_LIMITS, color = Metal.TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = w)
++                }
+             }
+         }
+     }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -192,6 +192,9 @@
+     }
+     private val _vocoder = MutableStateFlow(prefs.getBoolean("vocoder2", true).also { runCatching { NativeEngine.nativeSetVocoder(it) } })
+     val vocoder: StateFlow<Boolean> = _vocoder.asStateFlow()
++    /** Proteção de celular fraco (3.7.203): liga/desliga sem passar pelo botão. */
++    fun setVocoder(on: Boolean) { _vocoder.value = on; prefs.edit().putBoolean("vocoder2", on).apply(); runCatching { NativeEngine.nativeSetVocoder(on) } }
++    fun setMultiband(on: Boolean) { _multiband.value = on; prefs.edit().putBoolean("multiband", on).apply(); runCatching { NativeEngine.nativeSetMultiband(on) } }
+     fun toggleVocoder() { _vocoder.value = !_vocoder.value; prefs.edit().putBoolean("vocoder2", _vocoder.value).apply(); runCatching { NativeEngine.nativeSetVocoder(_vocoder.value) } }
+     private val _tpLimiter = MutableStateFlow(prefs.getBoolean("tpLimiter", true).also { runCatching { NativeEngine.nativeSetTpLimiter(it) } })
+     val tpLimiter: StateFlow<Boolean> = _tpLimiter.asStateFlow()
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -427,6 +427,36 @@
+ 
+     /** Sem assinatura ativa (versão da Play Store): a mesa para e ignora controladora e teclado até liberar. */
+     @Volatile private var licenseLocked = false
++    // ------------------------------------------------------------------ versão grátis (3.7.203)
++    private val _pro = MutableStateFlow(true)
++    /** Versão completa liberada (assinatura ativa, ou versão de teste). Falso = versão grátis com limites. */
++    val pro: StateFlow<Boolean> = _pro.asStateFlow()
++    fun setPro(on: Boolean) {
++        val was = _pro.value
++        _pro.value = on
++        if (on) _paywallOpen.value = false
++        if (!on && was) {
++            if (_recStart.value != null) stopRecording()
++            if (_egMode.value != 0) setEgMode(0)
++        }
++    }
++    val licenseUi = MutableStateFlow(app.djfusion.license.LicenseUi(app.djfusion.license.Verdict.LIBERADO))
++    var licenseBuy: ((String?) -> Unit)? = null
++    var licenseManage: (() -> Unit)? = null
++    var licenseCheck: (() -> Unit)? = null
++    private val _paywallOpen = MutableStateFlow(false)
++    /** Tela de assinatura aberta por cima do app (pedida ao tocar num recurso da versão completa). */
++    val paywallOpen: StateFlow<Boolean> = _paywallOpen.asStateFlow()
++    fun openPaywall() { _paywallOpen.value = true; licenseCheck?.invoke() }
++    fun closePaywall() { _paywallOpen.value = false }
++    /** Recurso da versão completa: na grátis explica e abre a tela de assinatura. */
++    fun requirePro(feature: String): Boolean {
++        if (_pro.value) return true
++        say("$feature é da versão completa. Assine para liberar.")
++        openPaywall()
++        return false
++    }
++
+     fun setLicenseLocked(on: Boolean) {
+         licenseLocked = on
+         if (on) {
+@@ -1097,6 +1127,9 @@
+             if (cr.isEmpty()) appendLine("  nenhum")
+             for (c in cr.takeLast(3)) appendLine(c.prependIndent("  "))
+             appendLine("SOM REINICIADO PELO VIGIA: $audioRestarts vez(es)")
++            appendLine("CARGA DO ÁUDIO: agora %.0f%%, pico %.0f%% · FALHAS DE SOM (underruns): %d".format(java.util.Locale.ROOT,
++                runCatching { NativeEngine.nativeAudioLoad() }.getOrDefault(0f) * 100, perfPeak * 100, runCatching { NativeEngine.nativeXRuns() }.getOrDefault(0)))
++            if (perfActions.isNotEmpty()) appendLine("PROTEÇÃO DE APARELHO: " + perfActions.joinToString("; "))
+             appendLine("PROTEÇÃO: certificado ${signingCertSha256().take(16)}… (${if (signingCertSha256() in OFFICIAL_CERTS) "oficial" else "outro"}) · instalado por: ${installerName().ifEmpty { "arquivo APK" }}")
+         }
+     }
+@@ -1837,7 +1870,46 @@
+     /** Quantas vezes o vigia religou o som nesta sessão. */
+     private var audioRestarts = 0
+ 
++    // ------------------------------------------------------------------ proteção de celular fraco (3.7.203)
++    private var perfLastX = -1
++    private val perfXTimes = java.util.ArrayDeque<Long>()
++    private var perfHot = 0
++    private var perfStepAt = 0L
++    private var perfPeak = 0f
++    private val perfActions = ArrayList<String>()
++
++    /**
++     * A cada ~1 s: se o som falhou 3 vezes em 10 s, ou o cálculo do áudio passou de 85% do tempo por 5 s seguidos, o aparelho está no
++     * limite. O app desliga, um por vez (com 20 s entre eles), o que mais pesa: VOCODER → MULTIBANDA → latência SEGURA. Avisa o que fez.
++     */
++    private fun perfGuard() {
++        val now = android.os.SystemClock.uptimeMillis()
++        if (now - audioStartedAt < 5000) return
++        val load = runCatching { NativeEngine.nativeAudioLoad() }.getOrDefault(0f)
++        val x = runCatching { NativeEngine.nativeXRuns() }.getOrDefault(0)
++        if (load > perfPeak) perfPeak = load
++        if (perfLastX >= 0 && x > perfLastX) repeat(minOf(x - perfLastX, 20)) { perfXTimes.addLast(now) }
++        perfLastX = x
++        while (perfXTimes.isNotEmpty() && now - perfXTimes.first() > 10_000) perfXTimes.removeFirst()
++        perfHot = if (load > 0.85f) perfHot + 1 else 0
++        if ((perfXTimes.size < 3 && perfHot < 5) || now - perfStepAt < 20_000) return
++        perfStepAt = now; perfHot = 0; perfXTimes.clear()
++        val what = when {
++            autoDj.vocoder.value -> { autoDj.setVocoder(false); "desliguei o VOCODER (o key-lock volta ao modo leve)" }
++            autoDj.multiband.value -> { autoDj.setMultiband(false); "desliguei a MULTIBANDA" }
++            _latency.value < 2 -> { setLatency(2); "passei a latência para SEGURA" }
++            else -> null
++        } ?: run {
++            if (perfActions.none { it.startsWith("limite") }) { perfActions.add("limite: nada mais a desligar"); say("O aparelho está no limite. Use menos decks ou efeitos ao mesmo tempo, ou feche outros apps.") }
++            return
++        }
++        perfActions.add(what)
++        ErrorLog.add("som", "proteção de aparelho: $what (carga %.0f%%, falhas %d)".format(java.util.Locale.ROOT, load * 100, x))
++        say("Aparelho no limite: $what para o som não falhar. Dá para religar em AJUSTES.")
++    }
++
+     private fun audioWatchdog() {
++        if (foreground) runCatching { perfGuard() }
+         if (!foreground || android.os.SystemClock.uptimeMillis() - audioStartedAt < 3000) return
+         val c = NativeEngine.nativeAudioCallbacks()
+         if (c == lastCallbacks) stalledChecks++ else stalledChecks = 0
+@@ -2325,6 +2397,7 @@
+ 
+     fun toggleStems(deck: Int) {
+         val opening = !_decks.value[deck].stemsOpen
++        if (opening && !requirePro("STEMS")) return
+         setDeck(deck) { it.copy(stemsOpen = !it.stemsOpen, padsOpen = false) }
+         if (opening && !_neural.value.ready && !_neural.value.busy && !neuralHintShown && !outPrefs.getBoolean("neural_hint_done", false)) {
+             neuralHintShown = true
+@@ -2338,6 +2411,7 @@
+         if (stem !in 0..3) return
+         val d = _decks.value[deck]
+         if (!d.stemsReady) {
++            if (!requirePro("STEMS")) return
+             say(
+                 when {
+                     d.stemProgress >= 0f -> "Stems ainda separando (${(d.stemProgress * 100).toInt()}%)."
+@@ -2461,6 +2535,7 @@
+     }
+ 
+     private suspend fun separateStems(deck: Int, handle: Long) {
++        if (!_pro.value) return                 // versão grátis: sem stems (3.7.203)
+         NeuralStems.cancelBackground()          // um deck precisa do processador: a pré-separação em segundo plano cede
+         separateStemsLocked(deck, handle)
+     }
+@@ -2469,6 +2544,7 @@
+     private var preJob: kotlinx.coroutines.Job? = null
+     private val preSkip = HashSet<Long>()
+     fun preSeparate(row: TrackRow) {
++        if (!_pro.value) return
+         if (!_neural.value.ready || !_neural.value.on) return
+         if (row.id in preSkip) return
+         if (preJob?.isActive == true) return
+@@ -4568,6 +4644,23 @@
+         say(if (on) "RELÓGIO MIDI ligado: aparelhos e apps conectados seguem o andamento do deck que está tocando." else "RELÓGIO MIDI desligado.")
+     }
+ 
++    // ------------------------------------------------------------------ MODO FÁCIL (3.7.203)
++
++    /** Instalação nova (não é atualização): começa no MODO FÁCIL. Quem já usava o app continua no modo completo. */
++    private fun freshInstall(): Boolean = runCatching {
++        val pi = app.packageManager.getPackageInfo(app.packageName, 0)
++        pi.firstInstallTime == pi.lastUpdateTime
++    }.getOrDefault(false)
++    // só na versão da loja (nos testes automáticos e na versão de teste começa no completo, como o tutorial)
++    private val _easyMode = MutableStateFlow(setPrefs.getBoolean("modoFacil", BuildConfig.LICENSE_ENFORCED && freshInstall()))
++    /** MODO FÁCIL: só as abas essenciais (MESA, BIBLIOTECA, AUTO DJ, CONTROLADORA, AJUSTES). Ondas, efeitos e samplers ficam no completo. */
++    val easyMode: StateFlow<Boolean> = _easyMode.asStateFlow()
++    fun setEasyMode(on: Boolean) {
++        _easyMode.value = on
++        setPrefs.edit().putBoolean("modoFacil", on).apply()
++        say(if (on) "MODO FÁCIL: só as telas essenciais. Para ondas, efeitos e samplers, escolha MODO COMPLETO em AJUSTES › TELA." else "MODO COMPLETO: todas as telas à vista.")
++    }
++
+     // ------------------------------------------------------------------ EG SYNC: sincronia entre aparelhos pelo Wi-Fi (3.7.202)
+ 
+     val egSync by lazy { app.djfusion.sync.EgSync(app) }
+@@ -4587,6 +4680,7 @@
+ 
+     fun setEgMode(m: Int) {
+         val mode = m.coerceIn(0, 2)
++        if (mode != 0 && !requirePro("EG SYNC")) return
+         _egMode.value = mode
+         egSync.start(when (mode) { 1 -> app.djfusion.sync.EgSync.Mode.LEADER; 2 -> app.djfusion.sync.EgSync.Mode.FOLLOWER; else -> app.djfusion.sync.EgSync.Mode.OFF })
+         if (mode != 0 && egSync.mode == app.djfusion.sync.EgSync.Mode.OFF) {
+@@ -5087,6 +5181,7 @@
+     /** GRAVAR: grava tudo o que sai no som geral num WAV e, ao parar, salva em Música/Edgard Guarda DJ Studio. */
+     fun toggleRecording() {
+         if (_recStart.value != null) { stopRecording(); return }
++        if (!requirePro("GRAVAR")) return
+         val app = getApplication<Application>()
+         val dir = app.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC) ?: app.filesDir
+         dir.mkdirs()
+diff --git a/app/src/main/java/app/djfusion/audio/NativeEngine.kt b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+--- a/app/src/main/java/app/djfusion/audio/NativeEngine.kt
++++ b/app/src/main/java/app/djfusion/audio/NativeEngine.kt
+@@ -24,6 +24,9 @@
+     @JvmStatic external fun nativeStop()
+     /** Contador de pedidos de som da saída (parado = saída travada/sumiu). */
+     @JvmStatic external fun nativeAudioCallbacks(): Int
++    /** Carga média do áudio (0..1+; acima de ~0,8 o aparelho está no limite) e total de falhas de som (underruns). 3.7.203 */
++    @JvmStatic external fun nativeAudioLoad(): Float
++    @JvmStatic external fun nativeXRuns(): Int
+     @JvmStatic external fun nativeSetMaxTrackSeconds(seconds: Int)
+     /** Fecha e reabre a saída de áudio. */
+     @JvmStatic external fun nativeRestartAudio()
+diff --git a/app/src/main/java/app/djfusion/license/LicenseLogic.kt b/app/src/main/java/app/djfusion/license/LicenseLogic.kt
+--- a/app/src/main/java/app/djfusion/license/LicenseLogic.kt
++++ b/app/src/main/java/app/djfusion/license/LicenseLogic.kt
+@@ -6,6 +6,9 @@
+ /** O que a tela deve fazer. */
+ enum class Verdict { LIBERADO, VERIFICANDO, SEM_ASSINATURA, ADULTERADO, OFFLINE }
+ 
++/** Como o app abre (3.7.203): completo, versão grátis limitada ou bloqueado (tela de assinatura). */
++enum class Access { FULL, FREE, BLOCKED }
++
+ /**
+  * Regra de liberação do app (função pura: dá para testar sem celular).
+  * Só vale quando [Inputs.enforced] (versão da Play Store). Nas versões de teste tudo fica liberado.
+@@ -39,6 +42,33 @@
+         }
+     }
+ 
++    /**
++     * Versão grátis (3.7.203): quem escolheu "continuar grátis" usa o app com limites, mesmo sem internet. Cópia adulterada fica
++     * sempre bloqueada; assinatura ativa (ou versão de teste) abre completo.
++     */
++    fun access(v: Verdict, freeChosen: Boolean): Access = when {
++        v == Verdict.LIBERADO -> Access.FULL
++        v == Verdict.ADULTERADO -> Access.BLOCKED
++        freeChosen -> Access.FREE
++        else -> Access.BLOCKED
++    }
++
++    /** Meses de um período ISO da Play ("P1M" → 1, "P1Y" → 12, "P3M" → 3, "P1W" → 0); 0 se não for em meses/anos. */
++    fun months(iso: String): Int {
++        val m = Regex("^P(?:(\\d+)Y)?(?:(\\d+)M)?$").matchEntire(iso) ?: return 0
++        return (m.groupValues[1].toIntOrNull() ?: 0) * 12 + (m.groupValues[2].toIntOrNull() ?: 0)
++    }
++
++    /** Nome do plano pelo período: MENSAL, TRIMESTRAL, SEMESTRAL, ANUAL. */
++    fun planLabel(iso: String): String = when (months(iso)) { 1 -> "MENSAL"; 3 -> "TRIMESTRAL"; 6 -> "SEMESTRAL"; 12 -> "ANUAL"; else -> "PLANO" }
++
++    /** Economia (%) de um plano longo em relação a pagar o mensal pelo mesmo tempo; 0 se não economiza. */
++    fun savingPct(monthlyMicros: Long, planMicros: Long, planMonths: Int): Int {
++        if (monthlyMicros <= 0 || planMonths <= 1) return 0
++        val full = monthlyMicros.toDouble() * planMonths
++        return Math.round((1.0 - planMicros / full) * 100).toInt().coerceAtLeast(0)
++    }
++
+     /** "P3D" → 3, "P1W" → 7 (período de teste grátis informado pela Play Store); 0 se não souber. */
+     fun trialDays(iso: String): Int {
+         val d = Regex("^P(?:(\\d+)W)?(?:(\\d+)D)?$").matchEntire(iso) ?: return 0
+diff --git a/app/src/main/java/app/djfusion/license/LicenseManager.kt b/app/src/main/java/app/djfusion/license/LicenseManager.kt
+--- a/app/src/main/java/app/djfusion/license/LicenseManager.kt
++++ b/app/src/main/java/app/djfusion/license/LicenseManager.kt
+@@ -29,6 +29,9 @@
+ import javax.crypto.Mac
+ import javax.crypto.SecretKey
+ 
++/** Um plano da assinatura (plano base na Play Console: mensal, anual...). 3.7.203 */
++data class PlanUi(val basePlanId: String, val label: String, val price: String, val months: Int, val trialDays: Int, val savingPct: Int)
++
+ /** O que a tela de assinatura mostra. */
+ data class LicenseUi(
+     val verdict: Verdict,
+@@ -36,7 +39,13 @@
+     val trialDays: Int = 0,
+     val message: String = "",
+     val canBuy: Boolean = false,
+-)
++    /** Planos à venda, do mais curto ao mais longo (3.7.203). Vazio enquanto a Play Store não responde. */
++    val plans: List<PlanUi> = emptyList(),
++    /** O cliente escolheu continuar na versão grátis (3.7.203). */
++    val freeChosen: Boolean = false,
++) {
++    val access: Access get() = LicenseLogic.access(verdict, freeChosen)
++}
+ 
+ /**
+  * Assinatura mensal pela Google Play (com teste grátis configurado na Play Console).
+@@ -61,7 +70,7 @@
+     private var client: BillingClient? = null
+     private var note = ""
+ 
+-    private val _ui = MutableStateFlow(LicenseUi(initialVerdict()))
++    private val _ui = MutableStateFlow(LicenseUi(initialVerdict(), freeChosen = readFree()))
+     val ui: StateFlow<LicenseUi> = _ui
+ 
+     private fun now() = System.currentTimeMillis()
+@@ -131,14 +140,41 @@
+         }
+     }
+ 
+-    private fun bestOffer(d: ProductDetails): ProductDetails.SubscriptionOfferDetails? {
+-        val offers = d.subscriptionOfferDetails ?: return null
++    /** Melhor oferta de um plano base (com teste grátis, se houver); sem plano indicado, a melhor de todas. */
++    private fun bestOffer(d: ProductDetails, basePlanId: String? = null): ProductDetails.SubscriptionOfferDetails? {
++        val offers = (d.subscriptionOfferDetails ?: return null).filter { basePlanId == null || it.basePlanId == basePlanId }
+         return offers.firstOrNull { o -> o.pricingPhases.pricingPhaseList.any { it.priceAmountMicros == 0L } } ?: offers.firstOrNull()
+     }
+ 
+-    fun buy(activity: Activity) {
++    /** Planos base do produto (mensal, anual...), do mais curto ao mais longo, com a economia em relação ao mensal. */
++    private fun plans(d: ProductDetails?): List<PlanUi> {
++        if (d == null) return emptyList()
++        val ids = d.subscriptionOfferDetails.orEmpty().map { it.basePlanId }.distinct()
++        val raw = ids.mapNotNull { id ->
++            val o = bestOffer(d, id) ?: return@mapNotNull null
++            val ph = o.pricingPhases.pricingPhaseList
++            val last = ph.lastOrNull() ?: return@mapNotNull null
++            val trial = ph.firstOrNull { it.priceAmountMicros == 0L }?.let { LicenseLogic.trialDays(it.billingPeriod) } ?: 0
++            Triple(id, last, trial)
++        }
++        val monthly = raw.firstOrNull { LicenseLogic.months(it.second.billingPeriod) == 1 }?.second?.priceAmountMicros ?: 0L
++        return raw.map { (id, last, trial) ->
++            val m = LicenseLogic.months(last.billingPeriod)
++            PlanUi(id, LicenseLogic.planLabel(last.billingPeriod), last.formattedPrice, m, trial, LicenseLogic.savingPct(monthly, last.priceAmountMicros, m))
++        }.sortedBy { if (it.months == 0) 99 else it.months }
++    }
++
++    /** Continuar na versão grátis (3.7.203): o app abre com limites; dá para assinar depois a qualquer hora. */
++    fun useFree() {
++        runCatching { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("gratis", true).apply() }
++        publish()
++    }
++
++    private fun readFree(): Boolean = runCatching { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("gratis", false) }.getOrDefault(false)
++
++    fun buy(activity: Activity, basePlanId: String? = null) {
+         val d = details
+-        val offer = d?.let { bestOffer(it) }
++        val offer = d?.let { bestOffer(it, basePlanId) }
+         val c = client
+         if (d == null || offer == null || c == null) { note = "Assinatura ainda não disponível. Tente de novo em instantes."; publish(); loadDetails(); return }
+         val p = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(d).setOfferToken(offer.offerToken).build()
+@@ -172,7 +208,7 @@
+         val phases = offer?.pricingPhases?.pricingPhaseList.orEmpty()
+         val price = phases.lastOrNull()?.formattedPrice.orEmpty()
+         val trial = phases.firstOrNull { it.priceAmountMicros == 0L }?.let { LicenseLogic.trialDays(it.billingPeriod) } ?: 0
+-        _ui.value = LicenseUi(v, price, trial, note, canBuy = offer != null)
++        _ui.value = LicenseUi(v, price, trial, note, canBuy = offer != null, plans = plans(d), freeChosen = readFree())
+     }
+ 
+     // ------------------------------------------------------------------ proteções
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -2013,3 +2013,156 @@
+ b4d8aceb	该链接似乎无效。
+ f7d541c9	请使用 https:// 链接（Android 会阻止不安全的下载）。
+ 762061f3	本应用不从流媒体服务或社交网络下载（版权和 Play 商店规则）。请使用你自己文件的链接：Google Drive、Dropbox 或 MP3、FLAC、WAV 直链。
++00b6af9f	整理 AUTO DJ 队列，让歌曲混得更好
++16f07608	按照“专业之夜”曲线在队列中排好整晚
++3dbb25c6	屏蔽正在播放的歌曲，AUTO DJ 将不再选择它
++18a9ef3d	保存当晚总结及每次过渡的评分
++05c37b79	解除 AUTO DJ 屏蔽的所有歌曲
++d7552d9b	锁定下一首：在它播放前 AUTO DJ 不会更换
++0300976d	“耳机试听”使用监听输出：只在独立耳机下有效（带耳机输出的控制器或分离模式）。在扬声器上，监听会和主声音一起播放。
++c20dda3e	混音时长（拍）
++3f122927	从一首歌换到下一首持续多少拍：4 是快速切换，128 是很长的混合。选多个：每首歌轮换。AUTO：由应用选择。
++5440bace	AUTO DJ 已设为推荐配置。
++d3b1c095	选择多个选项（过渡、时长、能量）时，AUTO DJ 每首歌轮换使用。调性或速度不兼容时，它会用安全的过渡（回声）而不是硬混。
++32e4c5be	每一行是套曲中的一次过渡。点按“时长”和“风格”只调整这一处；AUTO 让 AUTO DJ 决定。
++2c4ab495	“自由”跟随当前歌曲。“渐进”升温到高潮，“波浪”起伏呼吸，“收尾”逐渐降到夜晚结束；其他模式让舞池保持所选水平。能量决定选哪些歌曲（从不改变音量）。上方的能量、派对、休闲和渐进模式有各自的曲线。
++f17bf382	混音点：热点 7 = 歌曲切入处，热点 8 = 切出处。AUTO DJ 会遵守你的标记。
++d55813be	生成\n采样
++022180e7	现成\n音效
++31772ea0	没有控制器时可直接在屏幕上演奏。要使用控制器：用 USB 线（需要时加 OTG 转接头）或蓝牙连接并打开它。可在应用打开时插拔：它会自动重连、识别型号，不认识时会一步步引导你。
++dfbc0e99	应用也会根据名称或控制器发送消息的方式自动寻找映射。没有功能的按钮：应用会询问它是什么。
++ab724b32	连接了列表中的控制器？应用第一次会自动套用映射。如果没有，搜索型号并点按“使用”。然后在“映射”中调整需要的部分。找不到你的型号？使用“教学”：适用于任何 MIDI 控制器。
++9964eb99	MIDI 时钟已开启
++910356e5	MIDI 时钟已关闭
++9266b750	将当前 MIDI 映射保存到文件
++c17c1b5b	从文件载入 MIDI 映射
++f36a2d87	如果控制器在播放时断开，AUTO DJ 会接管，声音不会停
++00cd3fff	开启时：当 AUTO DJ、SYNC 或屏幕改变音量、音高或交叉推子后，控制器推子只有经过当前位置时才会重新接管。这样音乐不会突然跳音量或速度。
++57309a3d	“基础向导”只询问每个控制器都有的控件（播放、cue、同步、转盘、音量、速度、EQ、耳机、交叉推子、BROWSE 和 LOAD）。“完整”会逐一询问所有功能。你的控制器没有的控件：跳过。
++ca288b8c	暂时不教这个
++298451bc	完成！点按“复制映射”保存（或发给我）。如果某个按钮没反应，在旁边的列表中只对它点按“教学”。
++3ee3296a	我还没有它的映射。点按“开始”，在应用提示时按下每个控件：只需一分钟，并会永久保存。
++b8834efc	逐步教学 PAD MODE 按钮和每个碟机的 4 个打击垫
++5483dca6	在 DJ LIVE 界面用每个碟机的“耳机”按钮，在放出前先在监听中试听。蓝牙有天然延迟：适合一起听，不适合监听。
++e9a6c657	手指按在控制器转盘上可以搓碟；不触摸时转动可调整节拍。DJ2GO2 Touch 已预设（每圈 236 步）。其他控制器：教学“转盘（jog wheel）”和“触摸转盘”。
++1fea1b71	“报告”汇总所有信息（声音、控制器、无功能按钮、错误和崩溃）并保存到 Download。发给维护应用的人。
++edd5f1b6	取消：不加入队列
++a34dc1d7	只对当前显示的歌曲生效（搜索和筛选都算）。无法撤销。
++0773dd91	速度 ÷2（修正双倍）
++3c09ea81	免费版：点按查看完整版方案
++eae7fa85	标记录音中的这个位置（保存在与套曲一起存储的标记列表中）
++2e6c68b9	重新测量 Android 报告的声音延迟
++f2063dfb	质量测试播放 6 秒：100 Hz（低音）、1 kHz（中音）、10 kHz（高音，细细的哨声），然后只在左边、只在右边播放 1 kHz。音量都相同。如果高音比中音弱很多，发闷来自设备、线材或手机音量，而不是应用。如果低音或高音消失，说明输出在削减。如果少了一边，说明线材或输出接反或有故障。
++a16a1755	测试音可证明每路输出去了正确的地方：主输出的不应出现在耳机里，耳机的不应出现在音箱里。需要独立的监听耳机（分离模式或 4 声道）。
++8fa0f95f	声音从上方选择的主输出播放。听不到时，请检查手机音量、线材或蓝牙，以及“输出模式”。
++06f80f3d	再看一次入门教程
++2a46b2b9	Deezer 的 Spleeter：一种神经网络，能比普通分离器更高质量地分离人声、鼓、贝斯和旋律。在手机本机运行。模型（约 80 MB）只需联网下载一次并保存。对之后载入的歌曲生效；长歌曲需要更久才能准备好。
++35e8bcf2	±8 到 ±16：混音用的微调。±25 和 ±50：效果和差别很大的曲风。WIDE：从停止到双倍速度。在碟机上点按推子上方的标签，只改那个碟机。
++7abb6729	歌曲停止时，转动转盘可寻找精确位置。播放时：转盘中间搓碟（开启“黑胶”时），边缘让节拍加快或放慢。
++a0ef9712	转盘模式（每个碟机的“转盘”按钮）：搜索、网格、循环出/入点、FX 和列表。倒转（BACKSPIN）：快速向后转动转盘并松开。控制器转盘的校准、编码和搜索在“控制器”页。
++2c556182	开启：停止的碟机按整小节对齐（播放前可能前后移动最多 2 拍）。碟机已在播放时，SYNC 只对齐节拍，不会跳。
++69152ef4	混搭、串烧和现场录音会变速。应用会测量整首歌的速度，开启后在恰当时刻切换每段的网格（SYNC、循环、跳转和 AUTO DJ 都跟随该段）。碟机显示“速度可变”。如果你手动修正网格（TAP、÷2、×2、1 在此），以你的修正为准，智能网格不再改动这首歌。
++11791cfc	6 种样式。RGB：每段的特征。3 频段：底鼓、人声和镲片分开显示（便于找到 break 和 drop）。轮廓：简洁。柱状：方块，远处也易读。峰值+RMS：显示歌曲真正有力的地方。单边：峰值更大，适合小屏幕。
++4ecb5bb0	自动 cue：载入没有 cue 的歌曲时，热点 1–4 会标出开头、节拍进入处、drop 和结尾。防静音保护：如果歌曲播到结尾而另一个碟机停着，最后一小节会合拍循环，直到你松开。
++0eb4d9fa	没有完美的 AI 分离：总会残留一点。“强”去掉更多残留（可能让其余部分变薄）；“柔”保留原始声音。
++41ea109d	宏可一次执行多个动作，按你选择的顺序（例：回声淡出 A + 播放 B）。要在控制器上使用，请在“控制器 › 映射”中教学按钮（宏 1、2 或 3）。
++43bf5dee	帮助改进 AUTO DJ 和节拍：载入混得不好的歌曲并点按按钮。它会把每个碟机 60 秒的片段（单声道，只存在设备上）保存到 Download/Edgard Guarda DJ Studio。把这些文件和诊断报告一起发送。
++8a8ac514	本应用没有账号、广告或追踪器，不会把你的音乐、录音或设置发给任何人。只有打开 MIC 输入时才会用麦克风。只有在你要求时才联网（下载 AI 模型、从链接下载、从云端复制音乐），以及检查更新和通过 Google Play 订阅。EG SYNC 只与你 Wi-Fi 网络中的设备通信，只发送速度和节拍，从不发送声音。
++51a7f8e3	Oboe（Google）、AndroidX、Jetpack Compose 和 Play App Update：Apache License 2.0。ONNX Runtime（Microsoft）：MIT。dr_libs（David Reid）：公有领域 / MIT-0。按需下载的 AI 模型：Spleeter（Deezer，MIT）和 Beat This!（MIT）。Numark、Pioneer DJ、Denon 等品牌归其所有者，出现仅为说明应用可连接哪些设备；与它们无关联。
++420279e8	这是一款 DJ 应用，支持大多数 MIDI 控制器，并可创建自己的映射。无法保证所有现有控制器都能完美映射：如果某个控件没反应，请在“控制器”中使用“映射”。
++24b35f62	如有任何疑问、建议或问题，或想捐助（使用上方电子邮件密钥的 Pix），请联系。每一份帮助都让程序继续进步。
++62976fcd	把分析、网格、热点、播放列表和设置保存到“文档”中的一个文件。音乐文件保持原位。
++7a277827	控制器没有显示为声卡。检查 USB 线（有些集线器只传数据）。如果耳机口插了线，拔掉再试：有些控制器插着耳机会让内置扬声器静音。
++46ed6c60	它的扬声器没声音？检查 SPEAKERS ON/OFF 开关、MAIN 旋钮，以及耳机口没有插线。
++eb44c174	应用模式
++b72c4c12	“简单”只显示调音台、音乐库、AUTO DJ、控制器和设置。“完整”还显示波形、效果和采样器。切换时不会删除任何内容。
++d5d9ae06	暂时使用免费版
++9af4364a	返回免费版
++879269dc	继续免费使用（有限制）
++96468c5c	自动\n增益
++4284788a	分离\n监听
++3de53231	锁定已开启：关闭下方的“锁定”才能从这里跳转或开启循环。
++5a4c1638	概览顶部的彩色条 = 歌曲的段落（根据波形估计）。橙色标记 = 建议的切出点。波形上的细线 = 另一个碟机的节拍。
++306efdde	还没有选好下一首歌。
++6c38fd00	下一首已锁定。在“锁定下一首”中解锁后才能更换。
++88e2e029	没有正在播放的歌曲可屏蔽。
++84aceba3	已为 AUTO DJ 解除所有歌曲的屏蔽。
++6c0e000a	“排好整晚”至少需要 4 首已分析（有速度）且未屏蔽的歌曲。请先分析音乐库。
++6b39a4e6	DJ Studio 报告
++f4fda5f9	设备已到极限。请同时少用一些碟机或效果，或关闭其他应用。
++5edbd662	控制器没有显示为声卡。检查 USB 线（有些集线器只传数据）后再试。
++20b70f11	耳机预演已关闭：耳机播放与主声音相同。
++b5885f2b	正在耳机中预演：调整分轨，只有你听得到。“送到主声音”会让观众听到。
++fa57c980	已送到主声音。
++b91259b1	这首歌的网格已锁定。在“编辑网格”中点按“网格已锁定”即可解锁。
++901a4410	载入一首歌才能锁定网格。
++65249d66	速度会超出 30 到 300 BPM 的范围。
++e1b8cbf1	带循环的 cue 需要已检测到的速度。
++dad0e14b	EG SYNC：无法打开网络（可能有其他应用占用端口 20809）。
++0fab7a65	无法读取收到的歌曲。
++a18d01ff	今晚 AUTO DJ 还没有进行任何过渡。
++8ed1cb05	列表中没有歌曲。
++855fb567	标记只在录音时有效（“录音”按钮）。
++33965586	搜索
++194f769f	解锁完整版
++e9b4bec8	订阅以使用完整应用
++64773bc9	免费版：调音台、AUTO DJ、效果和控制器。没有分轨（分离人声、鼓、贝斯），不能录制套曲，没有 EG SYNC。
++112ea330	月付
++2405364e	年付
++81a6d5db	季付
++740e8e3d	半年付
++c57f05b2	自动续订。
++b42aebbd	可随时在 Play 商店 › 付款和订阅 › 订阅 中取消；在试用结束前取消，不会收费。
++9ae8bee4	可随时在 Play 商店 › 付款和订阅 › 订阅 中取消。
++c7902a0e	订阅即可解锁。
++a49abe9c	我关闭了声码器（调性锁定回到轻量模式）
++b3f5bcc5	我关闭了多频段
++53c22f99	我把延迟改为“安全”
++2fef2c09	可在“设置”中重新开启。
++05ec66d4	没有设备跟随
++cf6cb1ec	1 台设备跟随
++92115f4e	主机已停止
++e7ca1fb3	请查看报告。
++76946f05	访问被拒绝（在 Google Drive 中共享为“知道链接的任何人”）
++21d288ce	找不到文件
++089e0d7a	该链接打开的是网页，不是音乐文件（在 Google Drive 中共享为“知道链接的任何人”）
++237e9dc9	该链接打开的是网页，不是音乐文件
++b50aec5a	文件太大（超过 400 MB）
++74e81a06	下载的文件不是 MP3、FLAC、WAV、M4A 或 OGG
++baad092a	网站限制了下载，请稍后再试
++bbdc82ca	免费试用 {1} 天。
++3bc16786	之后每月 {1}，自动续订。
++b7ea15c7	每月订阅 {1}，自动续订。
++406f8e47	{1}/月
++46525c40	{1}/年
++b82609cb	{1}/年（省 {2}%）
++c965a2bf	每 {2} 个月 {1}
++3ff7fcf0	免费 {1} 天
++85778631	{1} 属于完整版。
++97a6e60f	设备已到极限：{1}，以免声音中断。
++d44fb7c7	{1} 台设备跟随
++058a5349	正在跟随 {1}
++bb04eb1e	网络 {1} 毫秒
++27e06e41	已找到主机（{1}），等待回应…
++06a034e3	微调 {1} 毫秒
++595498bc	正在从 {1} 下载…
++11ecb2dc	下载中… {1}%（{2}/{3} MB）
++7e12d0b3	下载中… {1} MB
++3ef64ed5	已下载：{1}。正在导入…
++04f59aad	无法下载：{1}。
++ea9a1835	正在复制 {1}/{2}：{3}
++3ecc98a8	正在把 {1} 首歌曲从云端复制到设备…
++c0ae9f54	{1} 首云端歌曲未能复制（没有网络？）。
++006286fd	正在从其他应用接收 {1} 首歌曲…
++6155cad2	在 PLAY 商店评分
++0a4018f9	在 Play 商店为应用评分（你的评分能帮助应用成长）
++f0e2f222	我的订阅
++569964bf	查看方案
++d4ff02da	在 Play 商店查看或取消订阅
++d2af3372	查看完整版方案
++abc862b5	简单模式
++3d50512d	完整模式
++cb645f33	简单模式：只显示必要界面
++0cf154b9	完整模式：所有界面，包括波形、效果和采样器
++75244136	完整模式：显示所有界面。
++dbf82c5a	简单模式：只显示必要界面。如需波形、效果和采样器，请在“设置 › 显示”中选择完整模式。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -2013,3 +2013,156 @@
+ b4d8aceb	Questo link non sembra valido.
+ f7d541c9	Usa un link https:// (Android blocca i download non sicuri).
+ 762061f3	L'app non scarica da servizi di streaming né da social network (diritti d'autore e regole del Play Store). Usa il link di un tuo file: Google Drive, Dropbox o link diretto MP3, FLAC o WAV.
++00b6af9f	Ordina la coda dell'AUTO DJ perché i brani si mixino meglio
++16f07608	Prepara tutta la serata nella coda, seguendo la curva SERATA PROFESSIONALE
++3dbb25c6	Blocca il brano in riproduzione perché l'AUTO DJ non lo scelga mai
++18a9ef3d	Salva il riepilogo della serata con il voto di ogni transizione
++05c37b79	Sblocca tutti i brani bloccati per l'AUTO DJ
++d7552d9b	Blocca il prossimo brano: l'AUTO DJ non lo cambia finché non entra
++0300976d	ASCOLTA IN CUFFIA usa il preascolto: funziona solo con cuffie separate (controller con uscita cuffie o modalità divisa). Sull'altoparlante il preascolto uscirebbe insieme al suono principale.
++c20dda3e	DURATA DEL MIX (battiti)
++3f122927	Quanti battiti dura il passaggio da un brano all'altro: 4 è un taglio rapido, 128 un mix molto lungo. Più selezionati: alterna a ogni brano. AUTO: sceglie l'app.
++5440bace	AUTO DJ nella configurazione consigliata.
++d3b1c095	Con più opzioni selezionate (transizione, durata, energia), l'AUTO DJ le alterna a ogni brano. Senza compatibilità di tonalità o tempo, usa una transizione sicura (eco) invece di forzare.
++32e4c5be	Ogni riga è una transizione del set. Tocca DURATA e STILE per regolare solo quella; AUTO lascia decidere all'AUTO DJ.
++2c4ab495	LIBERO segue il brano attuale. PROGRESSIVO scalda fino al picco, ONDE sale e respira, CHIUSURA scende verso la fine della serata; gli altri mantengono la pista al livello scelto. L'energia sceglie i BRANI (non tocca mai il volume). Le modalità ENERGIA, FESTA, LOUNGE e PROGRESSIVO sopra hanno la loro curva.
++f17bf382	Punti di mix: hot cue 7 = dove il brano ENTRA, hot cue 8 = dove ESCE. L'AUTO DJ rispetta i tuoi punti.
++d55813be	CREA\nSAMPLE
++022180e7	SUONI\nPRONTI
++31772ea0	Senza controller suoni normalmente sullo schermo. Per usarne uno: collegalo con cavo USB (con adattatore OTG se serve) o Bluetooth e accendilo. Puoi scollegarlo e ricollegarlo con l'app aperta: si riconnette da sola, riconosce il modello e, se non lo conosce, ti guida passo passo.
++dfbc0e99	L'app cerca anche da sola la mappa dal nome o dal modo in cui il controller invia i messaggi. Pulsante senza funzione: l'app chiede cos'è.
++ab724b32	Hai collegato un controller della lista? L'app applica la mappa da sola la prima volta. Se non l'ha fatto, cerca il modello e tocca USA. Poi regola quello che serve in MAPPA. Non trovi il tuo? Usa INSEGNA: funziona con qualsiasi controller MIDI.
++9964eb99	Clock MIDI acceso
++910356e5	Clock MIDI spento
++9266b750	Salva la mappa MIDI attuale in un file
++c17c1b5b	Carica una mappa MIDI da un file
++f36a2d87	Se il controller si scollega con la musica in riproduzione, l'AUTO DJ prende il comando perché il suono non si fermi
++00cd3fff	Acceso: quando l'AUTO DJ, il SYNC o lo schermo cambiano volume, pitch o crossfader, il fader del controller riprende il comando solo quando passa per la posizione attuale. Così la musica non salta di volume né di velocità.
++57309a3d	L'ASSISTENTE ESSENZIALE chiede solo ciò che ogni controller ha (play, cue, sync, jog, volumi, tempo, EQ, cuffie, crossfader, BROWSE e LOAD). Il COMPLETO passa per tutte le funzioni. Comando che il tuo non ha: SALTA.
++ca288b8c	Non insegnare questo ora
++298451bc	Fatto! Tocca COPIA MAPPA per salvarla (o inviarmela). Se qualche pulsante non risponde, tocca INSEGNA solo su quello, nella lista accanto.
++3ee3296a	Non ho ancora la sua mappa. Tocca INIZIA e premi ogni comando quando l'app lo chiede: ci vuole un minuto e resta salvata per sempre.
++b8834efc	Insegna il pulsante PAD MODE e i 4 pad di ogni deck, passo passo
++5483dca6	Usa il pulsante CUFFIE di ogni deck nella schermata DJ LIVE per sentire il deck in preascolto prima di lanciarlo. Il Bluetooth ha un ritardo naturale: buono per ascoltare insieme, pessimo per il preascolto.
++e9a6c657	Con il dito sul jog del controller fai scratch; senza toccare, girare regola il battito. Il DJ2GO2 Touch è già configurato (236 passi per giro). Altri controller: insegna "Jog wheel" e "Tocco del jog".
++1fea1b71	Il REPORT raccoglie tutto (suono, controller, pulsanti senza funzione, errori e chiusure) e lo salva in Download. Invialo a chi si occupa dell'app.
++edd5f1b6	Annulla: non aggiungere alla coda
++a34dc1d7	Vale solo per i brani mostrati ora (ricerca e filtri contano). Non si può annullare.
++0773dd91	TEMPO ÷2 (corregge il doppio)
++3c09ea81	Versione gratuita: tocca per vedere i piani della versione completa
++eae7fa85	Segna questo punto della registrazione (resta in un elenco di segni salvato con il set)
++2e6c68b9	Misura di nuovo il ritardo del suono indicato da Android
++f2063dfb	Il test di qualità suona 6 s: 100 Hz (bassi), 1 kHz (medi), 10 kHz (acuti, un fischio sottile), poi 1 kHz solo a sinistra e solo a destra. Tutto allo stesso volume. Se gli acuti escono molto più deboli dei medi, l'ovattato viene dal dispositivo, dal cavo o dal volume del telefono, non dall'app. Se bassi o acuti spariscono, l'uscita sta tagliando. Se manca un lato, il cavo o l'uscita è invertito o difettoso.
++a16a1755	I toni di prova dimostrano che ogni uscita va nel posto giusto: quello della principale non deve uscire in cuffia e quello delle cuffie non deve uscire dalle casse. Servono cuffie di preascolto separate (modalità divisa o 4 canali).
++8fa0f95f	Il suono esce dall'uscita principale scelta sopra. Se non senti nulla, controlla il volume del telefono, il cavo o il Bluetooth e la MODALITÀ DI USCITA.
++06f80f3d	Rivedi il tutorial dei primi passi
++2a46b2b9	Spleeter, di Deezer: rete neurale che separa voce, batteria, basso e melodia con più qualità del separatore normale. Funziona sul telefono. Il modello (circa 80 MB) si scarica una volta da internet e resta salvato. Vale per i prossimi brani che carichi; quelli lunghi ci mettono di più a essere pronti.
++35e8bcf2	Da ±8 a ±16: regolazione fine per mixare. ±25 e ±50: effetti e generi molto diversi. WIDE: da fermo fino al doppio della velocità. Sul deck, tocca l'etichetta sopra il fader per cambiare solo quel deck.
++7abb6729	Con il brano fermo, girare il piatto cerca il punto esatto. In riproduzione: il centro del disco fa scratch (con VINILE) e il bordo anticipa o ritarda il battito.
++a0ef9712	Modalità del piatto (pulsante PIATTO su ogni deck): RICERCA, GRIGLIA, LOOP uscita/entrata, FX e LISTA. BACKSPIN: girare velocemente il piatto all'indietro e lasciare. Jog del controller: calibrazione, codifica e RICERCA sono nella scheda CONTROLLER.
++2c556182	Acceso: il deck fermo viene allineato sulla battuta intera (può spostarsi fino a 2 battiti avanti o indietro prima di suonare). Con il deck già in riproduzione, il SYNC allinea solo il battito, senza salti.
++69152ef4	Mashup, medley e registrazioni dal vivo cambiano velocità. L'app misura il tempo lungo il brano e, se acceso, cambia la griglia di ogni tratto al momento giusto (SYNC, loop, salti e AUTO DJ seguono il tratto). Il deck mostra TEMPO VARIABILE. Se correggi la griglia a mano (TAP, ÷2, ×2, 1 QUI), vale la tua correzione e la griglia intelligente lascia in pace quel brano.
++11791cfc	6 stili. RGB: il carattere di ogni tratto. 3 BANDE: cassa, voce e piatti separati (utile per trovare il break e il drop). CONTORNO: aspetto pulito. BARRE: blocchi, facili da leggere da lontano. PICCO+RMS: mostra dove il brano ha davvero forza. UN LATO: picchi più grandi, ottimo su schermo piccolo.
++4ecb5bb0	Cue automatiche: caricando un brano senza cue, le hot cue 1–4 segnano dove inizia, dove entra il battito, il drop e l'uscita. Protezione dal silenzio: se il brano arriva alla fine e l'altro deck è fermo, l'ultima battuta va in loop a tempo finché non la rilasci.
++0eb4d9fa	Nessuna separazione con IA è perfetta: ne resta sempre un po'. FORTE toglie di più ciò che resta (e può assottigliare il resto); MORBIDA preserva il suono originale.
++41ea109d	Una macro esegue più azioni insieme, nell'ordine scelto (es.: ECO USCITA A + PLAY B). Per usarla su un controller, insegna il pulsante in CONTROLLER › MAPPA (MACRO 1, 2 o 3).
++43bf5dee	AIUTA A MIGLIORARE L'AUTO DJ E IL BATTITO: carica i brani che si sono mixati male e tocca il pulsante. Salva un estratto di 60 s di ogni deck (mono, solo sul dispositivo) in Download/Edgard Guarda DJ Studio. Allega i file insieme al report di diagnostica.
++8a8ac514	L'app non ha account, pubblicità né tracciatori e non invia a nessuno la tua musica, registrazioni o impostazioni. Il microfono si usa solo se accendi l'ingresso MIC. Internet si usa solo quando lo chiedi (scaricare i modelli di IA, SCARICA DA LINK, copiare musica dal cloud), per controllare gli aggiornamenti e per l'abbonamento tramite Google Play. EG SYNC parla solo con i dispositivi della tua rete Wi-Fi e invia solo tempo e battito, mai il suono.
++51a7f8e3	Oboe (Google), AndroidX, Jetpack Compose e Play App Update: Apache License 2.0. ONNX Runtime (Microsoft): MIT. dr_libs (David Reid): pubblico dominio / MIT-0. Modelli di IA scaricati su richiesta: Spleeter (Deezer, MIT) e Beat This! (MIT). Numark, Pioneer DJ, Denon e gli altri marchi appartengono ai loro proprietari e compaiono solo per indicare con quale attrezzatura comunica l'app; nessun legame con loro.
++420279e8	Questa è un'app DJ che funziona con la maggior parte dei controller MIDI e permette di creare la tua mappatura. Non si può garantire la mappatura perfetta di tutti i controller esistenti: se un comando non risponde, usa MAPPA in CONTROLLER.
++24b35f62	Per qualsiasi dubbio, suggerimento o problema, e anche per donazioni (Pix con la chiave e-mail sopra). Ogni aiuto fa crescere il programma.
++62976fcd	Salva analisi, griglie, hot cue, playlist e impostazioni in un file in Documenti. La musica resta dov'è.
++7a277827	Il controller non compare come scheda audio. Controlla il cavo USB (alcuni hub passano solo dati). Se c'è un cavo nella presa cuffie, prova senza: su alcuni controller questo silenzia l'altoparlante interno.
++46ed6c60	Nessun suono dai suoi altoparlanti? Controlla l'interruttore SPEAKERS ON/OFF, la manopola MAIN e che non ci sia un cavo nella presa cuffie.
++eb44c174	MODALITÀ DELL'APP
++b72c4c12	FACILE mostra solo CONSOLLE, LIBRERIA, AUTO DJ, CONTROLLER e IMPOSTAZIONI. COMPLETA mostra anche ONDE, EFFETTI e SAMPLER. Cambiando non si cancella nulla.
++d5d9ae06	USA LA VERSIONE GRATUITA PER ORA
++9af4364a	TORNA ALLA VERSIONE GRATUITA
++879269dc	CONTINUA GRATIS (CON LIMITI)
++96468c5c	AUTO\nGAIN
++4284788a	SPLIT\nCUE
++3de53231	BLOCCO acceso: spegni il BLOCCO (sotto) per saltare o attivare un loop da qui.
++5a4c1638	Striscia colorata in alto nella panoramica = parti del brano (stimate dalla forma d'onda). Segno arancione = punto di uscita suggerito. Linee sottili sull'onda = battiti dell'altro deck.
++306efdde	Non è ancora stato scelto il prossimo brano.
++6c38fd00	Il prossimo brano è bloccato. Sbloccalo in BLOCCA PROSSIMO per cambiarlo.
++88e2e029	Nessun brano in riproduzione da bloccare.
++84aceba3	Tutti i brani sono stati sbloccati per l'AUTO DJ.
++6c0e000a	PREPARA SERATA richiede almeno 4 brani già analizzati (con tempo) e non bloccati. Analizza prima la libreria.
++6b39a4e6	Report DJ Studio
++f4fda5f9	Il dispositivo è al limite. Usa meno deck o effetti insieme, oppure chiudi altre app.
++5edbd662	Il controller non compare come scheda audio. Controlla il cavo USB (alcuni hub passano solo dati) e riprova.
++20b70f11	Prova in cuffia spenta: le cuffie suonano come il suono principale.
++b5885f2b	Prova in cuffia: muovi gli stem, senti solo tu. INVIA AL SUONO lo passa al pubblico.
++fa57c980	Inviato al suono principale.
++b91259b1	Griglia bloccata su questo brano. In MODIFICA GRIGLIA, tocca GRIGLIA BLOCCATA per sbloccare.
++901a4410	Carica un brano per bloccare la griglia.
++65249d66	Il tempo uscirebbe dall'intervallo da 30 a 300 BPM.
++e1b8cbf1	Il cue con loop richiede il tempo rilevato.
++dad0e14b	EG SYNC: impossibile aprire la rete (un'altra app potrebbe usare la porta 20809).
++0fab7a65	Impossibile leggere il brano ricevuto.
++a18d01ff	Stasera l'AUTO DJ non ha ancora fatto nessuna transizione.
++8ed1cb05	Nessun brano nell'elenco.
++855fb567	I segni valgono solo durante la registrazione (pulsante REGISTRA).
++33965586	Cerca
++194f769f	Sblocca la versione completa
++e9b4bec8	Abbonati per usare l'app completa
++64773bc9	Versione gratuita: consolle, AUTO DJ, effetti e controller. Senza stem (separare voce, batteria, basso), senza REGISTRARE il set e senza EG SYNC.
++112ea330	MENSILE
++2405364e	ANNUALE
++81a6d5db	TRIMESTRALE
++740e8e3d	SEMESTRALE
++c57f05b2	Rinnovo automatico.
++b42aebbd	Annulla quando vuoi in Play Store › Pagamenti e abbonamenti › Abbonamenti; annullando prima della fine della prova, non paghi nulla.
++9ae8bee4	Annulla quando vuoi in Play Store › Pagamenti e abbonamenti › Abbonamenti.
++c7902a0e	Abbonati per sbloccare.
++a49abe9c	ho spento il VOCODER (il key-lock torna alla modalità leggera)
++b3f5bcc5	ho spento il MULTIBANDA
++53c22f99	ho portato la latenza su SICURA
++2fef2c09	Puoi riaccenderlo in IMPOSTAZIONI.
++05ec66d4	nessun dispositivo segue
++cf6cb1ec	1 dispositivo segue
++92115f4e	leader fermo
++e7ca1fb3	Vedi il report.
++76946f05	accesso negato (in Google Drive, condividi come "Chiunque abbia il link")
++21d288ce	file non trovato
++089e0d7a	il link apre una pagina, non un file musicale (in Google Drive, condividi come "Chiunque abbia il link")
++237e9dc9	il link apre una pagina, non un file musicale
++b50aec5a	file troppo grande (oltre 400 MB)
++74e81a06	il file scaricato non è MP3, FLAC, WAV, M4A né OGG
++baad092a	il sito ha limitato i download; riprova più tardi
++bbdc82ca	Prova gratuita di {1} giorni.
++3bc16786	Poi {1} al mese, con rinnovo automatico.
++b7ea15c7	Abbonamento mensile di {1}, con rinnovo automatico.
++406f8e47	{1}/mese
++46525c40	{1}/anno
++b82609cb	{1}/anno (risparmi il {2}%)
++c965a2bf	{1} ogni {2} mesi
++3ff7fcf0	{1} GIORNI GRATIS
++85778631	{1} fa parte della versione completa.
++97a6e60f	Dispositivo al limite: {1} perché il suono non si interrompa.
++d44fb7c7	{1} dispositivi seguono
++058a5349	SEGUE {1}
++bb04eb1e	rete {1} ms
++27e06e41	Leader trovato ({1}), in attesa di risposta…
++06a034e3	REGOLAZIONE {1} ms
++595498bc	Scaricamento da {1}…
++11ecb2dc	Scaricamento… {1}% ({2} di {3} MB)
++7e12d0b3	Scaricamento… {1} MB
++3ef64ed5	Scaricato: {1}. Importazione…
++04f59aad	Impossibile scaricare: {1}.
++ea9a1835	Copia {1} di {2}: {3}
++3ecc98a8	Copia di {1} brano/i dal cloud al dispositivo…
++c0ae9f54	{1} brano/i dal cloud non sono stati copiati (niente internet?).
++006286fd	Ricezione di {1} brano/i da un'altra app…
++6155cad2	VALUTA SU PLAY STORE
++0a4018f9	Valuta l'app sul Play Store (il tuo voto aiuta l'app a crescere)
++f0e2f222	IL MIO ABBONAMENTO
++569964bf	VEDI I PIANI
++d4ff02da	Vedi o annulla l'abbonamento sul Play Store
++d2af3372	Vedi i piani della versione completa
++abc862b5	MODALITÀ FACILE
++3d50512d	MODALITÀ COMPLETA
++cb645f33	Modalità facile: solo le schermate essenziali
++0cf154b9	Modalità completa: tutte le schermate, con onde, effetti e sampler
++75244136	MODALITÀ COMPLETA: tutte le schermate visibili.
++dbf82c5a	MODALITÀ FACILE: solo le schermate essenziali. Per onde, effetti e sampler, scegli MODALITÀ COMPLETA in IMPOSTAZIONI › SCHERMO.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -2013,3 +2013,156 @@
+ b4d8aceb	That link doesn't look valid.
+ f7d541c9	Use an https:// link (Android blocks insecure downloads).
+ 762061f3	The app does not download from streaming services or social networks (copyright and Play Store rules). Use a link to a file of yours: Google Drive, Dropbox or a direct MP3, FLAC or WAV link.
++00b6af9f	Sort the AUTO DJ queue so the songs mix better
++16f07608	Build the whole night in the queue, following the PROFESSIONAL NIGHT curve
++3dbb25c6	Block the song that is playing so AUTO DJ never picks it
++18a9ef3d	Save the night summary with the score of each transition
++05c37b79	Unblock all songs blocked for AUTO DJ
++d7552d9b	Lock the next song: AUTO DJ won't change it until it comes in
++0300976d	LISTEN ON HEADPHONES uses the cue output: it only works with separate headphones (controller with headphone output or split mode). On the speaker the cue would play together with the main sound.
++c20dda3e	MIX LENGTH (beats)
++3f122927	How many beats the change from one song to the next lasts: 4 is a quick cut, 128 is a very long blend. Several selected: alternates each song. AUTO: the app chooses.
++5440bace	AUTO DJ on the recommended settings.
++d3b1c095	With several options selected (transition, length, energy), AUTO DJ alternates between them each song. Without key or tempo compatibility, it uses a safe transition (echo) instead of forcing it.
++32e4c5be	Each line is a transition of the set. Tap LENGTH and STYLE to adjust only that one; AUTO lets AUTO DJ decide.
++2c4ab495	FREE follows the current song. PROGRESSIVE warms up to the peak, WAVES rises and breathes, CLOSE winds down to the end of the night; the others keep the floor at the chosen level. Energy chooses the SONGS (it never touches the volume). The ENERGY, PARTY, LOUNGE and PROGRESSIVE modes above have their own curve.
++f17bf382	Mix points: hot cue 7 = where the song COMES IN, hot cue 8 = where it GOES OUT. AUTO DJ respects your points.
++d55813be	MAKE\nSAMPLES
++022180e7	READY\nSOUNDS
++31772ea0	Without a controller you play normally on the screen. To use one: connect it with a USB cable (with an OTG adapter if needed) or Bluetooth, and turn it on. You can unplug and plug it back with the app open: it reconnects by itself, recognizes the model and, if it doesn't know it, guides you step by step.
++dfbc0e99	The app also looks for the map by itself from the name or from the way the controller sends messages. Button with no function: the app asks what it is.
++ab724b32	Connected a controller that's on the list? The app applies the map by itself the first time. If it didn't, search for the model and tap USE. Then adjust what you need in MAP. Didn't find yours? Use TEACH: it works with any MIDI controller.
++9964eb99	MIDI clock on
++910356e5	MIDI clock off
++9266b750	Save the current MIDI map to a file
++c17c1b5b	Load a MIDI map from a file
++f36a2d87	If the controller disconnects with music playing, AUTO DJ takes over so the sound doesn't stop
++00cd3fff	On: when AUTO DJ, SYNC or the screen change volume, pitch or crossfader, the controller fader only takes over again when it passes the current position. That way the music doesn't jump in volume or speed.
++57309a3d	ESSENTIAL WIZARD asks only for what every controller has (play, cue, sync, jog, volumes, tempo, EQ, headphones, crossfader, BROWSE and LOAD). FULL goes through every function. Control yours doesn't have: SKIP.
++ca288b8c	Don't teach this one now
++298451bc	Done! Tap COPY MAP to save it (or send it to me). If some button doesn't respond, tap TEACH on just that one, in the list beside.
++3ee3296a	I don't have its map yet. Tap START and press each control when the app asks: it takes a minute and is saved forever.
++b8834efc	Teach the PAD MODE button and the 4 pads of each deck, step by step
++5483dca6	Use each deck's HEADPHONES button on the DJ LIVE screen to hear the deck in the cue before releasing it. Bluetooth has natural delay: good for listening along, bad for cueing.
++e9a6c657	With your finger on the controller's jog wheel you scratch; without touching, turning adjusts the beat. The DJ2GO2 Touch comes already set up (236 steps per turn). Other controllers: teach "Jog wheel" and "Jog touch".
++1fea1b71	The REPORT gathers everything (sound, controller, buttons with no function, errors and crashes) and saves it in Download. Send it to whoever looks after the app.
++edd5f1b6	Cancel: don't add to the queue
++a34dc1d7	Applies only to the songs showing now (search and filters count). There is no undo.
++0773dd91	TEMPO ÷2 (fixes double)
++3c09ea81	Free version: tap to see the full version plans
++eae7fa85	Mark this point of the recording (kept in a list of marks saved with the set)
++2e6c68b9	Measure again the sound delay reported by Android
++f2063dfb	The quality test plays 6 s: 100 Hz (bass), 1 kHz (mid), 10 kHz (treble, a thin whistle), then 1 kHz on the left side only and on the right only. All at the same volume. If the treble comes out much weaker than the mid, the muffled sound comes from the device, the cable or the phone volume, not from the app. If the bass or treble disappears, the output is cutting. If one side is missing, the cable or the output is reversed or faulty.
++a16a1755	The test tones prove each output goes to the right place: the main one must not come out in the headphones, and the headphone one must not come out of the speakers. Needs separate cue headphones (split mode or 4 channels).
++8fa0f95f	Sound comes out of the main output chosen above. If you hear nothing, check the phone volume, the cable or Bluetooth, and the OUTPUT MODE.
++06f80f3d	See the getting-started tutorial again
++2a46b2b9	Spleeter, by Deezer: a neural network that separates vocals, drums, bass and melody with more quality than the standard separator. It runs on the phone itself. The model (about 80 MB) is downloaded once over the internet and stays saved. It applies to the next songs you load; long songs take longer to be ready.
++35e8bcf2	±8 to ±16: fine adjustment for mixing. ±25 and ±50: effects and very different genres. WIDE: from stopped up to double speed. On the deck, tap the label above the fader to change only that deck.
++7abb6729	With the song stopped, turning the platter searches for the exact point. Playing: the middle of the disc scratches (with VINYL) and the edge speeds up or slows down the beat.
++a0ef9712	Platter modes (PLATTER button on each deck): SEARCH, GRID, LOOP out/in, FX and LIST. BACKSPIN: spin the platter quickly backwards and let go. Controller jog: calibrate, encoding and SEARCH are in the CONTROLLER tab.
++2c556182	On: the stopped deck is aligned to the whole bar (it may move up to 2 beats forward or back before playing). With the deck already playing, SYNC aligns only the beat, with no jump.
++69152ef4	Mashups, medleys and live recordings change speed. The app measures the tempo along the song and, when on, switches the grid of each section at the right moment (SYNC, loops, jumps and AUTO DJ follow the section). The deck shows VARIABLE TEMPO. If you fix the grid by hand (TAP, ÷2, ×2, 1 HERE), your fix wins and the smart grid leaves that song alone.
++11791cfc	6 designs. RGB: the character of each section. 3 BANDS: kick, vocals and cymbals separated (good for finding the break and the drop). OUTLINE: clean look. BARS: blocks, easy to read from afar. PEAK+RMS: shows where the song really has power. ONE SIDE: bigger peaks, great on a small screen.
++4ecb5bb0	Automatic cues: when you load a song without cues, hot cues 1–4 mark where it starts, where the beat comes in, the drop and the exit. Silence protection: if the song reaches the end and the other deck is stopped, the last bar loops in time until you release it.
++0eb4d9fa	No AI separation is perfect: a little always remains. STRONG removes more of what remains (and may thin the rest); SOFT preserves the original sound.
++41ea109d	A macro runs several actions at once, in the order you choose them (e.g. ECHO OUT A + PLAY B). To use it on a controller, teach the button in CONTROLLER › MAP (MACRO 1, 2 or 3).
++43bf5dee	HELP IMPROVE AUTO DJ AND THE BEAT: load the songs that mixed badly and tap the button. It saves a 60 s clip of each deck (mono, only on the device) in Download/Edgard Guarda DJ Studio. Attach the files together with the diagnostic report.
++8a8ac514	The app has no account, ads or trackers and doesn't send your music, recordings or settings to anyone. The microphone is only used if you turn on the MIC input. The internet is only used when you ask (downloading the AI models, DOWNLOAD FROM LINK, copying music from the cloud), to check for updates and for the subscription through Google Play. EG SYNC only talks to devices on your Wi-Fi network and sends only tempo and beat, never the sound.
++51a7f8e3	Oboe (Google), AndroidX, Jetpack Compose and Play App Update: Apache License 2.0. ONNX Runtime (Microsoft): MIT. dr_libs (David Reid): public domain / MIT-0. AI models downloaded on request: Spleeter (Deezer, MIT) and Beat This! (MIT). Numark, Pioneer DJ, Denon and other brands belong to their owners and appear only to say which equipment the app talks to; no affiliation with them.
++420279e8	This is a DJ app that works with most MIDI controllers and lets you create your own mapping. Perfect mapping of every existing controller can't be guaranteed: if a control doesn't respond, use MAP in CONTROLLER.
++24b35f62	For any question, suggestion or problem, and also for donations (Pix with the e-mail key above). All help keeps the program evolving.
++62976fcd	Saves analyses, grids, hot cues, playlists and settings in a file in Documents. The music stays where it is.
++7a277827	The controller doesn't show up as a sound card. Check the USB cable (some hubs only pass data). If it has a cable in the headphone jack, test without it: on some controllers this mutes the built-in speaker.
++46ed6c60	No sound from its speakers? Check the SPEAKERS ON/OFF switch, the MAIN knob and that there's no cable in the headphone jack.
++eb44c174	APP MODE
++b72c4c12	EASY shows only DECK, LIBRARY, AUTO DJ, CONTROLLER and SETTINGS. FULL also shows WAVES, EFFECTS and SAMPLERS. Nothing is deleted when switching.
++d5d9ae06	USE THE FREE VERSION FOR NOW
++9af4364a	BACK TO THE FREE VERSION
++879269dc	CONTINUE FREE (WITH LIMITS)
++96468c5c	AUTO\nGAIN
++4284788a	SPLIT\nCUE
++3de53231	LOCK on: turn the LOCK off (below) to skip or start a loop from here.
++5a4c1638	Colored strip at the top of the overview = parts of the song (estimated from the waveform). Orange mark = suggested exit point. Thin lines on the wave = beats of the other deck.
++306efdde	No next song chosen yet.
++6c38fd00	The next song is locked. Unlock it in LOCK NEXT to change it.
++88e2e029	No song playing to block.
++84aceba3	All songs were unblocked for AUTO DJ.
++6c0e000a	BUILD NIGHT needs at least 4 songs already analyzed (with tempo) and not blocked. Analyze the library first.
++6b39a4e6	DJ Studio report
++f4fda5f9	The device is at its limit. Use fewer decks or effects at the same time, or close other apps.
++5edbd662	The controller doesn't show up as a sound card. Check the USB cable (some hubs only pass data) and try again.
++20b70f11	Headphone rehearsal off: the headphones play the same as the main sound.
++b5885f2b	Rehearsing on headphones: play with the stems, only you hear it. SEND TO SOUND passes it to the audience.
++fa57c980	Sent to the main sound.
++b91259b1	Grid locked on this song. In EDIT GRID, tap GRID LOCKED to unlock.
++901a4410	Load a song to lock the grid.
++65249d66	The tempo would go outside the 30 to 300 BPM range.
++e1b8cbf1	Cue with loop needs the detected tempo.
++dad0e14b	EG SYNC: couldn't open the network (another app may be using port 20809).
++0fab7a65	Couldn't read the received song.
++a18d01ff	AUTO DJ hasn't made any transition tonight yet.
++8ed1cb05	No songs in the list.
++855fb567	Marks only work during recording (RECORD button).
++33965586	Search
++194f769f	Unlock the full version
++e9b4bec8	Subscribe to use the full app
++64773bc9	Free version: decks, AUTO DJ, effects and controller. No stems (separating vocals, drums, bass), no RECORDING the set and no EG SYNC.
++112ea330	MONTHLY
++2405364e	YEARLY
++81a6d5db	QUARTERLY
++740e8e3d	SIX-MONTH
++c57f05b2	Automatic renewal.
++b42aebbd	Cancel anytime in Play Store › Payments & subscriptions › Subscriptions; if you cancel before the trial ends, nothing is charged.
++9ae8bee4	Cancel anytime in Play Store › Payments & subscriptions › Subscriptions.
++c7902a0e	Subscribe to unlock.
++a49abe9c	I turned off the VOCODER (key lock goes back to the light mode)
++b3f5bcc5	I turned off the MULTIBAND
++53c22f99	I set the latency to SAFE
++2fef2c09	You can turn it back on in SETTINGS.
++05ec66d4	no device following
++cf6cb1ec	1 device following
++92115f4e	leader stopped
++e7ca1fb3	See the report.
++76946f05	access denied (in Google Drive, share as "Anyone with the link")
++21d288ce	file not found
++089e0d7a	the link opens a page, not a music file (in Google Drive, share as "Anyone with the link")
++237e9dc9	the link opens a page, not a music file
++b50aec5a	file too big (over 400 MB)
++74e81a06	the downloaded file is not MP3, FLAC, WAV, M4A or OGG
++baad092a	the site limited downloads; try later
++bbdc82ca	Free trial for {1} days.
++3bc16786	Then {1} per month, renewing automatically.
++b7ea15c7	Monthly subscription of {1}, renewing automatically.
++406f8e47	{1}/month
++46525c40	{1}/year
++b82609cb	{1}/year (save {2}%)
++c965a2bf	{1} every {2} months
++3ff7fcf0	{1} DAYS FREE
++85778631	{1} is part of the full version.
++97a6e60f	Device at its limit: {1} so the sound doesn't fail.
++d44fb7c7	{1} devices following
++058a5349	FOLLOWING {1}
++bb04eb1e	network {1} ms
++27e06e41	Leader found ({1}), waiting for a reply…
++06a034e3	OFFSET {1} ms
++595498bc	Downloading from {1}…
++11ecb2dc	Downloading… {1}% ({2} of {3} MB)
++7e12d0b3	Downloading… {1} MB
++3ef64ed5	Downloaded: {1}. Importing…
++04f59aad	Couldn't download: {1}.
++ea9a1835	Copying {1} of {2}: {3}
++3ecc98a8	Copying {1} song(s) from the cloud to the device…
++c0ae9f54	{1} song(s) from the cloud weren't copied (no internet?).
++006286fd	Receiving {1} song(s) from another app…
++6155cad2	RATE ON PLAY STORE
++0a4018f9	Rate the app on the Play Store (your rating helps the app grow)
++f0e2f222	MY SUBSCRIPTION
++569964bf	SEE PLANS
++d4ff02da	See or cancel the subscription on the Play Store
++d2af3372	See the full version plans
++abc862b5	EASY MODE
++3d50512d	FULL MODE
++cb645f33	Easy mode: only the essential screens
++0cf154b9	Full mode: all screens, with waves, effects and samplers
++75244136	FULL MODE: all screens visible.
++dbf82c5a	EASY MODE: only the essential screens. For waves, effects and samplers, choose FULL MODE in SETTINGS › DISPLAY.
+diff --git a/app/src/main/assets/i18n/templates.tsv b/app/src/main/assets/i18n/templates.tsv
+--- a/app/src/main/assets/i18n/templates.tsv
++++ b/app/src/main/assets/i18n/templates.tsv
+@@ -419,3 +419,27 @@
+ {}: toca em seguida (posição {} de {}).
+ {}: depois da última da fila (posição {} de {}).
+ {}: na melhor posição para mixar (posição {} de {}).
++Teste grátis por {} dias.
++Depois, {} por mês, com renovação automática.
++Assinatura mensal de {}, com renovação automática.
++{}/mês
++{}/ano
++{}/ano (economize {}%)
++{} a cada {} meses
++{} DIAS GRÁTIS
++{} é da versão completa.
++Aparelho no limite: {} para o som não falhar.
++{} aparelhos seguindo
++SEGUINDO {}
++rede {} ms
++Líder encontrado ({}), esperando resposta…
++AJUSTE {} ms
++Baixando de {}…
++Baixando… {}% ({} de {} MB)
++Baixando… {} MB
++Baixou: {}. Importando…
++Não deu para baixar: {}.
++Copiando {} de {}: {}
++Copiando {} música(s) da nuvem para o aparelho…
++{} música(s) da nuvem não copiaram (sem internet?).
++Recebendo {} música(s) de outro app…
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -2013,3 +2013,156 @@
+ b4d8aceb	このリンクは無効のようです。
+ f7d541c9	https:// のリンクを使ってください（Android は安全でないダウンロードをブロックします）。
+ 762061f3	ストリーミングサービスや SNS からはダウンロードしません（著作権と Play ストアの規約）。自分のファイルのリンクを使ってください：Google ドライブ、Dropbox、または MP3・FLAC・WAV の直接リンク。
++00b6af9f	曲がうまくミックスされるよう AUTO DJ のキューを並べ替える
++16f07608	「プロの夜」カーブに沿って一晩分をキューに組む
++3dbb25c6	再生中の曲をブロックして AUTO DJ が選ばないようにする
++18a9ef3d	各トランジションの点数付きで夜のまとめを保存
++05c37b79	AUTO DJ 用にブロックした曲をすべて解除
++d7552d9b	次の曲を固定：入るまで AUTO DJ は変更しません
++0300976d	「ヘッドホンで聴く」はキュー出力を使います。独立したヘッドホン（ヘッドホン出力付きコントローラーまたは分割モード）でのみ機能します。スピーカーではキュー音がメインと一緒に出てしまいます。
++c20dda3e	ミックスの長さ（拍）
++3f122927	次の曲への切り替えに何拍かけるか：4 は素早いカット、128 はとても長いブレンド。複数選択：曲ごとに交互。AUTO：アプリが選択。
++5440bace	AUTO DJ を推奨設定にしました。
++d3b1c095	複数のオプション（トランジション、長さ、エネルギー）を選ぶと、AUTO DJ は曲ごとに切り替えます。キーやテンポが合わないときは無理をせず安全なトランジション（エコー）を使います。
++32e4c5be	各行はセットのトランジションです。長さとスタイルをタップするとその行だけ調整できます。AUTO は AUTO DJ に任せます。
++2c4ab495	「フリー」は現在の曲に合わせます。「プログレッシブ」はピークまで盛り上げ、「ウェーブ」は上下に呼吸し、「クローズ」は夜の終わりへ下げます。その他は選んだレベルでフロアを保ちます。エネルギーは曲を選ぶもので、音量は変えません。上のエネルギー、パーティー、ラウンジ、プログレッシブの各モードには独自のカーブがあります。
++f17bf382	ミックスポイント：ホットキュー 7 = 曲が入る位置、ホットキュー 8 = 抜ける位置。AUTO DJ はあなたのポイントを守ります。
++d55813be	サンプル\n作成
++022180e7	プリセット\nサウンド
++31772ea0	コントローラーがなくても画面で普通にプレイできます。使うには USB ケーブル（必要なら OTG アダプター）か Bluetooth で接続し、電源を入れます。アプリを開いたまま抜き差しできます。自動で再接続し、機種を認識し、知らない機種なら一歩ずつ案内します。
++dfbc0e99	アプリは名前やコントローラーのメッセージの送り方からマップを自動で探します。機能のないボタンは、アプリが何のボタンか尋ねます。
++ab724b32	リストにあるコントローラーを接続しましたか？初回はアプリが自動でマップを適用します。適用されなければ機種を検索して「使う」をタップ。その後「マッピング」で必要な所を調整します。見つからない場合は「教える」を使えば、どの MIDI コントローラーでも使えます。
++9964eb99	MIDI クロック オン
++910356e5	MIDI クロック オフ
++9266b750	現在の MIDI マップをファイルに保存
++c17c1b5b	ファイルから MIDI マップを読み込む
++f36a2d87	再生中にコントローラーが外れたら、音が止まらないよう AUTO DJ が引き継ぎます
++00cd3fff	オン：AUTO DJ、SYNC、画面で音量・ピッチ・クロスフェーダーが変わった後、コントローラーのフェーダーは現在位置を通過したときにだけ再び操作を引き継ぎます。音量や速度が急に飛びません。
++57309a3d	「基本ウィザード」はどのコントローラーにもある操作（再生、キュー、シンク、ジョグ、音量、テンポ、EQ、ヘッドホン、クロスフェーダー、BROWSE、LOAD）だけを尋ねます。「完全」はすべての機能を順に。持っていない操作は「スキップ」。
++ca288b8c	今はこれを教えない
++298451bc	完了！「マップをコピー」をタップして保存（または送信）。反応しないボタンがあれば、横のリストでそのボタンだけ「教える」をタップ。
++3ee3296a	まだこの機種のマップがありません。「開始」をタップし、アプリの指示に従って各操作を押してください。1分ほどで終わり、ずっと保存されます。
++b8834efc	PAD MODE ボタンと各デッキの 4 つのパッドを一歩ずつ教える
++5483dca6	DJ LIVE 画面で各デッキの「ヘッドホン」ボタンを使うと、出す前にキューで試聴できます。Bluetooth には遅延があるので、一緒に聴くには良いですがキューには向きません。
++e9a6c657	コントローラーのジョグに指を置くとスクラッチ、触れずに回すとビートを調整します。DJ2GO2 Touch は設定済み（1回転236ステップ）。他のコントローラーは「ジョグホイール」と「ジョグタッチ」を教えてください。
++1fea1b71	「レポート」はすべて（音、コントローラー、機能のないボタン、エラー、強制終了）をまとめて Download に保存します。アプリの担当者に送ってください。
++edd5f1b6	キャンセル：キューに追加しない
++a34dc1d7	今表示されている曲だけに適用されます（検索とフィルターも含む）。元に戻せません。
++0773dd91	テンポ ÷2（倍の誤りを修正）
++3c09ea81	無料版：タップすると完全版のプランを表示
++eae7fa85	録音のこの位置をマーク（セットと一緒に保存されるマーク一覧に残ります）
++2e6c68b9	Android が報告する音の遅延をもう一度測る
++f2063dfb	品質テストは 6 秒鳴ります：100 Hz（低音）、1 kHz（中音）、10 kHz（高音、細い笛の音）、その後 1 kHz を左だけ、右だけ。すべて同じ音量です。高音が中音よりかなり弱ければ、こもりの原因は端末・ケーブル・スマホの音量で、アプリではありません。低音や高音が消えるなら出力がカットしています。片側が鳴らなければ、ケーブルか出力が逆または故障しています。
++a16a1755	テストトーンで各出力が正しい場所に行くか確認できます。メインの音はヘッドホンから、ヘッドホンの音はスピーカーから出てはいけません。独立したキュー用ヘッドホン（分割モードまたは4チャンネル）が必要です。
++8fa0f95f	音は上で選んだメイン出力から出ます。聞こえなければスマホの音量、ケーブルまたは Bluetooth、「出力モード」を確認してください。
++06f80f3d	はじめてのチュートリアルをもう一度見る
++2a46b2b9	Deezer の Spleeter：ボーカル、ドラム、ベース、メロディーを通常の分離より高品質に分けるニューラルネットワーク。スマホ上で動作します。モデル（約 80 MB）は一度だけネットからダウンロードして保存されます。次に読み込む曲から有効で、長い曲は準備に時間がかかります。
++35e8bcf2	±8〜±16：ミックス用の微調整。±25 と ±50：エフェクトや大きく違うジャンル向け。WIDE：停止から倍速まで。デッキではフェーダー上のラベルをタップするとそのデッキだけ変更できます。
++7abb6729	曲が止まっているときはプラッターを回すと正確な位置を探せます。再生中は、ディスクの中央でスクラッチ（VINYL 時）、縁でビートを速めたり遅らせたりします。
++a0ef9712	プラッターのモード（各デッキの PLATTER ボタン）：サーチ、グリッド、ループ アウト/イン、FX、リスト。BACKSPIN：プラッターを素早く逆回転させて離す。コントローラーのジョグの調整、エンコード、サーチは「コントローラー」タブにあります。
++2c556182	オン：停止中のデッキは小節単位で揃えます（再生前に最大2拍前後に動くことがあります）。再生中のデッキでは SYNC は拍だけを揃え、ジャンプしません。
++69152ef4	マッシュアップ、メドレー、ライブ録音は速度が変わります。アプリは曲全体のテンポを測り、オンのときは区間ごとのグリッドを適切なタイミングで切り替えます（SYNC、ループ、ジャンプ、AUTO DJ も区間に従います）。デッキには「可変テンポ」と表示。手動でグリッドを直した場合（TAP、÷2、×2、1 ここ）はあなたの修正が優先され、スマートグリッドはその曲に触れません。
++11791cfc	6種類のデザイン。RGB：区間ごとの性格。3バンド：キック、ボーカル、シンバルを分けて表示（ブレイクやドロップを探しやすい）。輪郭：すっきり。バー：ブロック表示で遠くから読みやすい。ピーク+RMS：曲が本当に力強い所を表示。片側：ピークが大きく、小さい画面に最適。
++4ecb5bb0	自動キュー：キューのない曲を読み込むと、ホットキュー 1〜4 が曲の始まり、ビートの入り、ドロップ、出口を示します。無音防止：曲が終わりに達し、もう一方のデッキが止まっていれば、最後の小節がテンポどおりループし続けます（解除するまで）。
++0eb4d9fa	AI の分離は完璧ではなく、少しは必ず残ります。「強」は残りをより多く消します（他の音が細くなることも）。「弱」は元の音を保ちます。
++41ea109d	マクロは複数の操作を選んだ順に一度に実行します（例：エコーアウト A + 再生 B）。コントローラーで使うには「コントローラー › マッピング」でボタンを教えます（マクロ 1、2、3）。
++43bf5dee	AUTO DJ とビートの改善に協力：うまくミックスされなかった曲を読み込んでボタンをタップ。各デッキの 60 秒の断片（モノラル、端末内のみ）を Download/Edgard Guarda DJ Studio に保存します。診断レポートと一緒にファイルを添付してください。
++8a8ac514	このアプリにはアカウント、広告、トラッカーがなく、あなたの音楽・録音・設定を誰にも送りません。マイクは MIC 入力をオンにしたときだけ使います。インターネットはあなたが頼んだとき（AI モデルのダウンロード、リンクからダウンロード、クラウドから音楽をコピー）と、更新の確認、Google Play での定期購入にだけ使います。EG SYNC は同じ Wi-Fi の端末とだけ通信し、テンポとビートだけを送り、音は送りません。
++51a7f8e3	Oboe（Google）、AndroidX、Jetpack Compose、Play App Update：Apache License 2.0。ONNX Runtime（Microsoft）：MIT。dr_libs（David Reid）：パブリックドメイン / MIT-0。要求時にダウンロードする AI モデル：Spleeter（Deezer、MIT）、Beat This!（MIT）。Numark、Pioneer DJ、Denon などのブランドは各所有者のもので、アプリが対応する機器を示すためにだけ表示しています。提携関係はありません。
++420279e8	これはほとんどの MIDI コントローラーで動作し、独自のマッピングも作れる DJ アプリです。すべてのコントローラーの完璧なマッピングは保証できません。反応しない操作があれば「コントローラー」の「マッピング」を使ってください。
++24b35f62	質問、提案、問題、寄付（上のメールキーで Pix）があればご連絡ください。すべての支援がプログラムの進化につながります。
++62976fcd	分析、グリッド、ホットキュー、プレイリスト、設定をドキュメント内のファイルに保存します。音楽ファイルはそのままです。
++7a277827	コントローラーがサウンドカードとして表示されません。USB ケーブルを確認してください（データしか通さないハブもあります）。ヘッドホン端子にケーブルが挿さっていれば外して試してください。機種によっては内蔵スピーカーが消音されます。
++46ed6c60	内蔵スピーカーから音が出ない？SPEAKERS ON/OFF スイッチ、MAIN つまみ、ヘッドホン端子にケーブルがないかを確認してください。
++eb44c174	アプリのモード
++b72c4c12	「かんたん」はミキサー、ライブラリ、AUTO DJ、コントローラー、設定だけを表示。「完全」は波形、エフェクト、サンプラーも表示します。切り替えても何も消えません。
++d5d9ae06	今は無料版を使う
++9af4364a	無料版に戻る
++879269dc	無料で続ける（制限あり）
++96468c5c	オート\nゲイン
++4284788a	スプリット\nキュー
++3de53231	ロック中：ここからスキップやループをするには、下のロックをオフにしてください。
++5a4c1638	全体表示上部のカラー帯 = 曲のパート（波形から推定）。オレンジの印 = おすすめの抜けポイント。波形上の細い線 = もう一方のデッキのビート。
++306efdde	まだ次の曲が選ばれていません。
++6c38fd00	次の曲は固定されています。変更するには「次を固定」で解除してください。
++88e2e029	ブロックできる再生中の曲がありません。
++84aceba3	すべての曲の AUTO DJ ブロックを解除しました。
++6c0e000a	「夜を組む」には、分析済み（テンポあり）でブロックされていない曲が 4 曲以上必要です。先にライブラリを分析してください。
++6b39a4e6	DJ Studio レポート
++f4fda5f9	端末が限界です。同時に使うデッキやエフェクトを減らすか、他のアプリを閉じてください。
++5edbd662	コントローラーがサウンドカードとして表示されません。USB ケーブルを確認して（データしか通さないハブもあります）もう一度試してください。
++20b70f11	ヘッドホンでのリハーサルはオフ：ヘッドホンはメインと同じ音を流します。
++b5885f2b	ヘッドホンでリハーサル中：ステムを操作しても聞こえるのはあなただけ。「サウンドに送る」で観客に流れます。
++fa57c980	メインサウンドに送りました。
++b91259b1	この曲のグリッドはロックされています。「グリッド編集」で「グリッドロック」をタップすると解除できます。
++901a4410	グリッドをロックするには曲を読み込んでください。
++65249d66	テンポが 30〜300 BPM の範囲を超えてしまいます。
++e1b8cbf1	ループ付きキューには検出済みのテンポが必要です。
++dad0e14b	EG SYNC：ネットワークを開けませんでした（他のアプリがポート 20809 を使っている可能性があります）。
++0fab7a65	受け取った曲を読み込めませんでした。
++a18d01ff	今夜はまだ AUTO DJ のトランジションがありません。
++8ed1cb05	リストに曲がありません。
++855fb567	マークは録音中だけ使えます（録音ボタン）。
++33965586	検索
++194f769f	完全版をアンロック
++e9b4bec8	定期購入でアプリのすべてを使う
++64773bc9	無料版：ミキサー、AUTO DJ、エフェクト、コントローラー。ステム（ボーカル・ドラム・ベースの分離）、セットの録音、EG SYNC はありません。
++112ea330	月額
++2405364e	年額
++81a6d5db	3か月
++740e8e3d	6か月
++c57f05b2	自動更新。
++b42aebbd	Play ストア › お支払いと定期購入 › 定期購入 でいつでも解約できます。トライアル終了前に解約すれば料金はかかりません。
++9ae8bee4	Play ストア › お支払いと定期購入 › 定期購入 でいつでも解約できます。
++c7902a0e	定期購入でアンロックできます。
++a49abe9c	ボコーダーをオフにしました（キーロックは軽いモードに戻ります）
++b3f5bcc5	マルチバンドをオフにしました
++53c22f99	レイテンシーを「安全」にしました
++2fef2c09	「設定」で再びオンにできます。
++05ec66d4	フォロー中の端末なし
++cf6cb1ec	1台がフォロー中
++92115f4e	リーダー停止中
++e7ca1fb3	レポートを見てください。
++76946f05	アクセスが拒否されました（Google ドライブで「リンクを知っている全員」で共有してください）
++21d288ce	ファイルが見つかりません
++089e0d7a	リンク先はページで、音楽ファイルではありません（Google ドライブで「リンクを知っている全員」で共有してください）
++237e9dc9	リンク先はページで、音楽ファイルではありません
++b50aec5a	ファイルが大きすぎます（400 MB 超）
++74e81a06	ダウンロードしたファイルは MP3・FLAC・WAV・M4A・OGG ではありません
++baad092a	サイトがダウンロードを制限しました。後でもう一度試してください
++bbdc82ca	{1}日間の無料トライアル。
++3bc16786	その後は月額 {1}、自動更新。
++b7ea15c7	月額 {1} の定期購入、自動更新。
++406f8e47	{1}/月
++46525c40	{1}/年
++b82609cb	{1}/年（{2}% お得）
++c965a2bf	{2}か月ごとに {1}
++3ff7fcf0	{1}日間無料
++85778631	{1} は完全版の機能です。
++97a6e60f	端末が限界です：音が途切れないよう{1}。
++d44fb7c7	{1}台がフォロー中
++058a5349	{1} をフォロー中
++bb04eb1e	ネットワーク {1} ms
++27e06e41	リーダーを発見（{1}）、応答待ち…
++06a034e3	調整 {1} ms
++595498bc	{1} からダウンロード中…
++11ecb2dc	ダウンロード中… {1}%（{2}/{3} MB）
++7e12d0b3	ダウンロード中… {1} MB
++3ef64ed5	ダウンロード完了：{1}。読み込み中…
++04f59aad	ダウンロードできませんでした：{1}。
++ea9a1835	コピー中 {1}/{2}：{3}
++3ecc98a8	クラウドから {1} 曲を端末にコピー中…
++c0ae9f54	クラウドの {1} 曲をコピーできませんでした（ネット未接続？）。
++006286fd	他のアプリから {1} 曲を受信中…
++6155cad2	PLAY ストアで評価
++0a4018f9	Play ストアでアプリを評価（評価はアプリの成長に役立ちます）
++f0e2f222	マイ定期購入
++569964bf	プランを見る
++d4ff02da	Play ストアで定期購入を確認・解約
++d2af3372	完全版のプランを見る
++abc862b5	かんたんモード
++3d50512d	完全モード
++cb645f33	かんたんモード：必要な画面だけ
++0cf154b9	完全モード：波形、エフェクト、サンプラーを含むすべての画面
++75244136	完全モード：すべての画面を表示。
++dbf82c5a	かんたんモード：必要な画面だけ。波形、エフェクト、サンプラーは「設定 › 表示」で完全モードを選んでください。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -2013,3 +2013,156 @@
+ b4d8aceb	Ce lien ne semble pas valide.
+ f7d541c9	Utilisez un lien https:// (Android bloque les téléchargements non sécurisés).
+ 762061f3	L'appli ne télécharge pas depuis les services de streaming ni les réseaux sociaux (droits d'auteur et règles du Play Store). Utilisez le lien d'un de vos fichiers : Google Drive, Dropbox ou lien direct MP3, FLAC ou WAV.
++00b6af9f	Trier la file de l'AUTO DJ pour que les morceaux se mixent mieux
++16f07608	Construire toute la soirée dans la file, selon la courbe SOIRÉE PRO
++3dbb25c6	Bloquer le morceau en cours pour que l'AUTO DJ ne le choisisse jamais
++18a9ef3d	Enregistrer le résumé de la soirée avec la note de chaque transition
++05c37b79	Débloquer tous les morceaux bloqués pour l'AUTO DJ
++d7552d9b	Verrouiller le prochain morceau : l'AUTO DJ ne le change plus jusqu'à son entrée
++0300976d	ÉCOUTER AU CASQUE utilise la pré-écoute : ne fonctionne qu'avec un casque séparé (contrôleur avec sortie casque ou mode divisé). Sur le haut-parleur, la pré-écoute sortirait avec le son principal.
++c20dda3e	DURÉE DU MIX (temps)
++3f122927	Combien de temps dure le passage d'un morceau à l'autre : 4 est une coupe rapide, 128 un fondu très long. Plusieurs cochées : alterne à chaque morceau. AUTO : l'appli choisit.
++5440bace	AUTO DJ en configuration recommandée.
++d3b1c095	Avec plusieurs options cochées (transition, durée, énergie), l'AUTO DJ alterne entre elles à chaque morceau. Sans compatibilité de tonalité ou de tempo, il utilise une transition sûre (écho) au lieu de forcer.
++32e4c5be	Chaque ligne est une transition du set. Touchez DURÉE et STYLE pour ajuster seulement celle-ci ; AUTO laisse l'AUTO DJ décider.
++2c4ab495	LIBRE suit le morceau en cours. PROGRESSIF chauffe jusqu'au pic, VAGUES monte et respire, FIN redescend vers la fin de la soirée ; les autres gardent la piste au niveau choisi. L'énergie choisit les MORCEAUX (elle ne touche jamais au volume). Les modes ÉNERGIE, FÊTE, LOUNGE et PROGRESSIF ci-dessus ont leur propre courbe.
++f17bf382	Points de mix : hot cue 7 = où le morceau ENTRE, hot cue 8 = où il SORT. L'AUTO DJ respecte vos points.
++d55813be	CRÉER\nSAMPLES
++022180e7	SONS\nPRÊTS
++31772ea0	Sans contrôleur, vous jouez normalement à l'écran. Pour en utiliser un : branchez-le en USB (avec un adaptateur OTG si besoin) ou en Bluetooth, et allumez-le. Vous pouvez le débrancher et le rebrancher appli ouverte : elle se reconnecte seule, reconnaît le modèle et, si elle ne le connaît pas, vous guide pas à pas.
++dfbc0e99	L'appli cherche aussi le mappage seule, par le nom ou par la façon dont le contrôleur envoie ses messages. Bouton sans fonction : l'appli demande ce que c'est.
++ab724b32	Vous avez branché un contrôleur de la liste ? L'appli applique le mappage seule la première fois. Sinon, cherchez le modèle et touchez UTILISER. Ensuite, ajustez ce qu'il faut dans MAPPER. Vous ne trouvez pas le vôtre ? Utilisez APPRENDRE : ça marche avec n'importe quel contrôleur MIDI.
++9964eb99	Horloge MIDI activée
++910356e5	Horloge MIDI désactivée
++9266b750	Enregistrer le mappage MIDI actuel dans un fichier
++c17c1b5b	Charger un mappage MIDI depuis un fichier
++f36a2d87	Si le contrôleur se déconnecte pendant la lecture, l'AUTO DJ prend le relais pour que le son ne s'arrête pas
++00cd3fff	Activé : quand l'AUTO DJ, le SYNC ou l'écran changent le volume, le pitch ou le crossfader, le fader du contrôleur ne reprend la main qu'en repassant par la position actuelle. Ainsi la musique ne saute ni en volume ni en vitesse.
++57309a3d	L'ASSISTANT ESSENTIEL ne demande que ce que tout contrôleur possède (play, cue, sync, jog, volumes, tempo, EQ, casque, crossfader, BROWSE et LOAD). Le COMPLET passe par toutes les fonctions. Commande que le vôtre n'a pas : PASSER.
++ca288b8c	Ne pas apprendre celui-ci maintenant
++298451bc	Terminé ! Touchez COPIER LE MAPPAGE pour le garder (ou me l'envoyer). Si un bouton ne répond pas, touchez APPRENDRE seulement sur lui, dans la liste à côté.
++3ee3296a	Je n'ai pas encore son mappage. Touchez COMMENCER et appuyez sur chaque commande quand l'appli le demande : ça prend une minute et c'est gardé pour toujours.
++b8834efc	Apprendre le bouton PAD MODE et les 4 pads de chaque platine, pas à pas
++5483dca6	Utilisez le bouton CASQUE de chaque platine sur l'écran DJ LIVE pour écouter la platine en pré-écoute avant de la lancer. Le Bluetooth a un retard naturel : bien pour écouter ensemble, mauvais pour la pré-écoute.
++e9a6c657	Le doigt sur le jog du contrôleur, vous scratchez ; sans toucher, tourner ajuste le temps. Le DJ2GO2 Touch est déjà configuré (236 pas par tour). Autres contrôleurs : apprenez « Jog wheel » et « Toucher du jog ».
++1fea1b71	Le RAPPORT rassemble tout (son, contrôleur, boutons sans fonction, erreurs et plantages) et l'enregistre dans Download. Envoyez-le à la personne qui s'occupe de l'appli.
++edd5f1b6	Annuler : ne pas ajouter à la file
++a34dc1d7	Ne s'applique qu'aux morceaux affichés maintenant (recherche et filtres comptent). Pas d'annulation.
++0773dd91	TEMPO ÷2 (corrige le double)
++3c09ea81	Version gratuite : touchez pour voir les formules de la version complète
++eae7fa85	Marquer ce point de l'enregistrement (gardé dans une liste de repères enregistrée avec le set)
++2e6c68b9	Mesurer à nouveau le retard du son indiqué par Android
++f2063dfb	Le test de qualité joue 6 s : 100 Hz (grave), 1 kHz (médium), 10 kHz (aigu, un sifflement fin), puis 1 kHz seulement à gauche et seulement à droite. Tout au même volume. Si l'aigu sort bien plus faible que le médium, le son étouffé vient de l'appareil, du câble ou du volume du téléphone, pas de l'appli. Si le grave ou l'aigu disparaît, la sortie coupe. S'il manque un côté, le câble ou la sortie est inversé ou défectueux.
++a16a1755	Les sons de test prouvent que chaque sortie va au bon endroit : celui de la principale ne doit pas sortir au casque, et celui du casque ne doit pas sortir des enceintes. Nécessite un casque de pré-écoute séparé (mode divisé ou 4 canaux).
++8fa0f95f	Le son sort par la sortie principale choisie ci-dessus. Si vous n'entendez rien, vérifiez le volume du téléphone, le câble ou le Bluetooth et le MODE DE SORTIE.
++06f80f3d	Revoir le tutoriel de prise en main
++2a46b2b9	Spleeter, de Deezer : réseau de neurones qui sépare voix, batterie, basse et mélodie avec une meilleure qualité que le séparateur standard. Il tourne sur le téléphone. Le modèle (environ 80 Mo) est téléchargé une fois et reste enregistré. Il s'applique aux prochains morceaux chargés ; les longs morceaux mettent plus de temps à être prêts.
++35e8bcf2	±8 à ±16 : réglage fin pour mixer. ±25 et ±50 : effets et genres très différents. WIDE : de l'arrêt jusqu'au double de la vitesse. Sur la platine, touchez l'étiquette au-dessus du fader pour changer seulement cette platine.
++7abb6729	Morceau à l'arrêt, tourner le plateau cherche le point exact. En lecture : le centre du disque scratche (avec VINYLE) et le bord avance ou retarde le temps.
++a0ef9712	Modes du plateau (bouton PLATEAU de chaque platine) : RECHERCHE, GRILLE, LOOP sortie/entrée, FX et LISTE. BACKSPIN : tourner vite le plateau en arrière et lâcher. Jog du contrôleur : calibrage, codage et RECHERCHE sont dans l'onglet CONTRÔLEUR.
++2c556182	Activé : la platine à l'arrêt est alignée sur la mesure entière (elle peut avancer ou reculer jusqu'à 2 temps avant de jouer). Platine déjà en lecture, le SYNC aligne seulement le temps, sans saut.
++69152ef4	Mashups, medleys et enregistrements live changent de vitesse. L'appli mesure le tempo tout au long du morceau et, activée, change la grille de chaque passage au bon moment (SYNC, boucles, sauts et AUTO DJ suivent le passage). La platine affiche TEMPO VARIABLE. Si vous corrigez la grille à la main (TAP, ÷2, ×2, 1 ICI), votre correction prime et la grille intelligente laisse ce morceau tranquille.
++11791cfc	6 styles. RGB : le caractère de chaque passage. 3 BANDES : grosse caisse, voix et cymbales séparées (pratique pour trouver le break et le drop). CONTOUR : visuel épuré. BARRES : blocs, faciles à lire de loin. CRÊTE+RMS : montre où le morceau a vraiment de la force. UN CÔTÉ : crêtes plus grandes, idéal sur petit écran.
++4ecb5bb0	Cues automatiques : en chargeant un morceau sans cues, les hot cues 1–4 marquent le début, l'entrée du beat, le drop et la sortie. Protection anti-silence : si le morceau arrive à la fin et que l'autre platine est à l'arrêt, la dernière mesure boucle en rythme jusqu'à ce que vous la relâchiez.
++0eb4d9fa	Aucune séparation par IA n'est parfaite : il en reste toujours un peu. FORTE retire davantage de restes (et peut amincir le reste) ; DOUCE préserve le son d'origine.
++41ea109d	Une macro exécute plusieurs actions d'un coup, dans l'ordre choisi (ex. : ÉCHO SORTIE A + PLAY B). Pour l'utiliser sur un contrôleur, apprenez le bouton dans CONTRÔLEUR › MAPPER (MACRO 1, 2 ou 3).
++43bf5dee	AIDER À AMÉLIORER L'AUTO DJ ET LE BEAT : chargez les morceaux qui se sont mal mixés et touchez le bouton. Il enregistre un extrait de 60 s de chaque platine (mono, seulement sur l'appareil) dans Download/Edgard Guarda DJ Studio. Joignez les fichiers au rapport de diagnostic.
++8a8ac514	L'appli n'a ni compte, ni publicité, ni traceur et n'envoie votre musique, vos enregistrements ou vos réglages à personne. Le micro n'est utilisé que si vous activez l'entrée MIC. Internet n'est utilisé que quand vous le demandez (télécharger les modèles d'IA, TÉLÉCHARGER DEPUIS UN LIEN, copier de la musique du cloud), pour vérifier les mises à jour et pour l'abonnement via Google Play. EG SYNC ne parle qu'aux appareils de votre réseau Wi-Fi et n'envoie que le tempo et le temps, jamais le son.
++51a7f8e3	Oboe (Google), AndroidX, Jetpack Compose et Play App Update : Apache License 2.0. ONNX Runtime (Microsoft) : MIT. dr_libs (David Reid) : domaine public / MIT-0. Modèles d'IA téléchargés à la demande : Spleeter (Deezer, MIT) et Beat This! (MIT). Numark, Pioneer DJ, Denon et les autres marques appartiennent à leurs propriétaires et n'apparaissent que pour indiquer avec quel matériel l'appli communique ; aucun lien avec elles.
++420279e8	Ceci est une appli DJ qui fonctionne avec la plupart des contrôleurs MIDI et permet de créer votre propre mappage. Un mappage parfait de tous les contrôleurs existants ne peut être garanti : si une commande ne répond pas, utilisez MAPPER dans CONTRÔLEUR.
++24b35f62	Pour toute question, suggestion ou problème, et aussi pour les dons (Pix avec la clé e-mail ci-dessus). Toute aide fait évoluer le programme.
++62976fcd	Enregistre analyses, grilles, hot cues, playlists et réglages dans un fichier dans Documents. La musique reste où elle est.
++7a277827	Le contrôleur n'apparaît pas comme carte son. Vérifiez le câble USB (certains hubs ne passent que les données). S'il y a un câble dans la prise casque, testez sans : sur certains contrôleurs, cela coupe le haut-parleur intégré.
++46ed6c60	Pas de son dans ses haut-parleurs ? Vérifiez l'interrupteur SPEAKERS ON/OFF, le bouton MAIN et qu'aucun câble n'est dans la prise casque.
++eb44c174	MODE DE L'APPLI
++b72c4c12	FACILE n'affiche que TABLE, BIBLIOTHÈQUE, AUTO DJ, CONTRÔLEUR et RÉGLAGES. COMPLET affiche aussi ONDES, EFFETS et SAMPLERS. Rien n'est effacé en changeant.
++d5d9ae06	UTILISER LA VERSION GRATUITE POUR L'INSTANT
++9af4364a	RETOUR À LA VERSION GRATUITE
++879269dc	CONTINUER GRATUITEMENT (AVEC LIMITES)
++96468c5c	AUTO\nGAIN
++4284788a	SPLIT\nCUE
++3de53231	VERROU activé : désactivez le VERROU (en bas) pour sauter ou lancer une boucle d'ici.
++5a4c1638	Bande colorée en haut de la vue d'ensemble = parties du morceau (estimées d'après la forme d'onde). Repère orange = point de sortie suggéré. Lignes fines sur l'onde = temps de l'autre platine.
++306efdde	Aucun prochain morceau choisi pour l'instant.
++6c38fd00	Le prochain morceau est verrouillé. Déverrouillez-le dans VERROUILLER LE SUIVANT pour le changer.
++88e2e029	Aucun morceau en cours à bloquer.
++84aceba3	Tous les morceaux ont été débloqués pour l'AUTO DJ.
++6c0e000a	PRÉPARER LA SOIRÉE nécessite au moins 4 morceaux déjà analysés (avec tempo) et non bloqués. Analysez d'abord la bibliothèque.
++6b39a4e6	Rapport DJ Studio
++f4fda5f9	L'appareil est à sa limite. Utilisez moins de platines ou d'effets en même temps, ou fermez d'autres applis.
++5edbd662	Le contrôleur n'apparaît pas comme carte son. Vérifiez le câble USB (certains hubs ne passent que les données) et réessayez.
++20b70f11	Répétition au casque désactivée : le casque joue la même chose que le son principal.
++b5885f2b	Répétition au casque : jouez avec les stems, vous seul entendez. ENVOYER AU SON le passe au public.
++fa57c980	Envoyé au son principal.
++b91259b1	Grille verrouillée sur ce morceau. Dans MODIFIER LA GRILLE, touchez GRILLE VERROUILLÉE pour déverrouiller.
++901a4410	Chargez un morceau pour verrouiller la grille.
++65249d66	Le tempo sortirait de la plage de 30 à 300 BPM.
++e1b8cbf1	Le cue avec boucle nécessite le tempo détecté.
++dad0e14b	EG SYNC : impossible d'ouvrir le réseau (une autre appli utilise peut-être le port 20809).
++0fab7a65	Impossible de lire le morceau reçu.
++a18d01ff	L'AUTO DJ n'a encore fait aucune transition ce soir.
++8ed1cb05	Aucun morceau dans la liste.
++855fb567	Les repères ne fonctionnent que pendant l'enregistrement (bouton ENREGISTRER).
++33965586	Rechercher
++194f769f	Débloquez la version complète
++e9b4bec8	Abonnez-vous pour utiliser l'appli complète
++64773bc9	Version gratuite : table, AUTO DJ, effets et contrôleur. Sans stems (séparer voix, batterie, basse), sans ENREGISTRER le set et sans EG SYNC.
++112ea330	MENSUEL
++2405364e	ANNUEL
++81a6d5db	TRIMESTRIEL
++740e8e3d	SEMESTRIEL
++c57f05b2	Renouvellement automatique.
++b42aebbd	Annulez quand vous voulez dans Play Store › Paiements et abonnements › Abonnements ; en annulant avant la fin de l'essai, rien n'est facturé.
++9ae8bee4	Annulez quand vous voulez dans Play Store › Paiements et abonnements › Abonnements.
++c7902a0e	Abonnez-vous pour débloquer.
++a49abe9c	j'ai désactivé le VOCODEUR (le key-lock revient au mode léger)
++b3f5bcc5	j'ai désactivé le MULTIBANDE
++53c22f99	j'ai passé la latence en SÛRE
++2fef2c09	Vous pouvez le réactiver dans RÉGLAGES.
++05ec66d4	aucun appareil ne suit
++cf6cb1ec	1 appareil suit
++92115f4e	leader à l'arrêt
++e7ca1fb3	Voir le rapport.
++76946f05	accès refusé (dans Google Drive, partagez en « Tous les utilisateurs disposant du lien »)
++21d288ce	fichier introuvable
++089e0d7a	le lien ouvre une page, pas un fichier de musique (dans Google Drive, partagez en « Tous les utilisateurs disposant du lien »)
++237e9dc9	le lien ouvre une page, pas un fichier de musique
++b50aec5a	fichier trop volumineux (plus de 400 Mo)
++74e81a06	le fichier téléchargé n'est ni MP3, ni FLAC, ni WAV, ni M4A, ni OGG
++baad092a	le site a limité les téléchargements ; réessayez plus tard
++bbdc82ca	Essai gratuit de {1} jours.
++3bc16786	Ensuite, {1} par mois, avec renouvellement automatique.
++b7ea15c7	Abonnement mensuel de {1}, avec renouvellement automatique.
++406f8e47	{1}/mois
++46525c40	{1}/an
++b82609cb	{1}/an (économisez {2} %)
++c965a2bf	{1} tous les {2} mois
++3ff7fcf0	{1} JOURS GRATUITS
++85778631	{1} fait partie de la version complète.
++97a6e60f	Appareil à sa limite : {1} pour que le son ne coupe pas.
++d44fb7c7	{1} appareils suivent
++058a5349	SUIT {1}
++bb04eb1e	réseau {1} ms
++27e06e41	Leader trouvé ({1}), en attente de réponse…
++06a034e3	RÉGLAGE {1} ms
++595498bc	Téléchargement depuis {1}…
++11ecb2dc	Téléchargement… {1} % ({2} sur {3} Mo)
++7e12d0b3	Téléchargement… {1} Mo
++3ef64ed5	Téléchargé : {1}. Importation…
++04f59aad	Impossible de télécharger : {1}.
++ea9a1835	Copie {1} sur {2} : {3}
++3ecc98a8	Copie de {1} morceau(x) du cloud vers l'appareil…
++c0ae9f54	{1} morceau(x) du cloud n'ont pas été copiés (pas d'internet ?).
++006286fd	Réception de {1} morceau(x) d'une autre appli…
++6155cad2	NOTER SUR LE PLAY STORE
++0a4018f9	Noter l'appli sur le Play Store (votre note aide l'appli à grandir)
++f0e2f222	MON ABONNEMENT
++569964bf	VOIR LES FORMULES
++d4ff02da	Voir ou annuler l'abonnement sur le Play Store
++d2af3372	Voir les formules de la version complète
++abc862b5	MODE FACILE
++3d50512d	MODE COMPLET
++cb645f33	Mode facile : seulement les écrans essentiels
++0cf154b9	Mode complet : tous les écrans, avec ondes, effets et samplers
++75244136	MODE COMPLET : tous les écrans visibles.
++dbf82c5a	MODE FACILE : seulement les écrans essentiels. Pour les ondes, effets et samplers, choisissez MODE COMPLET dans RÉGLAGES › AFFICHAGE.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -2013,3 +2013,156 @@
+ b4d8aceb	Ese enlace no parece válido.
+ f7d541c9	Usa un enlace https:// (Android bloquea descargas sin seguridad).
+ 762061f3	La app no descarga de servicios de streaming ni de redes sociales (derechos de autor y reglas de Play Store). Usa un enlace de un archivo tuyo: Google Drive, Dropbox o enlace directo de MP3, FLAC o WAV.
++00b6af9f	Ordenar la cola del AUTO DJ para que las canciones mezclen mejor
++16f07608	Armar toda la noche en la cola, siguiendo la curva NOCHE PROFESIONAL
++3dbb25c6	Bloquear la canción que suena para que el AUTO DJ nunca la elija
++18a9ef3d	Guardar el resumen de la noche con la nota de cada transición
++05c37b79	Liberar todas las canciones bloqueadas para el AUTO DJ
++d7552d9b	Fijar la próxima canción: el AUTO DJ no la cambia hasta que entre
++0300976d	ESCUCHAR EN AURICULARES usa la preescucha: solo funciona con auriculares separados (controladora con salida de auriculares o modo dividido). En el altavoz la preescucha saldría junto con el sonido general.
++c20dda3e	DURACIÓN DE LA MEZCLA (beats)
++3f122927	Cuántos beats dura el cambio de una canción a otra: 4 es corte rápido, 128 es mezcla muy larga. Varias marcadas: alterna en cada canción. AUTO: la app elige.
++5440bace	AUTO DJ en la configuración recomendada.
++d3b1c095	Con varias opciones marcadas (transición, duración, energía), el AUTO DJ alterna entre ellas en cada canción. Sin compatibilidad de tono o tempo, usa una transición segura (eco) en lugar de forzar.
++32e4c5be	Cada línea es una transición del set. Toca DURACIÓN y ESTILO para ajustar solo esa; AUTO deja que el AUTO DJ decida.
++2c4ab495	LIBRE sigue la canción actual. PROGRESIVO calienta hasta el pico, OLAS sube y respira, CERRAR baja hacia el fin de la noche; los demás mantienen la pista en el nivel elegido. La energía elige las CANCIONES (nunca toca el volumen). Los modos ENERGÍA, FIESTA, LOUNGE y PROGRESIVO de arriba tienen su propia curva.
++f17bf382	Puntos de mezcla: hot cue 7 = donde la canción ENTRA, hot cue 8 = donde SALE. El AUTO DJ respeta tus puntos.
++d55813be	GENERAR\nSAMPLERS
++022180e7	SONIDOS\nLISTOS
++31772ea0	Sin controladora tocas normalmente en la pantalla. Para usar una: conéctala por cable USB (con adaptador OTG si hace falta) o Bluetooth, y enciéndela. Puedes desconectarla y conectarla con la app abierta: reconecta sola, reconoce el modelo y, si no lo conoce, te guía paso a paso.
++dfbc0e99	La app también busca el mapa sola por el nombre o por la forma en que la controladora envía los mensajes. Botón sin función: la app pregunta qué es.
++ab724b32	¿Conectaste una controladora de la lista? La app aplica el mapa sola la primera vez. Si no lo aplicó, busca el modelo y toca USAR. Después ajusta lo que necesites en MAPEAR. ¿No encontraste la tuya? Usa ENSEÑAR: funciona con cualquier controladora MIDI.
++9964eb99	Reloj MIDI encendido
++910356e5	Reloj MIDI apagado
++9266b750	Guardar el mapa MIDI actual en un archivo
++c17c1b5b	Cargar un mapa MIDI desde un archivo
++f36a2d87	Si la controladora se desconecta con música sonando, el AUTO DJ toma el control para que el sonido no pare
++00cd3fff	Encendido: cuando el AUTO DJ, el SYNC o la pantalla cambian volumen, pitch o crossfader, el fader de la controladora solo vuelve a mandar cuando pasa por la posición actual. Así la música no salta de volumen ni de velocidad.
++57309a3d	El ASISTENTE ESENCIAL pide solo lo que toda controladora tiene (play, cue, sync, plato, volúmenes, tempo, EQ, auriculares, crossfader, BROWSE y LOAD). El COMPLETO pasa por todas las funciones. Control que la tuya no tiene: SALTAR.
++ca288b8c	No enseñar este ahora
++298451bc	¡Listo! Toca COPIAR MAPA para guardarlo (o enviármelo). Si algún botón no responde, toca ENSEÑAR solo en él, en la lista de al lado.
++3ee3296a	Todavía no tengo su mapa. Toca EMPEZAR y aprieta cada control cuando la app lo pida: lleva un minuto y queda guardado para siempre.
++b8834efc	Enseñar el botón PAD MODE y los 4 pads de cada deck, paso a paso
++5483dca6	Usa el botón AURICULARES de cada deck en la pantalla DJ LIVE para oír el deck en la preescucha antes de soltarlo. Bluetooth tiene retraso natural: bueno para escuchar junto, malo para preescucha.
++e9a6c657	Con el dedo en el plato de la controladora haces scratch; sin tocar, girar ajusta el beat. La DJ2GO2 Touch ya viene configurada (236 pasos por vuelta). Otras controladoras: enseña "Plato (jog wheel)" y "Toque en el plato".
++1fea1b71	El INFORME reúne todo (sonido, controladora, botones sin función, errores y cierres) y lo guarda en Download. Envíalo a quien cuida la app.
++edd5f1b6	Cancelar: no agregar a la cola
++a34dc1d7	Vale solo para las canciones que se muestran ahora (búsqueda y filtros cuentan). No se puede deshacer.
++0773dd91	TEMPO ÷2 (corrige el doble)
++3c09ea81	Versión gratis: toca para ver los planes de la versión completa
++eae7fa85	Marcar este punto de la grabación (queda en una lista de marcas guardada con el set)
++2e6c68b9	Medir de nuevo el retraso del sonido informado por Android
++f2063dfb	La prueba de calidad suena 6 s: 100 Hz (grave), 1 kHz (medio), 10 kHz (agudo, un pitido fino), luego 1 kHz solo en el lado izquierdo y solo en el derecho. Todo al mismo volumen. Si el agudo sale mucho más débil que el medio, lo apagado viene del aparato, del cable o del volumen del celular, no de la app. Si el grave o el agudo desaparecen, la salida está cortando. Si falta un lado, el cable o la salida está invertido o con defecto.
++a16a1755	Los tonos de prueba demuestran que cada salida va al lugar correcto: el de la principal no debe salir en los auriculares, y el de los auriculares no debe salir en los altavoces. Necesita auriculares de preescucha separados (modo dividido o 4 canales).
++8fa0f95f	El sonido sale por la salida principal elegida arriba. Si no oyes nada, revisa el volumen del celular, el cable o el Bluetooth y el MODO DE SALIDA.
++06f80f3d	Ver otra vez el tutorial de primeros pasos
++2a46b2b9	Spleeter, de Deezer: red neuronal que separa voz, batería, bajo y melodía con más calidad que el separador común. Funciona en el propio celular. El modelo (unos 80 MB) se descarga una vez por internet y queda guardado. Vale para las próximas canciones que cargues; las largas tardan más en estar listas.
++35e8bcf2	±8 a ±16: ajuste fino para mezclar. ±25 y ±50: efectos y géneros muy distintos. WIDE: de parado hasta el doble de velocidad. En el deck, toca la etiqueta sobre el fader para cambiar solo ese deck.
++7abb6729	Con la canción parada, girar el plato busca el punto exacto. Sonando: el centro del disco hace scratch (con VINILO) y el borde adelanta o atrasa el beat.
++a0ef9712	Modos del plato (botón PLATO en cada deck): BÚSQUEDA, GRILLA, LOOP salida/entrada, FX y LISTA. BACKSPIN: girar el plato rápido hacia atrás y soltar. Plato de la controladora: calibrar, codificación y BÚSQUEDA están en la pestaña CONTROLADORA.
++2c556182	Encendido: el deck parado se alinea por el compás entero (puede moverse hasta 2 beats adelante o atrás antes de sonar). Con el deck ya sonando, el SYNC alinea solo el beat, sin salto.
++69152ef4	Montajes, medleys y grabaciones en vivo cambian de velocidad. La app mide el tempo a lo largo de la canción y, encendido, cambia la grilla de cada tramo en el momento justo (SYNC, loops, saltos y el AUTO DJ siguen el tramo). El deck muestra TEMPO VARIABLE. Si corriges la grilla a mano (TAP, ÷2, ×2, 1 AQUÍ), tu corrección vale y la grilla inteligente deja esa canción en paz.
++11791cfc	6 diseños. RGB: el carácter de cada tramo. 3 BANDAS: bombo, voz y platillos separados (bueno para encontrar el break y el drop). CONTORNO: visual limpio. BARRAS: bloques, fácil de leer de lejos. PICO+RMS: muestra dónde la canción tiene fuerza de verdad. UN LADO: picos más grandes, ideal en pantalla pequeña.
++4ecb5bb0	Cues automáticas: al cargar una canción sin cues, las hot cues 1–4 marcan dónde empieza, dónde entra el beat, el drop y la salida. Protección contra silencio: si la canción llega al final y el otro deck está parado, el último compás queda en loop a tiempo hasta que lo sueltes.
++0eb4d9fa	Ninguna separación por IA es perfecta: siempre queda un poco. FUERTE quita más de lo que sobra (y puede afinar el resto); SUAVE preserva el sonido original.
++41ea109d	Una macro ejecuta varias acciones a la vez, en el orden que elijas (ej.: ECO SALIDA A + PLAY B). Para usarla en una controladora, enseña el botón en CONTROLADORA › MAPEAR (MACRO 1, 2 o 3).
++43bf5dee	AYUDAR A MEJORAR EL AUTO DJ Y EL BEAT: carga las canciones que mezclaron mal y toca el botón. Guarda un fragmento de 60 s de cada deck (mono, solo en el dispositivo) en Download/Edgard Guarda DJ Studio. Adjunta los archivos junto con el informe de diagnóstico.
++8a8ac514	La app no tiene cuenta, anuncios ni rastreadores y no envía tu música, grabaciones ni ajustes a nadie. El micrófono solo se usa si enciendes la entrada MIC. Internet solo se usa cuando lo pides (descargar los modelos de IA, DESCARGAR DE ENLACE, copiar música de la nube), para buscar actualizaciones y para la suscripción por Google Play. El EG SYNC solo habla con dispositivos de tu red Wi-Fi y envía solo tempo y beat, nunca el sonido.
++51a7f8e3	Oboe (Google), AndroidX, Jetpack Compose y Play App Update: Apache License 2.0. ONNX Runtime (Microsoft): MIT. dr_libs (David Reid): dominio público / MIT-0. Modelos de IA descargados a pedido: Spleeter (Deezer, MIT) y Beat This! (MIT). Numark, Pioneer DJ, Denon y otras marcas son de sus dueños y aparecen solo para indicar con qué equipo habla la app; sin vínculo con ellas.
++420279e8	Esta es una app de DJ que funciona con la mayoría de las controladoras MIDI y permite crear tu propio mapeo. No se puede garantizar el mapeo perfecto de todas las controladoras existentes: si algún control no responde, usa MAPEAR en CONTROLADORA.
++24b35f62	Para cualquier duda, sugerencia o problema, y también para donaciones (Pix con la clave de correo de arriba). Toda ayuda mantiene el programa evolucionando.
++62976fcd	Guarda análisis, grillas, hot cues, playlists y ajustes en un archivo en Documentos. La música sigue donde está.
++7a277827	La controladora no aparece como tarjeta de sonido. Revisa el cable USB (algunos hubs solo pasan datos). Si tiene cable en el conector de auriculares, prueba sin él: en algunas controladoras eso silencia el altavoz interno.
++46ed6c60	¿Sin sonido en sus altavoces? Revisa el interruptor SPEAKERS ON/OFF, el botón MAIN y que no haya cable en el conector de auriculares.
++eb44c174	MODO DE LA APP
++b72c4c12	FÁCIL muestra solo MESA, BIBLIOTECA, AUTO DJ, CONTROLADORA y AJUSTES. COMPLETO muestra también ONDAS, EFECTOS y SAMPLERS. Nada se borra al cambiar.
++d5d9ae06	USAR LA VERSIÓN GRATIS POR AHORA
++9af4364a	VOLVER A LA VERSIÓN GRATIS
++879269dc	CONTINUAR GRATIS (CON LÍMITES)
++96468c5c	AUTO\nGAIN
++4284788a	SPLIT\nCUE
++3de53231	BLOQUEO encendido: apaga el BLOQUEO (abajo) para saltar o activar un loop desde aquí.
++5a4c1638	Franja de color arriba de la vista general = partes de la canción (estimadas por la forma de onda). Marca naranja = punto de salida sugerido. Líneas finas en la onda = beats del otro deck.
++306efdde	Todavía no hay próxima canción elegida.
++6c38fd00	La próxima canción está fijada. Desfíjala en FIJAR PRÓXIMA para cambiarla.
++88e2e029	Ninguna canción sonando para bloquear.
++84aceba3	Todas las canciones fueron liberadas para el AUTO DJ.
++6c0e000a	ARMAR NOCHE necesita al menos 4 canciones ya analizadas (con tempo) y no bloqueadas. Analiza la biblioteca primero.
++6b39a4e6	Informe DJ Studio
++f4fda5f9	El dispositivo está al límite. Usa menos decks o efectos a la vez, o cierra otras apps.
++5edbd662	La controladora no aparece como tarjeta de sonido. Revisa el cable USB (algunos hubs solo pasan datos) e inténtalo de nuevo.
++20b70f11	Ensayo en auriculares apagado: los auriculares suenan igual que el sonido general.
++b5885f2b	Ensayando en auriculares: mueve los stems, solo tú escuchas. ENVIAR AL SONIDO lo pasa al público.
++fa57c980	Enviado al sonido general.
++b91259b1	Grilla fijada en esta canción. En EDITAR GRILLA, toca GRILLA FIJADA para liberar.
++901a4410	Carga una canción para fijar la grilla.
++65249d66	El tempo saldría del rango de 30 a 300 BPM.
++e1b8cbf1	Cue con loop necesita el tempo detectado.
++dad0e14b	EG SYNC: no se pudo abrir la red (otra app puede estar usando el puerto 20809).
++0fab7a65	No se pudo leer la canción recibida.
++a18d01ff	El AUTO DJ todavía no hizo ninguna transición esta noche.
++8ed1cb05	Ninguna canción en la lista.
++855fb567	Las marcas solo valen durante la grabación (botón GRABAR).
++33965586	Buscar
++194f769f	Desbloquea la versión completa
++e9b4bec8	Suscríbete para usar la app completa
++64773bc9	Versión gratis: mesa, AUTO DJ, efectos y controladora. Sin stems (separar voz, batería, bajo), sin GRABAR el set y sin EG SYNC.
++112ea330	MENSUAL
++2405364e	ANUAL
++81a6d5db	TRIMESTRAL
++740e8e3d	SEMESTRAL
++c57f05b2	Renovación automática.
++b42aebbd	Cancela cuando quieras en Play Store › Pagos y suscripciones › Suscripciones; si cancelas antes del fin de la prueba, no se cobra nada.
++9ae8bee4	Cancela cuando quieras en Play Store › Pagos y suscripciones › Suscripciones.
++c7902a0e	Suscríbete para desbloquear.
++a49abe9c	apagué el VOCODER (el key-lock vuelve al modo liviano)
++b3f5bcc5	apagué la MULTIBANDA
++53c22f99	pasé la latencia a SEGURA
++2fef2c09	Puedes volver a encenderlo en AJUSTES.
++05ec66d4	ningún dispositivo siguiendo
++cf6cb1ec	1 dispositivo siguiendo
++92115f4e	líder parado
++e7ca1fb3	Mira el informe.
++76946f05	acceso denegado (en Google Drive, comparte como "Cualquier persona con el enlace")
++21d288ce	archivo no encontrado
++089e0d7a	el enlace abre una página, no un archivo de música (en Google Drive, comparte como "Cualquier persona con el enlace")
++237e9dc9	el enlace abre una página, no un archivo de música
++b50aec5a	archivo demasiado grande (más de 400 MB)
++74e81a06	el archivo descargado no es MP3, FLAC, WAV, M4A ni OGG
++baad092a	el sitio limitó las descargas; inténtalo más tarde
++bbdc82ca	Prueba gratis por {1} días.
++3bc16786	Después, {1} por mes, con renovación automática.
++b7ea15c7	Suscripción mensual de {1}, con renovación automática.
++406f8e47	{1}/mes
++46525c40	{1}/año
++b82609cb	{1}/año (ahorra {2}%)
++c965a2bf	{1} cada {2} meses
++3ff7fcf0	{1} DÍAS GRATIS
++85778631	{1} es de la versión completa.
++97a6e60f	Dispositivo al límite: {1} para que el sonido no falle.
++d44fb7c7	{1} dispositivos siguiendo
++058a5349	SIGUIENDO A {1}
++bb04eb1e	red {1} ms
++27e06e41	Líder encontrado ({1}), esperando respuesta…
++06a034e3	AJUSTE {1} ms
++595498bc	Descargando de {1}…
++11ecb2dc	Descargando… {1}% ({2} de {3} MB)
++7e12d0b3	Descargando… {1} MB
++3ef64ed5	Descargado: {1}. Importando…
++04f59aad	No se pudo descargar: {1}.
++ea9a1835	Copiando {1} de {2}: {3}
++3ecc98a8	Copiando {1} canción(es) de la nube al dispositivo…
++c0ae9f54	{1} canción(es) de la nube no se copiaron (¿sin internet?).
++006286fd	Recibiendo {1} canción(es) de otra app…
++6155cad2	CALIFICAR EN PLAY STORE
++0a4018f9	Calificar la app en Play Store (tu nota ayuda a que la app crezca)
++f0e2f222	MI SUSCRIPCIÓN
++569964bf	VER PLANES
++d4ff02da	Ver o cancelar la suscripción en Play Store
++d2af3372	Ver los planes de la versión completa
++abc862b5	MODO FÁCIL
++3d50512d	MODO COMPLETO
++cb645f33	Modo fácil: solo las pantallas esenciales
++0cf154b9	Modo completo: todas las pantallas, con ondas, efectos y samplers
++75244136	MODO COMPLETO: todas las pantallas a la vista.
++dbf82c5a	MODO FÁCIL: solo las pantallas esenciales. Para ondas, efectos y samplers, elige MODO COMPLETO en AJUSTES › PANTALLA.
+diff --git a/app/src/main/cpp/audio_host.h b/app/src/main/cpp/audio_host.h
+--- a/app/src/main/cpp/audio_host.h
++++ b/app/src/main/cpp/audio_host.h
+@@ -214,6 +214,7 @@
+ 
+   oboe::DataCallbackResult onAudioReady(oboe::AudioStream* st, void* audioData, int32_t numFrames) override {
+     flushDenormals();
++    const auto t0 = std::chrono::steady_clock::now();   // 3.7.203: carga do áudio (tempo de cálculo / duração do bloco)
+     float* out = static_cast<float*>(audioData);
+     const int mode = effMode_.load(std::memory_order_relaxed);
+     const int ch = st->getChannelCount();
+@@ -248,11 +249,19 @@
+       if (mirror) ring_.write(mirrorWhat_.load(std::memory_order_relaxed) == 1 ? hp_.get() : master_.get(), n);
+       done += n;
+     }
++    {
++      const double used = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++      const double avail = static_cast<double>(numFrames) / std::max(1, st->getSampleRate());
++      const float l = static_cast<float>(used / std::max(1e-6, avail));
++      const float prev = load_.load(std::memory_order_relaxed);
++      load_.store(prev + 0.02f * (l - prev), std::memory_order_relaxed);   // média de ~50 blocos
++    }
+     // Se houve underrun, aumenta o buffer (mais folga, um pouco mais de latência) até estabilizar.
+     cbCount_.fetch_add(1, std::memory_order_relaxed);
+     if ((++cb_ & 31) == 0) {
+       auto x = st->getXRunCount();
+       if (x.error() == oboe::Result::OK && x.value() > lastXrun_) {
++        xruns_.fetch_add(x.value() - lastXrun_, std::memory_order_relaxed);
+         lastXrun_ = x.value();
+         int32_t burst = st->getFramesPerBurst();
+         int32_t want = std::min(st->getBufferSizeInFrames() + 2 * burst, st->getBufferCapacityInFrames());   // 3.7.184: sobe 2 rajadas por falha (era 1)
+@@ -298,6 +307,9 @@
+ 
+   /** Quantas vezes o áudio pediu som (para o app ver se a saída travou). */
+   uint32_t callbacks() const { return cbCount_.load(std::memory_order_relaxed); }
++  // Carga média do áudio (1 = o cálculo ocupa o bloco inteiro) e total de falhas (underruns) desde que o app abriu.
++  float load() const { return load_.load(std::memory_order_relaxed); }
++  int32_t xruns() const { return xruns_.load(std::memory_order_relaxed); }
+ 
+   /** Teste: derruba a saída sem desligar o som (como a controladora USB sendo tirada). */
+   void debugKill() {
+@@ -464,6 +476,8 @@
+   uint32_t cb_ = 0;
+   std::atomic<uint32_t> cbCount_{0};
+   int32_t lastXrun_ = 0;
++  std::atomic<float> load_{0.f};
++  std::atomic<int32_t> xruns_{0};
+   std::atomic<int32_t> info_[7] = {{0}, {0}, {0}, {0}, {0}, {0}, {0}};
+   int reqMode_ = 0, reqDevice_ = 0, reqMirror_ = 0;
+   int latencyMode_ = 1;
+diff --git a/app/src/main/cpp/native_bridge.cpp b/app/src/main/cpp/native_bridge.cpp
+--- a/app/src/main/cpp/native_bridge.cpp
++++ b/app/src/main/cpp/native_bridge.cpp
+@@ -57,6 +57,8 @@
+ JNI(void, nativeStop)(JNIEnv*, jclass) { hostPtr()->stop(); }
+ 
+ JNI(jint, nativeAudioCallbacks)(JNIEnv*, jclass) { return static_cast<jint>(hostPtr()->callbacks()); }
++JNI(jfloat, nativeAudioLoad)(JNIEnv*, jclass) { return hostPtr()->load(); }
++JNI(jint, nativeXRuns)(JNIEnv*, jclass) { return static_cast<jint>(hostPtr()->xruns()); }
+ 
+ JNI(void, nativeRestartAudio)(JNIEnv*, jclass) { hostPtr()->restart(); }
+ 
+diff --git a/publicar/DIVULGACAO.md b/publicar/DIVULGACAO.md
+new file mode 100644
+--- /dev/null
++++ b/publicar/DIVULGACAO.md
+@@ -0,0 +1,40 @@
++# Divulgação — roteiros e textos prontos
++
++> Rascunhos para o dono adaptar à própria voz. Grave com o seu celular e as suas controladoras; use músicas que você tem direito de usar
++> em vídeo (as redes tiram do ar vídeo com música protegida sem licença — músicas sem direitos autorais ou com licença são o caminho seguro).
++
++## Vídeo curto (30 s) — Reels, TikTok, Shorts e a ficha da loja
++| tempo | imagem | texto na tela / fala |
++|---|---|---|
++| 0–3 s | Mão tocando em AUTO DJ, Party Mix acesa | "Meu celular está mixando sozinho." |
++| 3–12 s | Tela da troca: ondas alinhadas, graves trocando | "Ele acerta o andamento, alinha a batida e troca os graves." |
++| 12–20 s | Close na controladora, você mexendo no filtro | "Quer assumir? É só mexer na controladora." |
++| 20–26 s | STEMS: voz sozinha, depois bateria | "Separa voz e bateria com IA." |
++| 26–30 s | Logo + "Teste grátis na Play Store" | "EG DJ. Teste grátis." |
++
++## Ideias de série (1 vídeo por dia na primeira semana)
++1. "Deixei o celular tocando a festa inteira" (time-lapse de 1 h em 30 s).
++2. "Controladora de R$ 300 + celular = equipamento de DJ".
++3. "Como ligar a DJ2GO2 Touch no celular em 1 minuto".
++4. "Dois celulares sincronizados pelo Wi-Fi" (EG SYNC).
++5. "Acapella ao vivo: tirando a voz da música" (STEMS).
++6. "Mixagem de 4 batidas x 64 batidas: qual soa melhor?"
++7. Pergunte nos comentários qual controladora testar no próximo vídeo.
++
++## Mensagem para grupos de DJs (WhatsApp / Facebook)
++> Pessoal, sou DJ e desenvolvi um app de DJ para Android com AUTO DJ que mixa sozinho de verdade (acerta batida, troca graves, monta a noite),
++> 4 decks, stems com IA e mapa pronto para Numark Party Mix e DJ2GO2. Estou procurando 20 DJs para testar de graça antes do lançamento
++> e me dizer o que melhorar. Quem topa? É só me mandar o e-mail da conta Google.
++
++(Esse convite serve também para o **teste fechado obrigatório**: a Play exige pelo menos 12 testadores inscritos por 14 dias seguidos
++antes de liberar a publicação em contas pessoais novas.)
++
++## Lojas de equipamento
++Ofereça a lojas que vendem Numark um cartão/QR com "Use sua controladora no celular: EG DJ" e um código de teste estendido
++(as ofertas promocionais são criadas na Play Console, em Monetizar › Assinaturas › Ofertas).
++
++## Preços (sugestão; você define na Play Console)
++Produto de assinatura `premium_mensal` com **dois planos base**:
++- `mensal`: R$ 19,90 por mês, oferta de **teste grátis de 7 dias** (novos clientes).
++- `anual`: R$ 149,00 por ano (≈ 38% mais barato que 12 meses), também com 7 dias grátis.
++O app mostra os dois planos sozinho (com a economia calculada) e aceita mais planos no futuro sem mudar o código.
+diff --git a/publicar/POLITICA-DE-PRIVACIDADE.md b/publicar/POLITICA-DE-PRIVACIDADE.md
+--- a/publicar/POLITICA-DE-PRIVACIDADE.md
++++ b/publicar/POLITICA-DE-PRIVACIDADE.md
+@@ -1,6 +1,6 @@
+ # Política de privacidade — Edgard Guarda DJ Studio
+ 
+-Última atualização: 1 de dezembro de 2026.
++Última atualização: 25 de dezembro de 2026.
+ 
+ **Resumo: o app não tem conta, não tem anúncios, não tem rastreadores e não envia suas músicas, gravações ou ajustes para ninguém.**
+ 
+@@ -16,9 +16,14 @@
+ ## Internet
+ O app usa internet apenas para:
+ 1. **Baixar os modelos de inteligência artificial** (separação de instrumentos/vocal e análise de batidas) quando você pede, a partir do site Hugging Face (huggingface.co). Só o arquivo do modelo é baixado; nenhum dado seu é enviado. O servidor deles pode registrar o endereço IP da conexão, como qualquer site.
+-2. **Verificar atualizações do app**, feito pela própria Play Store (Google Play).
++2. **Baixar uma música de um link que você mesmo colar** (BAIXAR DE LINK: Google Drive, Dropbox ou link direto de arquivo). O app acessa só aquele endereço e salva o arquivo no seu aparelho. O site de origem pode registrar o endereço IP da conexão.
++3. **Copiar músicas que você escolher na nuvem** (Google Drive, OneDrive e outros, pelo seletor de arquivos do Android) para o aparelho, para tocarem sem internet. Quem faz a transferência é o app da nuvem instalado no seu celular.
++4. **Verificar atualizações do app** e **consultar a sua assinatura**, feitos pela própria Play Store (Google Play).
+ 
+-Sem esses dois casos, o app funciona 100% sem internet.
++Sem esses casos, o app funciona sem internet.
++
++## Rede local (EG SYNC)
++Se você ligar o EG SYNC, o app troca mensagens pela sua rede Wi-Fi com outros aparelhos que estejam rodando o app, para sincronizar o andamento. As mensagens levam só o nome do modelo do aparelho (por exemplo "POCO X7 Pro"), o andamento (BPM) e a posição da batida. **Nenhum som, música ou dado pessoal é enviado**, e nada sai da sua rede local. Desligado (o padrão), o app não usa a rede local.
+ 
+ ## Controladoras
+ A conexão com controladoras MIDI (USB ou Bluetooth) é local. Os comandos não saem do aparelho.
+@@ -26,7 +31,7 @@
+ ## Dados pessoais, crianças e terceiros
+ - Não coletamos nome, e-mail, localização, contatos, identificadores de publicidade nem dados de uso.
+ - O app não é direcionado a crianças.
+-- A Google Play pode tratar dados da sua compra e instalação, segundo a política própria dela.
++- A assinatura é processada pela Google Play: o app só pergunta à Play Store se existe uma assinatura ativa. Não recebemos seu cartão nem seus dados de pagamento. A Google Play trata os dados da compra e da instalação segundo a política própria dela.
+ 
+ ## Seus direitos
+ Como não guardamos dados seus em servidor, não há o que exportar ou apagar do nosso lado: para remover tudo, desinstale o app ou limpe os dados dele nos ajustes do Android.
+diff --git a/publicar/FICHA-DA-LOJA.md b/publicar/FICHA-DA-LOJA.md
+new file mode 100644
+--- /dev/null
++++ b/publicar/FICHA-DA-LOJA.md
+@@ -0,0 +1,68 @@
++# Ficha da loja (Google Play) — pronta para copiar
++
++> Texto escrito por Claude para o dono revisar. Não afirma qualidade de som sem medição; não cita marcas como parceiras.
++> Os campos e limites (nome 30, descrição curta 80, completa 4000 caracteres) são os da Play Console.
++
++## Nome do app (até 30 caracteres)
++Sugestões, da mais buscável para a mais pessoal (escolha uma):
++1. **EG DJ — Auto DJ e Mixer** (24)
++2. **EG DJ Studio: Auto DJ** (21)
++3. **Edgard Guarda DJ Studio** (23) — o nome atual; bom para quem já conhece você, menos achado na busca.
++
++## Descrição curta (até 80 caracteres)
++- pt-BR: `Auto DJ que mixa sozinho, 4 decks, stems e controladoras Numark. Teste grátis.` (79)
++- en: `Auto DJ that mixes on its own, 4 decks, stems and MIDI controllers. Free trial.` (79)
++
++## Descrição completa (pt-BR)
++**O DJ que mixa sozinho no seu celular.** Escolha as músicas, toque em AUTO DJ e o app faz as trocas no tempo certo: acerta o andamento, alinha a batida, troca os graves e encaixa a próxima música no momento da frase. Quer tocar você mesmo? A mesa completa está ali.
++
++**AUTO DJ de verdade**
++• Escolhe a próxima música pelo tom, andamento e energia da pista
++• Trocas por EQ, filtro, eco, corte e STEMS (troca a bateria e o baixo separados da voz)
++• Duração da mixagem de 4 a 128 batidas, ou automática
++• Monta a noite inteira na fila, do aquecimento ao fechamento
++
++**Mesa completa**
++• 4 decks, crossfader, EQ de 3 bandas, filtro, efeitos e samplers
++• SYNC, key-lock (muda o andamento sem mudar o tom), loops e hot cues
++• Stems com IA: separe voz, bateria, baixo e melodia (versão completa)
++• Equalizador de 10 bandas no som geral e gravação do set em WAV (versão completa)
++
++**Controladoras**
++• Funciona com controladoras MIDI por USB ou Bluetooth; mapas prontos para modelos populares, como a Numark Party Mix Live e a DJ2GO2 Touch
++• Ensine qualquer outra controladora em um minuto
++• Relógio MIDI para baterias eletrônicas e outros programas
++
++**Mais**
++• EG SYNC: sincronize dois celulares ou tablets com o app pelo Wi-Fi
++• Importe músicas do aparelho, de pastas, do Google Drive ou de um link (arquivos seus); tudo fica no aparelho e toca sem internet
++• Modo fácil para começar e modo completo para quem quer tudo
++• Sem anúncios, sem conta e sem rastreadores
++
++**Versão grátis e assinatura**
++A versão grátis tem a mesa, o AUTO DJ, os efeitos e as controladoras. A assinatura libera stems com IA, gravação do set e EG SYNC, com teste grátis. Cancele quando quiser na Play Store.
++
++O app não baixa músicas de serviços de streaming. Use as suas músicas (MP3, FLAC, WAV, M4A, OGG).
++
++Numark e outras marcas citadas pertencem aos seus donos e aparecem só para dizer com qual equipamento o app funciona; não há vínculo com elas.
++
++## Full description (en)
++**The DJ that mixes on its own, on your phone.** Pick your songs, tap AUTO DJ and the app handles the transitions on time: it matches the tempo, aligns the beat, swaps the bass and brings in the next song on the phrase. Want to play yourself? The full mixer is right there.
++
++**A real AUTO DJ** • Picks the next song by key, tempo and floor energy • EQ, filter, echo, cut and STEMS transitions • Mix length from 4 to 128 beats, or automatic • Builds the whole night in the queue
++**Full mixer** • 4 decks, crossfader, 3-band EQ, filter, effects and samplers • SYNC, key lock, loops and hot cues • AI stems (full version) • 10-band master EQ and WAV set recording (full version)
++**Controllers** • USB or Bluetooth MIDI controllers; ready maps for popular models such as the Numark Party Mix Live and DJ2GO2 Touch • Teach any other controller in a minute • MIDI clock out
++**More** • EG SYNC between two devices over Wi-Fi • Import from the device, folders, Google Drive or a link to your own files • Easy mode • No ads, no account, no trackers
++**Free version and subscription**: the free version has the mixer, AUTO DJ, effects and controllers. The subscription unlocks AI stems, set recording and EG SYNC, with a free trial. Cancel anytime in the Play Store.
++The app does not download from streaming services. Brands mentioned belong to their owners; no affiliation.
++
++## Categoria e classificação
++- Categoria: **Música e áudio**. Tags: DJ, mixer, auto DJ.
++- Classificação indicativa: questionário da Play Console (sem violência, sem compras de itens virtuais, sem conteúdo gerado por usuários compartilhado).
++- Segurança dos dados (formulário): **não coleta nem compartilha dados**; dados processados só no aparelho; microfone opcional (entrada MIC); compras pela Google Play.
++
++## Imagens que faltam (precisam do aparelho real — eu não consigo capturar daqui)
++1. Ícone 512×512 (já existe em `icones/`).
++2. Imagem de destaque 1024×500: "AUTO DJ que mixa sozinho" + foto da Party Mix com o celular.
++3. 4 a 8 capturas de tela do celular deitado: MESA com 2 músicas tocando, AUTO DJ mixando, BIBLIOTECA, STEMS abertos, CONTROLADORA reconhecida, EG SYNC.
++4. Vídeo do YouTube (opcional, recomendado): ver `DIVULGACAO.md`.
+diff --git a/publicar/PUBLICAR-NA-PLAY-STORE.md b/publicar/PUBLICAR-NA-PLAY-STORE.md
+--- a/publicar/PUBLICAR-NA-PLAY-STORE.md
++++ b/publicar/PUBLICAR-NA-PLAY-STORE.md
+@@ -5,7 +5,7 @@
+ - **Páginas de 16 KB** no motor de áudio (C++ e Oboe 1.9.3) — exigido pela Play Store.
+ - **Pacote .aab** (formato que a Play Store aceita) gerado junto com o APK a cada compilação.
+ - **Atualização dentro do app**: instalado pela Play Store, o app procura versão nova ao abrir, baixa enquanto o DJ toca e só instala quando ele mandar (AJUSTES › SOBRE › ATUALIZAÇÕES). Quem comprou recebe todas as versões novas sem pagar de novo — a Play Store cuida disso.
+-- **Proteção**: código embaralhado (R8), conferência da assinatura (cópia modificada aparece em VERIFICAR e no relatório), nenhuma permissão perigosa, internet só para baixar modelos de IA a pedido.
++- **Proteção**: código embaralhado (R8), conferência da assinatura (cópia modificada aparece em VERIFICAR e no relatório), nenhuma permissão perigosa; internet só a pedido (modelos de IA, BAIXAR DE LINK, cópia da nuvem), para atualização e assinatura; rede local só com o EG SYNC ligado.
+ 
+ ## Passo a passo (só você pode fazer: exige seus documentos e conta bancária)
+ 1. **Conta de desenvolvedor**: play.google.com/console → criar conta (taxa única de US$ 25), com verificação de identidade.

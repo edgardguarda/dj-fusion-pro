@@ -1,0 +1,30 @@
+diff --git a/app/src/main/java/app/djfusion/ui/ScrollBar.kt b/app/src/main/java/app/djfusion/ui/ScrollBar.kt
+--- a/app/src/main/java/app/djfusion/ui/ScrollBar.kt
++++ b/app/src/main/java/app/djfusion/ui/ScrollBar.kt
+@@ -1,6 +1,7 @@
+ package app.djfusion.ui
+ 
+ import androidx.compose.foundation.ScrollState
++import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.verticalScroll
+ import androidx.compose.ui.Modifier
+@@ -21,8 +22,8 @@
+         val total = view + max
+         val thumb = (view * view / total).coerceAtLeast(36.dp.toPx()).coerceAtMost(view)
+         val top = (view - thumb) * (state.value.toFloat() / max)
+-        val w = 5.dp.toPx()
+-        drawRoundRect(Color.White.copy(alpha = 0.10f), Offset(size.width - w - 1.dp.toPx(), 0f), Size(w, view), CornerRadius(w / 2))
++        val w = 4.dp.toPx()
++        drawRoundRect(Color.Gray.copy(alpha = 0.20f), Offset(size.width - w - 1.dp.toPx(), 0f), Size(w, view), CornerRadius(w / 2))
+         drawRoundRect(Color(0xFF8FA3B8).copy(alpha = 0.85f), Offset(size.width - w - 1.dp.toPx(), top), Size(w, thumb), CornerRadius(w / 2))
+     }
+ }
+@@ -30,5 +31,6 @@
+ /** Rolagem vertical com a barra visível. */
+ fun Modifier.scrollWithBar(): Modifier = composed {
+     val st = rememberScrollState()
+-    this.drawScrollbar(st).verticalScroll(st)
++    // a barra fica numa calha própria de 10 dp à direita: o conteúdo (botões e textos) ganha essa folga e a barra nunca fica por cima dele
++    this.drawScrollbar(st).verticalScroll(st).padding(end = 10.dp)
+ }

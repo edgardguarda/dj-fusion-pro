@@ -1,0 +1,29 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -50,12 +50,6 @@
+     val decks by vm.decks.collectAsStateWithLifecycle()
+     val folderPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) vm.autoDjFolder(uri) }
+     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+-        Panel("CONFIGURAÇÃO RECOMENDADA") {
+-            Text("Põe o AUTO DJ no melhor ajuste conhecido: estilo e duração automáticos, tom, co-piloto, mistura de andamento, anti-choque, PLANEJADOR e LIMITADOR DE PICO ligados. MULTIBANDA e VOCODER ficam desligados (mudam o timbre; ligue se gostar).", color = Metal.TextMuted, fontSize = 11.sp)
+-            MetalButton("Aplicar a configuração recomendada do AUTO DJ", { vm.autoDj.applyRecommended(); vm.say("AUTO DJ na configuração recomendada.") }, led = Metal.Success, ledOn = false, modifier = Modifier.fillMaxWidth().height(40.dp)) {
+-                Text("APLICAR CONFIGURAÇÃO RECOMENDADA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+-            }
+-        }
+         Panel("AUTO DJ") {
+             Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                 MetalButton(if (auto.active) "Parar o AUTO DJ" else "Ligar o AUTO DJ", { vm.autoDj.toggle() }, led = Metal.Success, ledOn = auto.active, modifier = Modifier.weight(1f).fillMaxHeight()) {
+@@ -141,6 +135,12 @@
+                 }
+             }
+         }
++        Panel("CONFIGURAÇÃO RECOMENDADA") {
++            Text("Põe o AUTO DJ no melhor ajuste conhecido: estilo e duração automáticos, tom, co-piloto, mistura de andamento, anti-choque, PLANEJADOR e LIMITADOR DE PICO ligados. MULTIBANDA e VOCODER ficam desligados (mudam o timbre; ligue se gostar).", color = Metal.TextMuted, fontSize = 11.sp)
++            MetalButton("Aplicar a configuração recomendada do AUTO DJ", { vm.autoDj.applyRecommended(); vm.say("AUTO DJ na configuração recomendada.") }, led = Metal.Success, ledOn = false, modifier = Modifier.fillMaxWidth().height(40.dp)) {
++                Text("APLICAR CONFIGURAÇÃO RECOMENDADA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.align(Alignment.Center))
++            }
++        }
+     }
+ }
+ 

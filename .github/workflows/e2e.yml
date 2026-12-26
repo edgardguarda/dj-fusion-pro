@@ -24,17 +24,31 @@ jobs:
           # o número da versão vem do nome do último pacote (não depende do trecho de versão dentro do .patch)
           V=$(ls correcoes/*.patch | sort -V | tail -1 | sed 's#.*/##; s#\.patch$##')
           if [ -n "$V" ]; then
-            C=$(echo "$V" | awk -F. '{print $1*10000+$2*100+$3}')
+            C=$(echo "$V" | awk -F. '{print $1*1000000+$2*1000+$3}')
             sed -i "s/versionName = \"[0-9.]*\"/versionName = \"$V\"/; s/versionCode = [0-9]*/versionCode = $C/" fonte/app/build.gradle.kts
           fi
           # mapas prontos de controladoras (gerados dos mapas públicos do Mixxx) entram no app
           mkdir -p fonte/app/src/main/assets && cp dados/*.json fonte/app/src/main/assets/ 2>/dev/null || true
+          # modelo de IA dos stems (Spleeter, ~80 MB) entra DENTRO do APK: o app não precisa baixar nada. Versão fixa do repositório.
+          M=fonte/app/src/main/assets/modelos/spleeter4; mkdir -p "$M"
+          for n in vocals drums bass other; do
+            curl -fL --retry 4 --retry-delay 5 -s -o "$M/$n.fp16.onnx" "https://huggingface.co/Best-Practice/spleeter-4stems-onnx/resolve/486643021f18a4d057d282fff1d11b89a30e9887/$n.fp16.onnx" || echo "AVISO: não baixou $n"
+            S=$(stat -c%s "$M/$n.fp16.onnx" 2>/dev/null || echo 0); echo "modelo $n: $S bytes"
+            if [ "$S" -lt 15000000 ] || [ "$S" -gt 60000000 ]; then rm -f "$M/$n.fp16.onnx"; echo "AVISO: modelo $n descartado (tamanho fora do esperado); o app baixará depois"; fi
+          done
           # ícones do app (imagens PNG não cabem em .patch): a pasta icones/res é copiada por cima de res
           [ -d icones/res ] && cp -r icones/res/. fonte/app/src/main/res/ || true
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+      - name: Testes nativos do motor de áudio (rápidos; não bloqueiam o APK)
+        continue-on-error: true
+        run: |
+          if [ -f fonte/tests/native/run_ci.sh ]; then
+            bash fonte/tests/native/run_ci.sh 2>&1 | tail -25 | tee testes-nativos.txt
+            echo "RESUMO nativo: ${PIPESTATUS[0]} (0 = ok)"
+          else echo "RESUMO nativo: sem run_ci.sh"; fi
       - name: Compilar app e teste
         working-directory: fonte
         run: |

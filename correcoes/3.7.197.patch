@@ -1,0 +1,790 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -948,7 +948,9 @@
+         val nBeat = 60.0 * NativeEngine.SAMPLE_RATE / (d.bpm * (k ?: 1.0))
+         val groove = TrackShape.grooveBeat(d.wave, d.firstBeatFrame, nBeat)
+         val total = ((d.lengthFrames - d.firstBeatFrame) / nBeat).toInt()
+-        return TrackShape.dropBeat(d.wave, d.firstBeatFrame, nBeat, groove + 16, total - 48)
++        // 3.7.197 (laboratório com músicas reais): procurava o drop mais forte da música INTEIRA — às vezes a 4 minutos do começo,
++        // e a que entra pulava quase tudo. Agora é o primeiro drop: até 128 batidas depois de a música "pegar"
++        return TrackShape.dropBeat(d.wave, d.firstBeatFrame, nBeat, groove + 16, minOf(total - 48, groove + 16 + 128))
+     }
+ 
+     private fun styleName(s: Style) = when (s) {
+diff --git a/app/src/main/cpp/core/bpm.h b/app/src/main/cpp/core/bpm.h
+--- a/app/src/main/cpp/core/bpm.h
++++ b/app/src/main/cpp/core/bpm.h
+@@ -67,7 +67,7 @@
+ }
+ 
+ // Curva de ataques por fluxo espectral (subidas do espectro em 3 faixas: graves, médios, agudos): 200 valores por segundo.
+-inline std::vector<float> onsetEnv(const Track& t) {
++inline std::vector<float> onsetEnv(const Track& t, std::vector<float>* lowEnv = nullptr) {
+   const int sr = t.sampleRate;
+   const int64_t nHops = t.frames / kHop;
+   std::vector<float> env(static_cast<size_t>(nHops), 0.f);
+@@ -107,18 +107,26 @@
+   const double sl = sd(lo), sm = sd(mid), sh = sd(hi);
+   for (int64_t h = 0; h < nHops; ++h) env[static_cast<size_t>(h)] = static_cast<float>(lo[h] / sl + 0.5 * mid[h] / sm + 0.3 * hi[h] / sh);
+   // tira a média local (1 s) para sobrar só o que sobressai
+-  std::vector<float> smooth(env.size());
+-  double acc = 0;
+-  const int w = 100;
+-  for (size_t i = 0; i < env.size(); ++i) {
+-    acc += env[i];
+-    if (i >= static_cast<size_t>(2 * w)) acc -= env[i - 2 * w];
+-    const size_t n = std::min(i + 1, static_cast<size_t>(2 * w));
+-    smooth[i] = static_cast<float>(acc / n);
+-  }
+-  for (size_t i = 0; i < env.size(); ++i) {
+-    const size_t j = std::min(env.size() - 1, i + w);
+-    env[i] = std::max(0.f, env[i] - smooth[j]);
++  auto detrend = [](std::vector<float>& e) {
++    std::vector<float> smooth(e.size());
++    double acc = 0;
++    const int w = 100;
++    for (size_t i = 0; i < e.size(); ++i) {
++      acc += e[i];
++      if (i >= static_cast<size_t>(2 * w)) acc -= e[i - 2 * w];
++      const size_t n = std::min(i + 1, static_cast<size_t>(2 * w));
++      smooth[i] = static_cast<float>(acc / n);
++    }
++    for (size_t i = 0; i < e.size(); ++i) {
++      const size_t j = std::min(e.size() - 1, i + w);
++      e[i] = std::max(0.f, e[i] - smooth[j]);
++    }
++  };
++  detrend(env);
++  if (lowEnv) {   // curva dos graves (bumbo) com um pouco de agudos: para a FASE em música de pista
++    lowEnv->assign(env.size(), 0.f);
++    for (int64_t h = 0; h < nHops; ++h) (*lowEnv)[static_cast<size_t>(h)] = static_cast<float>(lo[h] / sl + 0.2 * hi[h] / sh);
++    detrend(*lowEnv);
+   }
+   return env;
+ }
+@@ -130,7 +138,8 @@
+   const int sr = t.sampleRate;
+   if (sr != 48000 || t.frames < 8LL * sr) return res;
+   // 1) curva de ataques
+-  std::vector<float> env = onsetEnv(t);
++  std::vector<float> lowEnv;
++  std::vector<float> env = onsetEnv(t, &lowEnv);
+   // 2) janela de análise do andamento: até 90 s, no meio da faixa
+   const size_t winLen = std::min<size_t>(env.size(), 150 * 200);
+   const size_t winA = (env.size() - winLen) / 2, winB = winA + winLen;
+@@ -150,24 +159,38 @@
+   }
+   // fino: a grade de batidas só fica nítida ao longo de toda a janela se o andamento estiver exato.
+   // Para cada candidato (passo de 0,01 BPM) procura a melhor fase e fica com o que soma mais.
+-  auto gridScore = [&](double bpm, size_t a, size_t b, double* phaseOut) {
++  auto gridScoreOn = [&](const std::vector<float>& ev, double bpm, size_t a, size_t b, double* phaseOut) {
+     const double period = 12000.0 / bpm;
+     double best = -1, bestPh = 0;
+     for (double ph = 0; ph < period; ph += 0.25) {
+       double s = 0;
+       for (double x = ph + std::ceil((static_cast<double>(a) - ph) / period) * period; x < static_cast<double>(b) - 2; x += period)
+-        s += lerpAt(env, x);
++        s += lerpAt(ev, x);
+       if (s > best) { best = s; bestPh = ph; }
+     }
+     if (phaseOut) *phaseOut = bestPh;
+     return best;
+   };
++  auto gridScore = [&](double bpm, size_t a, size_t b, double* phaseOut) { return gridScoreOn(env, bpm, a, b, phaseOut); };
+   double bestGrid = -1, bestPhase = 0;
+   for (double bpm = bestBpm - 0.6; bpm <= bestBpm + 0.6; bpm += 0.01) {
+     double ph = 0;
+     const double g = gridScore(bpm, winA, winB, &ph);
+     if (g > bestGrid) { bestGrid = g; bestPhase = ph; bestBpm = bpm; }
+   }
++  // 3.7.197 (laboratório com 20 músicas reais, referência madmom): em música de pista (110–150 BPM, bumbo em toda batida) a fase
++  // pela curva completa caía no contratempo em 3 de 20 (chimbal e baixo fortes no contratempo). A fase vem da curva dos GRAVES.
++  // Fora dessa faixa (hip-hop, breaks lentos, drum'n'bass) o bumbo não marca toda batida: fica a curva completa.
++  {
++    double bpmN = bestBpm;
++    while (bpmN < 75.0) bpmN *= 2.0;
++    while (bpmN >= 175.0) bpmN /= 2.0;
++    if (bpmN >= 110.0 && bpmN <= 150.0 && !lowEnv.empty()) {
++      double phL = 0;
++      gridScoreOn(lowEnv, bestBpm, winA, winB, &phL);
++      bestPhase = phL;
++    }
++  }
+   const double bestRaw = combScore(env, winA, winB - 400, 12000.0 / bestBpm);
+   while (bestBpm < 75.0) bestBpm *= 2.0;
+   while (bestBpm >= 175.0) bestBpm /= 2.0;
+diff --git a/tests/lab/app_choices.h b/tests/lab/app_choices.h
+new file mode 100644
+--- /dev/null
++++ b/tests/lab/app_choices.h
+@@ -0,0 +1,269 @@
++// Cópia fiel (C++) das escolhas do AUTO DJ que dependem da forma de onda: TrackShape.kt (musicalEnd/Start, bandPerBeat, grooveBeat,
++// outroBeat, dropBeat, exitBeat, structure) e as partes de AutoDj.planStart / mix (ponto de saída de A e de entrada de B) para o
++// estilo EQ no automático (sem hot cues). MANTER IGUAL ao Kotlin: o laboratório tem que "ouvir o app", não uma versão idealizada.
++#pragma once
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++namespace appc {
++
++constexpr int kFramesPerBin = 320;
++constexpr int kWin = 300;
++using Wave = std::vector<uint8_t>;
++
++inline std::vector<float> windows(const Wave& w) {
++  const size_t bins = w.size() / 3, n = bins / kWin;
++  std::vector<float> out(n);
++  for (size_t i = 0; i < n; ++i) {
++    float s = 0;
++    for (size_t b = i * kWin; b < (i + 1) * kWin; ++b) s += std::max({w[b * 3], w[b * 3 + 1], w[b * 3 + 2]});
++    out[i] = s / kWin;
++  }
++  return out;
++}
++inline float typical(std::vector<float> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; }
++
++inline int64_t musicalEnd(const Wave& w, int64_t len) {
++  auto v = windows(w);
++  if (v.size() < 6) return len;
++  const float ref = typical(v);
++  if (ref <= 0) return len;
++  int last = -1;
++  for (int i = static_cast<int>(v.size()) - 1; i >= 0; --i) if (v[static_cast<size_t>(i)] >= ref * 0.3f) { last = i; break; }
++  if (last < 0) return len;
++  return std::min<int64_t>(len, (last + 1LL) * kWin * kFramesPerBin);
++}
++inline int64_t musicalStart(const Wave& w) {
++  auto v = windows(w);
++  if (v.size() < 6) return 0;
++  const float ref = typical(v);
++  int first = -1;
++  for (size_t i = 0; i < v.size(); ++i) if (v[i] >= ref * 0.1f) { first = static_cast<int>(i); break; }
++  return first <= 0 ? 0 : static_cast<int64_t>(first) * kWin * kFramesPerBin;
++}
++inline std::vector<float> bandPerBeat(const Wave& w, int64_t first, double beat, int band) {
++  if (beat <= 0) return {};
++  const int64_t bins = static_cast<int64_t>(w.size() / 3), total = bins * kFramesPerBin;
++  const int n = std::max(0, static_cast<int>((total - first) / beat));
++  std::vector<float> out(static_cast<size_t>(n));
++  for (int b = 0; b < n; ++b) {
++    const int64_t a = std::max<int64_t>(0, std::min<int64_t>(bins, static_cast<int64_t>((first + b * beat) / kFramesPerBin)));
++    const int64_t z = std::max<int64_t>(a, std::min<int64_t>(bins, static_cast<int64_t>((first + (b + 1) * beat) / kFramesPerBin)));
++    float s = 0;
++    for (int64_t i = a; i < z; ++i) s += w[static_cast<size_t>(i * 3 + band)];
++    out[static_cast<size_t>(b)] = z > a ? s / (z - a) : 0.f;
++  }
++  return out;
++}
++inline float medianNz(const std::vector<float>& v) {
++  std::vector<float> nz;
++  for (float x : v) if (x > 4.f) nz.push_back(x);
++  if (nz.empty()) return 0;
++  std::sort(nz.begin(), nz.end());
++  return nz[nz.size() / 2];
++}
++inline int grooveBeat(const Wave& w, int64_t first, double beat) {
++  auto low = bandPerBeat(w, first, beat, 0);
++  if (low.size() < 48) return 0;
++  const float ref = medianNz(low);
++  if (ref <= 0) return 0;
++  for (int b = 0; b + 16 <= static_cast<int>(low.size()) / 2; b += 16) {
++    int full = 0;
++    for (int i = b; i < b + 16; ++i) if (low[static_cast<size_t>(i)] >= ref * 0.7f) ++full;
++    if (full >= 12) return b;
++  }
++  return 0;
++}
++inline int outroBeat(const Wave& w, int64_t first, double beat, int endBeat) {
++  auto low = bandPerBeat(w, first, beat, 0);
++  if (low.size() < 48 || endBeat <= 32) return endBeat;
++  const float ref = medianNz(low);
++  if (ref <= 0) return endBeat;
++  int b = (endBeat / 16) * 16;
++  const int limit = endBeat - 64;
++  while (b - 16 >= limit && b - 16 >= 0) {
++    int weak = 0;
++    for (int i = b - 16; i < std::min(b, static_cast<int>(low.size())); ++i) if (low[static_cast<size_t>(i)] < ref * 0.55f) ++weak;
++    if (weak < 12) break;
++    b -= 16;
++  }
++  return b >= endBeat - 4 ? endBeat : b;
++}
++inline int dropBeat(const Wave& w, int64_t first, double beat, int fromBeat, int toBeat) {
++  auto low = bandPerBeat(w, first, beat, 0);
++  if (low.size() < 48) return -1;
++  const float ref = medianNz(low);
++  if (ref <= 0) return -1;
++  int best = -1; double bestScore = 0;
++  const int end = std::min(toBeat, static_cast<int>(low.size()) - 8);
++  for (int b = ((fromBeat + 3) / 4) * 4; b >= 16 && b <= end; b += 4) {
++    double after = 0, before = 0;
++    for (int k = 0; k < 8; ++k) after += low[static_cast<size_t>(b + k)];
++    for (int k = 1; k <= 16; ++k) before += low[static_cast<size_t>(b - k)];
++    after /= 8; before /= 16;
++    if (after >= ref * 0.85 && before < ref * 0.6) { const double sc = after - before; if (sc > bestScore) { bestScore = sc; best = b; } }
++  }
++  return best;
++}
++inline int exitBeatE(const Wave& w, int64_t first, double beat, int totalBeats, int fromBeat) {
++  auto low = bandPerBeat(w, first, beat, 0), mid = bandPerBeat(w, first, beat, 1), high = bandPerBeat(w, first, beat, 2);
++  const int n = std::min({totalBeats, static_cast<int>(low.size()), static_cast<int>(mid.size()), static_cast<int>(high.size())});
++  if (n < 48) return -1;
++  std::vector<float> ev(static_cast<size_t>(n));
++  for (int i = 0; i < n; ++i) ev[static_cast<size_t>(i)] = low[static_cast<size_t>(i)] + 0.7f * mid[static_cast<size_t>(i)] + 0.4f * high[static_cast<size_t>(i)];
++  const float ref = medianNz(ev);
++  if (ref <= 0) return -1;
++  int best = -1; double bestScore = 0;
++  for (int b = ((std::max({fromBeat, n - 80, 16}) + 7) / 8) * 8; b <= n - 16; b += 8) {
++    double after = 0, before = 0;
++    for (int k = 0; k < 8; ++k) after += ev[static_cast<size_t>(b + k)];
++    for (int k = 1; k <= 8; ++k) before += ev[static_cast<size_t>(b - k)];
++    const double drop = (before - after) / 8.0 / ref;
++    if (drop > 0.25) { const double sc = drop + 0.004 * b + (b % 16 == 0 ? 0.1 : 0.0); if (sc > bestScore) { bestScore = sc; best = b; } }
++  }
++  return best;
++}
++
++struct Structure {
++  int phraseBeats = 16, phraseOffset = 0;
++  std::vector<int> boundaries;
++  std::vector<float> level;
++  float confidence = 0;
++  bool ok = false;
++  static int floorDiv(int a, int b) { int q = a / b; if ((a % b != 0) && ((a < 0) != (b < 0))) --q; return q; }
++  int snapDown(int beat) const { return floorDiv(beat - phraseOffset, phraseBeats) * phraseBeats + phraseOffset; }
++  int snapNear(int beat) const { const int d = snapDown(beat), u = d + phraseBeats; return beat - d <= u - beat ? d : u; }
++  int exitBeat(int fromBeat, int endBeat) const {
++    int best = -1; double bestScore = 0;
++    for (int b : boundaries) {
++      if (b < fromBeat || b > endBeat - 16 || b < endBeat - 96) continue;
++      const int bar = b / 4;
++      if (bar < 4 || bar >= static_cast<int>(level.size())) continue;
++      double before = 0; for (int k = 1; k <= 4; ++k) before += level[static_cast<size_t>(bar - k)];
++      const int ac = std::min(4, static_cast<int>(level.size()) - bar);
++      double after = 0; for (int k = 0; k < ac; ++k) after += level[static_cast<size_t>(bar + k)];
++      before /= 4.0; after /= ac;
++      if (before <= 0) continue;
++      const double ratio = after / before;
++      if (ratio < 0.8) { const double sc = (1.0 - ratio) + 0.004 * b; if (sc > bestScore) { bestScore = sc; best = b; } }
++    }
++    return best;
++  }
++};
++inline float avgv(const std::vector<float>& a, int from, int len) { float s = 0; for (int i = from; i < from + len; ++i) s += a[static_cast<size_t>(i)]; return s / len; }
++inline Structure structure(const Wave& w, int64_t first, double beat) {
++  Structure st;
++  if (beat <= 0) return st;
++  auto low = bandPerBeat(w, first, beat, 0), mid = bandPerBeat(w, first, beat, 1), high = bandPerBeat(w, first, beat, 2);
++  const int n = std::min({low.size(), mid.size(), high.size()}), bars = n / 4;
++  if (bars < 24) return st;
++  std::vector<float> level(static_cast<size_t>(bars)), fl(level.size()), fm(level.size()), fh(level.size());
++  for (int b = 0; b < bars; ++b) {
++    float l = 0, m = 0, h = 0;
++    for (int k = 0; k < 4; ++k) { const size_t i = static_cast<size_t>(b * 4 + k); l += low[i]; m += mid[i]; h += high[i]; }
++    level[static_cast<size_t>(b)] = (l + 0.7f * m + 0.4f * h) / 4.f;
++    fl[static_cast<size_t>(b)] = static_cast<float>(std::log(1.0 + l / 4.0));
++    fm[static_cast<size_t>(b)] = static_cast<float>(std::log(1.0 + m / 4.0));
++    fh[static_cast<size_t>(b)] = static_cast<float>(std::log(1.0 + h / 4.0));
++  }
++  const int W = 4;
++  std::vector<float> nov(static_cast<size_t>(bars), 0.f);
++  double sum = 0; int cnt = 0;
++  for (int b = W; b <= bars - W; ++b) {
++    nov[static_cast<size_t>(b)] = std::fabs(avgv(fl, b, W) - avgv(fl, b - W, W)) + 0.8f * std::fabs(avgv(fm, b, W) - avgv(fm, b - W, W)) +
++                                  0.6f * std::fabs(avgv(fh, b, W) - avgv(fh, b - W, W));
++    sum += nov[static_cast<size_t>(b)]; ++cnt;
++  }
++  if (cnt < 4) return st;
++  const double mean = sum / cnt;
++  if (mean < 1e-3) return st;
++  auto lattice = [&](int p, float& best, int& bestO) {
++    best = 0; bestO = 0;
++    for (int o = 0; o < p; ++o) {
++      double s = 0; int c = 0; int b = o;
++      while (b < W) b += p;
++      while (b <= bars - W) { s += nov[static_cast<size_t>(b)]; ++c; b += p; }
++      if (c >= 3) { const float sc = static_cast<float>(s / c / mean); if (sc > best) { best = sc; bestO = o; } }
++    }
++  };
++  float s8, s16, s32; int o8, o16, o32;
++  lattice(2, s8, o8); lattice(4, s16, o16); lattice(8, s32, o32);
++  int pb = 16; float sc = s16; int off = o16;
++  if (s32 >= 1.15f * s16) { pb = 32; sc = s32; off = o32; }
++  else if (s8 >= 1.1f * s16) { pb = 8; sc = s8; off = o8; }
++  st.confidence = std::max(0.f, std::min(1.f, (sc - 1.f) / 1.5f));
++  const int step = pb / 4;
++  const float thr = static_cast<float>(1.3 * mean);
++  int b = off;
++  while (b < W) b += step;
++  while (b <= bars - W) { if (nov[static_cast<size_t>(b)] >= thr) st.boundaries.push_back(b * 4); b += step; }
++  st.phraseBeats = pb; st.phraseOffset = off * 4; st.level = level; st.ok = true;
++  return st;
++}
++
++// AutoDj.planStart (estilo automático, sem hot cue 8, A tocando desde antes): {batida de início da mixagem, batidas}
++inline std::pair<int, int> planStart(const Wave& w, int64_t len, int64_t first, double beat, int beatsWanted, int posBeat) {
++  const int64_t end = musicalEnd(w, len);
++  const int totalBeats = static_cast<int>(std::floor((end - first) / beat));
++  int outro = outroBeat(w, first, beat, totalBeats);
++  if (outro >= totalBeats - 8) {
++    const int turn = exitBeatE(w, first, beat, totalBeats, posBeat);
++    if (turn >= posBeat && turn < totalBeats - 16) outro = turn;
++  }
++  Structure st = structure(w, first, beat);
++  const bool hasSt = st.ok && st.confidence >= 0.25f;
++  if (hasSt) {
++    if (outro >= totalBeats - 8) { const int ex = st.exitBeat(posBeat, totalBeats); if (ex >= posBeat && ex < totalBeats - 16) outro = ex; }
++    if (outro < totalBeats - 8) { const int sn = st.snapNear(outro); if (sn >= posBeat && sn < totalBeats - 16 && std::abs(sn - outro) <= st.phraseBeats / 2) outro = sn; }
++  }
++  if (outro < totalBeats - 8 && outro >= posBeat) {
++    const int len2 = totalBeats - outro - 1;
++    int b = std::min(std::max(beatsWanted, std::min(32, len2)), len2);   // userBeats = false (duração automática)
++    b = b >= 16 ? (b / 16) * 16 : (b / 4) * 4;
++    if (b >= std::min(16, beatsWanted)) {
++      if (b < beatsWanted && beatsWanted >= 32) {
++        const int early32 = ((totalBeats - beatsWanted - 2) / 32) * 32;
++        const int early = (early32 >= posBeat && early32 < outro) ? early32 : ((totalBeats - beatsWanted - 2) / 16) * 16;
++        if (early >= posBeat && early < outro) return {early, std::max(16, std::min(beatsWanted, totalBeats - early - 1))};
++      }
++      return {outro, b};
++    }
++  }
++  const int phrase32 = beatsWanted >= 32 ? ((totalBeats - beatsWanted - 2) / 32) * 32 : -1;
++  const int phrase = phrase32 >= posBeat ? phrase32 : ((totalBeats - beatsWanted - 2) / 16) * 16;
++  const int phraseS = hasSt ? st.snapDown(totalBeats - beatsWanted - 2) : -1;
++  const int start = (phraseS >= posBeat && phraseS >= phrase - 16) ? phraseS : phrase >= posBeat ? phrase : ((posBeat + 3) / 4) * 4;
++  return {start, std::max(4, std::min(beatsWanted, totalBeats - start - 1))};
++}
++
++// AutoDj.mix: batida de B onde ela começa a tocar (estilo EQ, sem hot cue 7, sem DROP/RISER). refIdx = batida de A no início.
++inline double entryBeat(const Wave& w, int64_t len, int64_t first, double nBeat, int beats, int refIdx, const char** why) {
++  const double introBeats = std::max(0.0, std::ceil((musicalStart(w) - first) / nBeat / 4.0) * 4.0);
++  const double groove = grooveBeat(w, first, nBeat);
++  const int swapB = std::max(4, std::min(std::max(4, beats - 4), static_cast<int>(std::lround(beats / 8.0)) * 4));
++  int dropEq = -1;
++  if (beats >= 16) {
++    const int total = static_cast<int>((len - first) / nBeat);
++    dropEq = dropBeat(w, first, nBeat, static_cast<int>(groove) + 16, std::min(total - 48, static_cast<int>(groove) + 16 + 128));   // 3.7.197: primeiro drop
++  }
++  const bool useDropEq = dropEq > swapB && (dropEq - swapB) >= introBeats;
++  const double roomBeats = (len - first) / nBeat;
++  const bool use8 = roomBeats > beats + 40;
++  double base;
++  if (useDropEq) { base = dropEq - swapB; *why = "drop da que entra cai na troca de graves"; }
++  else if (use8) { base = std::max(std::ceil(introBeats / 8.0) * 8.0, std::floor((groove - beats) / 8.0) * 8.0); *why = "parte cheia da que entra no fim da mixagem (frase de 8)"; }
++  else { base = std::max(introBeats, std::floor((groove - beats) / 4.0) * 4.0); *why = "parte cheia da que entra no fim da mixagem"; }
++  const int phrase = (!useDropEq && use8) ? 8 : 4;
++  if (!useDropEq && use8) {
++    Structure st = structure(w, first, nBeat);
++    if (st.ok && st.confidence >= 0.25f) {
++      const double sn = st.snapNear(static_cast<int>(base));
++      if (std::fabs(sn - base) <= 8.0 && sn >= introBeats) base = sn;
++    }
++  }
++  return base + (((refIdx % phrase) + phrase) % phrase);
++}
++
++}  // namespace appc
+diff --git a/tests/lab/LEIA-ME.md b/tests/lab/LEIA-ME.md
+--- a/tests/lab/LEIA-ME.md
++++ b/tests/lab/LEIA-ME.md
+@@ -20,3 +20,18 @@
+ | 16 | 57,8 | 94,4 | buraco de -12 dB → -3,5 dB |
+ | 32 | 80,5 | 95,0 | buraco de -7 dB → -3,5 dB; a que entra passou a ser ouvida na construção |
+ | 64 | 92,5 | 87,4 | buraco de -3,6 dB → 0 dB; 1 batida de graves acima de -6 dB no instante da troca (cruzamento de potência constante) |
++
++## Modo DJ Ouvinte (músicas reais, avaliadores independentes) — 3.7.197
++    ./labbin --ouvinte --ordem-bpm out_v0 32 mus/s*.wav        # 5 WAVs por transição + transitions.jsonl (contrato do dj-ouvinte)
++    sh to441.sh out_v0                                         # (ffmpeg) converte para 44,1 kHz
++    python3 evaluate.py out_v0 --models models --no-taste       # madmom (batida), HTDemucs ONNX (voz), BS.1770 (volume)
++    python3 beat_this_port.py small0.onnx mus/s*.wav           # grade da rede Beat This como o app calcula (cópia de BeatThis.kt)
++`app_choices.h` copia do app os pontos de saída de A (`planStart`) e de entrada de B (`mix`, estilo EQ). Não copia: escolha da
++próxima música (aqui: andamento mais próximo), estilos além do EQ, trava de fase/ouvido durante a mixagem, rede Beat This.
++
++### Rodadas com 20 músicas do dono (24/12/2026), 32 batidas, nota 0–100 do avaliador independente
++| rodada | o que mudou | média | batida (mediana) | buraco (mediana) |
++|---|---|---|---|---|
++| v0 | código da 3.7.196 | 72,7 | 91 ms | -3,4 LU |
++| v1 | fase da grade pelos graves (110–150 BPM) + primeiro drop | **76,1** | 51 ms | -7,1 LU |
++| v2 | parte cheia de B na troca dos graves | 75,6 (revertida) | 69 ms | -4,5 LU |
+diff --git a/tests/lab/beat_this_port.py b/tests/lab/beat_this_port.py
+new file mode 100644
+--- /dev/null
++++ b/tests/lab/beat_this_port.py
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python3
++"""Cópia fiel (Python) de BeatThis.kt: espectro em mel (22 050 Hz, 128 faixas, 50 quadros/s), a mesma rede small0.onnx em pedaços
++de 1500 quadros (borda de 6), picos e fitGrid (3.7.195). Gera a grade neural de cada música para o laboratório.
++Uso: beat_this_port.py <small0.onnx> musica1.wav [...] > grade_neural.tsv
++Saída: arquivo, bpm, primeira batida (quadros a 48 kHz), confiança, tem_tempo_forte (0/1)."""
++import sys, math
++import numpy as np
++import soundfile as sf
++import onnxruntime as ort
++from scipy.signal import resample_poly
++
++SR, NFFT, HOP, NMEL, CHUNK, BORDER, FPS = 22050, 1024, 441, 128, 1500, 6, 50.0
++
++
++def hz_to_mel(f):
++    fsp = 200.0 / 3.0; minlog = 1000.0 / fsp; step = math.log(6.4) / 27.0
++    return minlog + math.log(f / 1000.0) / step if f >= 1000.0 else f / fsp
++
++
++def mel_to_hz(m):
++    fsp = 200.0 / 3.0; minlog = 1000.0 / fsp; step = math.log(6.4) / 27.0
++    return 1000.0 * math.exp(step * (m - minlog)) if m >= minlog else fsp * m
++
++
++def bank():
++    nb = NFFT // 2 + 1
++    mmin, mmax = hz_to_mel(30.0), hz_to_mel(11000.0)
++    pts = [mel_to_hz(mmin + (mmax - mmin) * i / (NMEL + 1)) for i in range(NMEL + 2)]
++    f = np.arange(nb) * SR / NFFT
++    B = np.zeros((NMEL, nb))
++    for m in range(NMEL):
++        lo, ce, hi = pts[m], pts[m + 1], pts[m + 2]
++        B[m] = np.maximum(0.0, np.minimum((f - lo) / (ce - lo), (hi - f) / (hi - ce)))
++    return B
++
++
++BANK = bank()
++WIN = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(NFFT) / NFFT)
++
++
++def features(x):
++    n = len(x); frames = 1 + n // HOP
++    t = np.arange(frames)[:, None] * HOP - NFFT // 2 + np.arange(NFFT)[None, :]
++    t = np.where(t < 0, -t, t); t = np.where(t >= n, 2 * (n - 1) - t, t); t = np.clip(t, 0, n - 1)
++    seg = x[t] * WIN
++    mag = np.abs(np.fft.rfft(seg, axis=1)) / math.sqrt(NFFT)
++    return np.log1p(1000.0 * (mag @ BANK.T)).astype(np.float32)
++
++
++def infer(sess, feat):
++    total = len(feat); beat = np.zeros(total, np.float32); down = np.zeros(total, np.float32)
++    names = [o.name for o in sess.get_outputs()]
++    ib = next((i for i, nm in enumerate(names) if 'beat' in nm.lower() and 'down' not in nm.lower()), 0)
++    idn = next((i for i, nm in enumerate(names) if 'down' in nm.lower()), 1)
++    step = CHUNK - 2 * BORDER; s = 0
++    while True:
++        ln = min(CHUNK, total - s)
++        buf = np.zeros((1, CHUNK, NMEL), np.float32); buf[0, :ln] = feat[s:s + ln]
++        res = sess.run(None, {sess.get_inputs()[0].name: buf})
++        fb = res[ib].reshape(-1); fd = res[idn].reshape(-1)
++        a = 0 if s == 0 else BORDER
++        b = ln if s + ln >= total else CHUNK - BORDER
++        for j in range(a, min(b, len(fb), len(fd))):
++            if s + j < total: beat[s + j] = fb[j]; down[s + j] = fd[j]
++        if s + CHUNK >= total: break
++        s += step
++    return beat, down
++
++
++def peaks(lg):
++    out = []
++    for i in range(len(lg)):
++        if lg[i] <= 0: continue
++        w = lg[max(0, i - 3):i + 4]; j0 = max(0, i - 3)
++        ok = True
++        for k, v in enumerate(w):
++            j = j0 + k
++            if v > lg[i] or (v == lg[i] and j < i): ok = False; break
++        if ok: out.append(i)
++    return np.array(out, dtype=np.int64)
++
++
++def fit_grid(beats, downs, total):
++    n = len(beats)
++    if n < 12: return None
++    d = np.diff(beats).astype(float); med = sorted(d)[len(d) // 2]
++    if med < 15 or med > 60: return None
++    g = d[np.abs(d - med) <= 0.25 * med]; p0 = g.mean() if len(g) else med
++    best = (-1, p0, 0, 0)
++    for st in range(-60, 61):
++        p = p0 * (1 + st * 0.0005); ang = 2 * np.pi * beats / p
++        re, im = np.cos(ang).sum(), np.sin(ang).sum(); mag = re * re + im * im
++        if mag > best[0]: best = (mag, p, re, im)
++    _, bp, re, im = best
++    ph0 = math.atan2(im, re) / (2 * math.pi) * bp
++    idx = np.round((beats - ph0) / bp).astype(np.int64); inl = np.ones(n, bool); a, b = ph0, bp
++    for _ in range(4):
++        x = idx[inl].astype(float); y = beats[inl].astype(float); c = len(x)
++        den = c * (x * x).sum() - x.sum() ** 2
++        if c < 8 or den <= 0: return None
++        b = (c * (x * y).sum() - x.sum() * y.sum()) / den; a = (y.sum() - b * x.sum()) / c
++        if b <= 0: return None
++        idx = np.round((beats - a) / b).astype(np.int64)
++        inl = np.abs(beats - (a + b * idx)) <= 2.5
++    k = int(inl.sum())
++    if k < 8: return None
++    cov = min(1.0, n * b / max(1, total)); conf = (k / n) * math.sqrt(cov)
++    votes = [0] * 4; voted = 0
++    for dn in downs:
++        i = int(np.argmin(np.abs(beats - dn)))
++        if abs(beats[i] - dn) <= 3: votes[int(idx[i]) % 4] += 1; voted += 1
++    has = voted >= 3; phase = int(np.argmax(votes)) if has else 0
++    if has:
++        phase = 0
++        for p in range(1, 4):
++            if votes[p] > votes[phase]: phase = p
++    bar = 4 * b; first = a + phase * b; first -= math.floor(first / bar) * bar
++    return FPS * 60.0 / b, int(first * (48000.0 / FPS)), max(0.0, min(1.0, conf)), has
++
++
++def main():
++    o = ort.SessionOptions(); o.intra_op_num_threads = 2
++    sess = ort.InferenceSession(sys.argv[1], o, providers=['CPUExecutionProvider'])
++    for path in sys.argv[2:]:
++        x, sr = sf.read(path, dtype='float32')
++        m = x.mean(axis=1) if x.ndim > 1 else x
++        g = math.gcd(sr, SR); mono = resample_poly(m, SR // g, sr // g).astype(np.float32)
++        if len(mono) < SR * 20: print(f"{path}\t0\t0\t0\t0"); continue
++        feat = features(mono); bl, dl = infer(sess, feat)
++        r = fit_grid(peaks(bl), peaks(dl), len(feat))
++        if r is None: print(f"{path}\t0\t0\t0\t0"); continue
++        print(f"{path}\t{r[0]:.4f}\t{r[1]}\t{r[2]:.3f}\t{1 if r[3] else 0}", flush=True)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tests/lab/autodj_lab.cpp b/tests/lab/autodj_lab.cpp
+--- a/tests/lab/autodj_lab.cpp
++++ b/tests/lab/autodj_lab.cpp
+@@ -24,6 +24,7 @@
+ #include "../../app/src/main/cpp/core/energy.h"
+ #include "../../app/src/main/cpp/core/engine.h"
+ #include "../../app/src/main/cpp/core/file_decoder.h"
++#include "app_choices.h"
+ 
+ using namespace djf;
+ static const int kSr = 48000;
+@@ -115,32 +116,43 @@
+   std::fclose(f);
+ }
+ 
+-// Toca uma transição A→B. who: 0 = as duas, 1 = só A, 2 = só B. Devolve o estéreo renderizado (8 batidas antes até 8 depois).
++// Toca uma transição A→B. who: 0 = as duas, 1 = só A, 2 = só B, 3 = A cru (sem EQ/filtro/ganho, mesmo tempo), 4 = B cru.
++// pre/post = batidas gravadas antes e depois da mixagem.
++static int gPre = 8, gPost = 8;
++static double gEntry = 0, gNBeat = 0;   // batida de B onde ela começa (escolha do app: app_choices.h entryBeat)
+ static std::vector<float> renderTransition(const Song& A, const Song& B, int beats, double exitBeat, double rate, int who) {
++  const bool raw = who >= 3;
+   Engine e(kSr, 256);
+   e.loadTrack(0, A.t); e.loadTrack(1, B.t);
+   e.setCrossfaderCurve(1);
+   e.setMaster(1.f);
+   auto trim = [](float l) { return l < -1.f ? std::max(0.125f, std::min(2.8f, static_cast<float>(std::pow(10.0, (-12.0 - l) / 20.0)))) : 1.f; };
+-  e.setTrim(0, trim(A.lufs)); e.setTrim(1, trim(B.lufs));
+-  if (who == 2) e.setVolume(0, 0.f);
+-  if (who == 1) e.setVolume(1, 0.f);
++  if (!raw) { e.setTrim(0, trim(A.lufs)); e.setTrim(1, trim(B.lufs)); }
++  if (who == 2 || who == 4) e.setVolume(0, 0.f);
++  if (who == 1 || who == 3) e.setVolume(1, 0.f);
+   e.setCrossfader(0.f);
+   for (int d = 0; d < 2; ++d) { for (int b = 0; b < 3; ++b) e.setEq(d, b, 0.5f); e.setFilter(d, 0.5f); }
+   e.setRate(1, static_cast<float>(rate));
+-  const double startFrame = A.first + (exitBeat - 8.0) * A.beat;
++  const double startFrame = A.first + (exitBeat - gPre) * A.beat;
+   e.seekFrames(0, static_cast<int64_t>(startFrame));
+   e.play(0);
+-  const int64_t total = static_cast<int64_t>((beats + 16.0) * A.beat);
++  const int64_t total = static_cast<int64_t>((beats + gPre + gPost) * A.beat);
+   std::vector<float> out(static_cast<size_t>(total) * 2);
+   bool started = false;
+   const double sb = std::max(4.0, std::min(static_cast<double>(beats - 4), std::round(beats / 8.0) * 4.0));
+   for (int64_t done = 0; done < total; done += 256) {
+     const int n = static_cast<int>(std::min<int64_t>(256, total - done));
+-    const double tb = done / A.beat - 8.0;   // batida da mixagem (0 = início)
++    const double tb = done / A.beat - gPre;   // batida da mixagem (0 = início)
++    if (raw) {   // cru: só o tempo; o deck aparece inteiro no seu lado do crossfader
++      if (!started && tb >= 0.0) { e.playSynced(1, 0, A.first, A.beat, B.first, gNBeat, gEntry); started = true; }
++      e.setCrossfader(who == 3 ? 0.f : 1.f);
++      if (started && tb > beats + gPost - 0.01) e.pause(0);
++      e.render(&out[static_cast<size_t>(done) * 2], n);
++      continue;
++    }
+     if (!started && tb >= 0.0) {
+       e.setEq(1, 0, 0.f); e.setFilter(1, gOld ? 0.15f : 0.32f);
+-      e.playSynced(1, 0, A.first, A.beat, B.first, B.beat / 1.0, 0.0);
++      e.playSynced(1, 0, A.first, A.beat, B.first, gNBeat, gEntry);
+       started = true;
+     }
+     if (started && tb <= beats) {
+@@ -155,6 +167,7 @@
+       e.pause(0);
+     }
+     e.render(&out[static_cast<size_t>(done) * 2], n);
++    (void)raw;
+   }
+   return out;
+ }
+@@ -192,10 +205,16 @@
+ static double median(std::vector<double> v) { if (v.empty()) return 0; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; }
+ 
+ int main(int argc, char** argv) {
+-  if (argc > 1 && std::string(argv[1]) == "--antiga") { gOld = true; ++argv; --argc; }
++  bool ouvinte = false, ordemBpm = false;
++  for (;;) {
++    if (argc > 1 && std::string(argv[1]) == "--antiga") { gOld = true; ++argv; --argc; continue; }
++    if (argc > 1 && std::string(argv[1]) == "--ouvinte") { ouvinte = true; ++argv; --argc; continue; }   // formato do DJ Ouvinte (12 s antes/depois, 5 WAVs, transitions.jsonl)
++    if (argc > 1 && std::string(argv[1]) == "--ordem-bpm") { ordemBpm = true; ++argv; --argc; continue; } // ordem: sempre a de andamento mais próximo
++    break;
++  }
+   if (argc < 5) { std::fprintf(stderr, "uso: %s <saida> <batidas> a.mp3 b.mp3 [...]\n", argv[0]); return 1; }
+   const std::string outDir = argv[1];
+-  const int beats = std::atoi(argv[2]);
++  const int beatsWanted = std::atoi(argv[2]);
+   mkdir(outDir.c_str(), 0755);
+   std::vector<Song> songs;
+   for (int i = 3; i < argc; ++i) {
+@@ -212,6 +231,23 @@
+                 r.any() ? "  (reparada)" : "");
+     songs.push_back(s);
+   }
++  if (ordemBpm && songs.size() > 2) {
++    // aproximação da escolha do app: a próxima é a de andamento mais próximo (contando dobro/metade) entre as que faltam
++    std::vector<Song> ord; ord.push_back(songs[0]); std::vector<bool> used(songs.size(), false); used[0] = true;
++    for (size_t k = 1; k < songs.size(); ++k) {
++      const Song& cur = ord.back(); int best = -1; double bd = 1e9;
++      for (size_t j = 0; j < songs.size(); ++j) {
++        if (used[j] || songs[j].bpm <= 0) continue;
++        double d = 1e9;
++        for (double m : {1.0, 2.0, 0.5}) d = std::min(d, std::fabs(cur.bpm / (songs[j].bpm * m) - 1.0));
++        if (d < bd) { bd = d; best = static_cast<int>(j); }
++      }
++      if (best < 0) break;
++      used[static_cast<size_t>(best)] = true; ord.push_back(songs[static_cast<size_t>(best)]);
++    }
++    songs = ord;
++  }
++  FILE* jl = ouvinte ? std::fopen((outDir + "/transitions.jsonl").c_str(), "w") : nullptr;
+   FILE* csv = std::fopen((outDir + "/resultado.csv").c_str(), "w");
+   std::fprintf(csv, "n,de,para,bpmA,bpmB,rate,lag_ms,graves_juntos,abertas,buraco_db,pico_db,nota\n");
+   std::printf("\n  # | rate  | lag ms | graves juntos | abertas | buraco dB | pico dB | nota\n");
+@@ -223,18 +259,39 @@
+     for (double m : {2.0, 0.5}) if (std::fabs(A.bpm / (B.bpm * m) - 1.0) < std::fabs(rate - 1.0)) rate = A.bpm / (B.bpm * m);
+     const bool fadeOnly = std::fabs(rate - 1.0) > 0.12;
+     if (fadeOnly) rate = 1.0;
+-    const double totalA = (A.t->frames - A.first) / A.beat;
+-    double exitBeat = std::floor((totalA - beats - 24.0) / 16.0) * 16.0;
+-    if (exitBeat < 16) exitBeat = 16;
++    // pontos de saída de A e de entrada de B escolhidos como o app escolhe (AutoDj.planStart e mix, cópia em app_choices.h)
++    const auto plan = appc::planStart(A.t->peaks, A.t->frames, static_cast<int64_t>(A.first), A.beat, beatsWanted, 0);
++    const double exitBeat = plan.first;
++    const int beats = plan.second;
++    // passo de batida de B no arquivo, no múltiplo de andamento usado (dobro/metade)
++    const double nBeat = fadeOnly ? B.beat : 60.0 * kSr * rate / A.bpm;   // = 60·sr / (BPM de B × múltiplo usado)
++    gNBeat = nBeat;
++    const char* why = "";
++    gEntry = appc::entryBeat(B.t->peaks, B.t->frames, static_cast<int64_t>(B.first), nBeat, beats, static_cast<int>(exitBeat), &why);
+     // B tocando mais rápido/devagar: o passo de batida de B em quadros do arquivo continua B.beat (o motor aplica a velocidade)
++    if (ouvinte) gPre = gPost = static_cast<int>(std::ceil(12.0 * kSr / A.beat));
+     auto mix = renderTransition(A, B, beats, exitBeat, rate, 0);
+     auto onlyA = renderTransition(A, B, beats, exitBeat, rate, 1);
+     auto onlyB = renderTransition(A, B, beats, exitBeat, rate, 2);
+-    char dir[512]; std::snprintf(dir, sizeof dir, "%s/%02zu", outDir.c_str(), k + 1);
++    char dir[512];
++    auto stem = [](const std::string& n) { return n.substr(0, n.find_last_of('.')); };
++    char tag[256]; std::snprintf(tag, sizeof tag, "t%02zu_%s_%s", k + 1, stem(A.name).c_str(), stem(B.name).c_str());
++    if (ouvinte) std::snprintf(dir, sizeof dir, "%s/%s", outDir.c_str(), tag); else std::snprintf(dir, sizeof dir, "%s/%02zu", outDir.c_str(), k + 1);
+     mkdir(dir, 0755);
+     writeWav(std::string(dir) + "/mix.wav", mix);
+-    writeWav(std::string(dir) + "/so_A.wav", onlyA);
+-    writeWav(std::string(dir) + "/so_B.wav", onlyB);
++    writeWav(std::string(dir) + (ouvinte ? "/a.wav" : "/so_A.wav"), onlyA);
++    writeWav(std::string(dir) + (ouvinte ? "/b.wav" : "/so_B.wav"), onlyB);
++    if (ouvinte) {
++      writeWav(std::string(dir) + "/araw.wav", renderTransition(A, B, beats, exitBeat, rate, 3));
++      writeWav(std::string(dir) + "/braw.wav", renderTransition(A, B, beats, exitBeat, rate, 4));
++      // o avaliador lê 44,1 kHz: blendStart/End em amostras de 44,1 kHz (os WAVs são convertidos depois)
++      const double k441 = 44100.0 / kSr;
++      std::fprintf(jl, "{\"tag\":\"%s\",\"style\":\"%s\",\"bpm\":%.3f,\"blendStart\":%lld,\"blendEnd\":%lld,\"A\":\"%s\",\"B\":\"%s\",\"beats\":%d,"
++                   "\"rateB\":%.4f,\"eligible\":%s,\"exitBeatA\":%.0f,\"cueBeatB\":%.0f,\"why\":\"%s\"}\n", tag, fadeOnly ? "FADE" : "EQ", A.bpm,
++                   static_cast<long long>(gPre * A.beat * k441), static_cast<long long>((gPre + beats) * A.beat * k441), A.name.c_str(), B.name.c_str(), beats,
++                   rate, fadeOnly ? "false" : "true", exitBeat, gEntry, fadeOnly ? "andamentos incompativeis (>12%)" : why);
++      std::fflush(jl);
++    }
+     // medidas
+     const auto aLow = perBeat(onlyA, A.beat, true), bLow = perBeat(onlyB, A.beat, true);
+     const auto aAll = perBeat(onlyA, A.beat, false), bAll = perBeat(onlyB, A.beat, false), mAll = perBeat(mix, A.beat, false);
+@@ -244,7 +301,7 @@
+     const double refAl = median(preA), refBl = median(postB), refAa = median(preAa), refBa = median(postBa), refM = median(preM);
+     int clash = 0, open = 0;
+     double dip = 0, over = 0;
+-    for (size_t i = 8; i < std::min(nb, static_cast<size_t>(8 + beats)); ++i) {
++    for (size_t i = static_cast<size_t>(gPre); i < std::min(nb, static_cast<size_t>(gPre + beats)); ++i) {
+       if (aLow[i] >= 0.5 * refAl && bLow[i] >= 0.5 * refBl && refAl > 1e-4 && refBl > 1e-4) ++clash;
+       if (aAll[i] >= 0.708 * refAa && bAll[i] >= 0.708 * refBa) ++open;
+       const double db = 20 * std::log10(std::max(1e-6, mAll[i]) / std::max(1e-6, refM));
+@@ -253,7 +310,7 @@
+     // desencontro dos bumbos: correlação dos ataques de graves de A e B na metade da sobreposição
+     // janela de 12 batidas em volta da troca (com menos de 8 batidas a correlação engana)
+     const double sbM = std::max(4.0, std::min(static_cast<double>(beats - 4), std::round(beats / 8.0) * 4.0));
+-    const int64_t o0 = static_cast<int64_t>((8 + std::max(0.0, sbM - 6)) * A.beat), o1 = static_cast<int64_t>((8 + std::min<double>(beats, sbM + 6)) * A.beat);
++    const int64_t o0 = static_cast<int64_t>((gPre + std::max(0.0, sbM - 6)) * A.beat), o1 = static_cast<int64_t>((gPre + std::min<double>(beats, sbM + 6)) * A.beat);
+     const auto ea = onsets(onlyA, o0, o1), eb = onsets(onlyB, o0, o1);
+     int bestL = 0; double bestC = -1;
+     for (int L = -40; L <= 40; ++L) {   // ±80 ms em passos de 2 ms
+@@ -269,7 +326,8 @@
+     std::printf("%3zu | %.3f | %6.0f | %13d | %7d | %9.1f | %7.1f | %3.0f%s\n", k + 1, rate, lag, clash, open, dip, over, score, fadeOnly ? "  (andamentos incompatíveis)" : "");
+     std::fprintf(csv, "%zu,\"%s\",\"%s\",%.2f,%.2f,%.4f,%.0f,%d,%d,%.1f,%.1f,%.0f\n", k + 1, A.name.c_str(), B.name.c_str(), A.bpm, B.bpm, rate, lag, clash, open, dip, over, score);
+   }
+-  if (nT) std::printf("\nMÉDIA: %.1f (%d transições, %d batidas)\n", sumScore / nT, nT, beats);
++  if (nT) std::printf("\nMÉDIA: %.1f (%d transições, %d batidas pedidas)\n", sumScore / nT, nT, beatsWanted);
+   std::fclose(csv);
++  if (jl) std::fclose(jl);
+   return 0;
+ }
+diff --git a/tests/native/test_core_extra.cpp b/tests/native/test_core_extra.cpp
+--- a/tests/native/test_core_extra.cpp
++++ b/tests/native/test_core_extra.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "../../app/src/main/cpp/core/energy.h"
+ #include "../../app/src/main/cpp/core/repair.h"
++#include "../../app/src/main/cpp/core/bpm.h"
+ #include "../../app/src/main/cpp/core/engine.h"
+ #include "../../app/src/main/cpp/core/key.h"
+ #include "../../app/src/main/cpp/core/resampler.h"
+@@ -478,6 +479,29 @@
+ }
+ 
+ // brilho do timbre: seno grave < seno agudo; faixa curta não mede
++static void test_phase_offbeat() {
++  // 3.7.197: música de pista com chimbal e acordes FORTES no contratempo e bumbo na batida: a fase tem que cair no bumbo
++  const int sr = 48000; const double bpm = 128.0, beat = 60.0 / bpm * sr; const int64_t n = static_cast<int64_t>(sr * 60);
++  auto t = std::make_shared<djf::Track>();
++  t->sampleRate = sr; t->frames = n; t->pcm.resize(static_cast<size_t>(n) * 2);
++  std::mt19937 rng(11); std::normal_distribution<double> nd(0, 1);
++  const double off0 = 0.137 * sr;   // primeira batida em 137 ms
++  for (int64_t i = 0; i < n; ++i) {
++    const double p = (i - off0) / beat; const double fr = p - std::floor(p);
++    const double tb = fr * beat / sr, to = std::fmod(fr + 0.5, 1.0) * beat / sr;
++    double v = 0.5 * std::exp(-tb * 14) * std::sin(2 * 3.14159265 * (50 + 90 * std::exp(-tb * 30)) * tb);      // bumbo na batida
++    v += 1.6 * std::exp(-to * 45) * nd(rng);                                                                 // chimbal forte no contratempo
++    v += 1.0 * std::exp(-to * 12) * std::sin(2 * 3.14159265 * 900 * to);                                       // acorde/stab no contratempo
++    const int16_t x = static_cast<int16_t>(std::max(-1.0, std::min(1.0, v)) * 26000);
++    t->pcm[static_cast<size_t>(i * 2)] = t->pcm[static_cast<size_t>(i * 2 + 1)] = x;
++  }
++  const auto r = djf::analyzeBpm(*t);
++  CHECK(std::fabs(r.bpm - bpm) < 0.2);
++  double e = std::fmod((r.firstBeatFrame - off0) / beat, 1.0); if (e < 0) e += 1; if (e > 0.5) e -= 1;
++  std::printf("  fase com contratempo forte: %.0f BPM, erro %.0f ms\n", r.bpm, e * beat / sr * 1000);
++  CHECK(std::fabs(e * beat / sr) < 0.03);
++}
++
+ static void test_repair() {
+   // reparo de áudio danificado: nada muda em som limpo; estalos, falhas de silêncio, estouro e DC são consertados
+   const int sr = 48000; const int64_t n = sr * 20;
+@@ -538,6 +562,7 @@
+ int main() {
+   test_brightness();
+   test_repair();
++  test_phase_offbeat();
+   test_queue();
+   test_key();
+   test_resampler();

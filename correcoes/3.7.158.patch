@@ -1,0 +1,433 @@
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -185,7 +185,10 @@
+             SortChip("Título", sort == SortOrder.TITLE) { vm.setSort(SortOrder.TITLE) }
+             SortChip("Artista", sort == SortOrder.ARTIST) { vm.setSort(SortOrder.ARTIST) }
+             SortChip("BPM", sort == SortOrder.BPM) { vm.setSort(SortOrder.BPM) }
+-            SortChip("Tom", sort == SortOrder.KEY) { vm.setSort(SortOrder.KEY) }
++            SortChip("Tom + BPM", sort == SortOrder.KEY) { vm.setSort(SortOrder.KEY) }
++            SortChip("Importação", sort == SortOrder.IMPORT) { vm.setSort(SortOrder.IMPORT) }
++            val autoOrder by vm.autoOrder.collectAsStateWithLifecycle()
++            SortChip(if (autoOrder) "AUTO: TOM+BPM ✓" else "AUTO: MANTER ORDEM", autoOrder, "Ao importar músicas: ligado ordena por tom (Camelot) e BPM; desligado mantém a ordem em que entraram") { vm.toggleAutoOrder() }
+             if (setOrder.isNotEmpty()) SortChip("Set", sort == SortOrder.SET) { vm.setSort(SortOrder.SET) }
+             SortChip("Artistas", group == 1, "Ver a biblioteca agrupada por artista") { if (group == 1) { group = 0; groupSel = null } else { group = 1; groupSel = null } }
+             SortChip("Gêneros", group == 2, "Ver a biblioteca agrupada por gênero") { if (group == 2) { group = 0; groupSel = null } else { group = 2; groupSel = null } }
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -1,6 +1,13 @@
+ package app.djfusion.ui
+ 
+ import androidx.compose.foundation.background
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.draw.clip
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.border
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
+@@ -225,11 +232,32 @@
+     }
+ }
+ 
++/** Controle de cor: barra de 0 a 360 (matiz) e um quadrado mostrando a cor resultante. */
++@Composable
++private fun HueSlider(label: String, hue: Float, swatch: Color, onChange: (Float) -> Unit) {
++    Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++        Text(label, color = Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.width(112.dp))
++        androidx.compose.material3.Slider(
++            value = hue, onValueChange = onChange, valueRange = 0f..360f,
++            modifier = Modifier.weight(1f).semantics { contentDescription = "$label: arraste para escolher a cor" },
++        )
++        Box(Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(swatch).border(1.dp, Metal.BorderInput, RoundedCornerShape(6.dp)))
++    }
++}
++
+ @Composable
+ private fun SkinPanel(vm: AppViewModel) {
+     val sk by vm.skin.collectAsStateWithLifecycle()
+     Panel("APARÊNCIA (SKIN)") {
+         ChoiceRow(Metal.SKIN_NAMES.map { it to "Aparência $it: cores dos decks A e B" }, sk) { vm.setSkin(it) }
++        Text("PERSONALIZADA: escolha você mesmo a cor de cada deck, o tom do fundo e se o fundo é claro ou escuro.", color = Metal.TextMuted, fontSize = 11.sp)
++        HueSlider("COR DO DECK A", Metal.customA, Metal.DeckA) { vm.setCustomSkin(it, Metal.customB, Metal.customBg, Metal.customLight) }
++        HueSlider("COR DO DECK B", Metal.customB, Metal.DeckB) { vm.setCustomSkin(Metal.customA, it, Metal.customBg, Metal.customLight) }
++        HueSlider("TOM DO FUNDO", Metal.customBg, Metal.Surface) { vm.setCustomSkin(Metal.customA, Metal.customB, it, Metal.customLight) }
++        ChoiceRow(
++            listOf("FUNDO ESCURO" to "Skin personalizada com fundo escuro", "FUNDO CLARO" to "Skin personalizada com fundo claro"),
++            if (Metal.customLight) 1 else 0,
++        ) { vm.setCustomSkin(Metal.customA, Metal.customB, Metal.customBg, it == 1) }
+     }
+ }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -1550,7 +1550,10 @@
+         val todo = withContext(Dispatchers.IO) { db.unanalyzed() }.filter { analyzing.add(it.id) }
+         val done = java.util.concurrent.atomic.AtomicInteger(0)
+         // duas músicas ao mesmo tempo: a leitura do arquivo e a análise usam núcleos diferentes
+-        val gate = kotlinx.coroutines.sync.Semaphore(2)
++        // com o aparelho parado (nenhum deck tocando) e 8 núcleos ou mais, analisa 3 músicas ao mesmo tempo; tocando, 2 para não disputar com o som
++        val gate = kotlinx.coroutines.sync.Semaphore(
++            if (Runtime.getRuntime().availableProcessors() >= 8 && _decks.value.none { it.playing }) 3 else 2,
++        )
+         coroutineScope {
+             for (row in todo) {
+                 launch {
+@@ -3128,7 +3131,11 @@
+     // ------------------------------------------------------------- GRADE INTELIGENTE (andamento variável)
+ 
+     private val skinPrefs = app.getSharedPreferences("aparencia", android.content.Context.MODE_PRIVATE)
+-    private val _skin = MutableStateFlow(skinPrefs.getInt("skin", 0).also { Metal.applySkin(it) })
++    private val _skin = MutableStateFlow(skinPrefs.getInt("skin", 0).also {
++        Metal.customA = skinPrefs.getFloat("cA", 20f); Metal.customB = skinPrefs.getFloat("cB", 200f)
++        Metal.customBg = skinPrefs.getFloat("cBg", 230f); Metal.customLight = skinPrefs.getBoolean("cLight", false)
++        Metal.applySkin(it)
++    })
+     val skin: StateFlow<Int> = _skin.asStateFlow()
+     fun setSkin(i: Int) {
+         val v = i.coerceIn(0, Metal.SKIN_NAMES.lastIndex)
+@@ -3137,6 +3144,14 @@
+         skinPrefs.edit().putInt("skin", v).apply()
+         say("Aparência: ${Metal.SKIN_NAMES[v]}.")
+     }
++    /** Skin PERSONALIZADA: guarda as cores escolhidas (matiz do deck A, do deck B, do fundo e fundo claro) e aplica na hora. */
++    fun setCustomSkin(a: Float, b: Float, bg: Float, light: Boolean) {
++        Metal.customA = a; Metal.customB = b; Metal.customBg = bg; Metal.customLight = light
++        skinPrefs.edit().putFloat("cA", a).putFloat("cB", b).putFloat("cBg", bg).putBoolean("cLight", light)
++            .putInt("skin", Metal.CUSTOM_INDEX).apply()
++        _skin.value = Metal.CUSTOM_INDEX
++        Metal.applySkin(Metal.CUSTOM_INDEX)
++    }
+     private val tempoPrefs = app.getSharedPreferences("andamento", android.content.Context.MODE_PRIVATE)
+     private val _smartGrid = MutableStateFlow(tempoPrefs.getBoolean("ligada", true))
+     /** Músicas que mudam de andamento (montagens, ao vivo): a grade acompanha cada trecho. */
+@@ -3956,6 +3971,15 @@
+     /** Importa todas as músicas de uma pasta (e subpastas) escolhida no seletor do Android. */
+     private val folderPrefs = app.getSharedPreferences("pastas", android.content.Context.MODE_PRIVATE)
+     private val _folders = MutableStateFlow(folderPrefs.getStringSet("lista", emptySet())!!.toList().sorted())
++    /** Depois de importar: true = ordena por tom (Camelot) e BPM; false = mantém a ordem em que foram importadas. */
++    private val _autoOrder = MutableStateFlow(folderPrefs.getBoolean("autoOrdem", true))
++    val autoOrder: StateFlow<Boolean> = _autoOrder.asStateFlow()
++    fun toggleAutoOrder() {
++        _autoOrder.value = !_autoOrder.value
++        folderPrefs.edit().putBoolean("autoOrdem", _autoOrder.value).apply()
++        if (sort.value != SortOrder.SET) sort.value = if (_autoOrder.value) SortOrder.KEY else SortOrder.IMPORT
++        say(if (_autoOrder.value) "Importação: ordena por tom (Camelot) e BPM." else "Importação: mantém a ordem em que as músicas entraram.")
++    }
+     /** Pastas importadas: o app procura músicas novas nelas ao abrir e no botão ATUALIZAR PASTAS. */
+     val folders: StateFlow<List<String>> = _folders.asStateFlow()
+ 
+@@ -4065,7 +4089,10 @@
+                 }
+             }
+         }
+-        for (id in dirs) collectAudio(tree, id, out, depth + 1)
++        // uma subpasta que falha (permissão, nuvem fora do ar) não pode derrubar a busca inteira: pula e segue
++        for (id in dirs) try { collectAudio(tree, id, out, depth + 1) } catch (e: Exception) {
++            app.djfusion.ErrorLog.add("Importação", "Subpasta não lida (pulada): ${Uri.decode(id)}", e)
++        }
+     }
+ 
+     private fun hasAudioExtension(name: String): Boolean {
+@@ -4077,7 +4104,12 @@
+         var added = 0
+         var duplicated = 0
+         var invalid = 0
+-        for ((i, uri) in uris.withIndex()) {
++        // lê as etiquetas de 6 em 6 ao mesmo tempo (a leitura do arquivo é o que demora); a gravação segue a ORDEM original
++        var i = -1
++        for (chunk in uris.chunked(6)) {
++          val metas = kotlinx.coroutines.coroutineScope { chunk.map { u -> kotlinx.coroutines.async { readMetadata(u) } }.map { it.await() } }
++          for ((j, uri) in chunk.withIndex()) {
++            i++
+             // música de pasta importada: a permissão da PASTA já vale para todas (o Android guarda no máximo
+             // 512 permissões por app; pedir uma por arquivo fazia bibliotecas grandes perderem as músicas antigas)
+             if (!uri.toString().contains("/tree/")) try {
+@@ -4087,7 +4119,7 @@
+                 // nem todo provedor oferece permissão persistente
+             }
+             if (uris.size > 40 && i % 25 == 0) say("Importando ${i + 1} de ${uris.size}…")
+-            val meta = readMetadata(uri)
++            val meta = metas[j]
+             if (meta == null) {
+                 invalid++
+                 app.djfusion.ErrorLog.add("Importação", "Não importou (sem leitura de áudio): ${Uri.decode(uri.lastPathSegment ?: uri.toString())}")
+@@ -4098,12 +4130,18 @@
+                 // o relatório lista o que foi tratado como repetida (para eu conferir se alguma música diferente foi barrada)
+                 app.djfusion.ErrorLog.add("Importação", "Ignorada (já existe igual: ${meta.title} · ${meta.artist} · ${meta.durationMs / 1000} s): ${Uri.decode(uri.lastPathSegment ?: uri.toString())}")
+             }
++          }
+         }
+         libraryVersion.update { it + 1 }
++        if (added > 0 && sort.value != SortOrder.SET) {
++            // depois de importar: ordem por tom (Camelot) e BPM, ou a ordem em que entraram, conforme a opção
++            sort.value = if (_autoOrder.value) SortOrder.KEY else SortOrder.IMPORT
++        }
+         val parts = ArrayList<String>()
+         if (added > 0) parts.add("$added adicionada(s)")
+         if (duplicated > 0) parts.add("$duplicated já estava(m) na biblioteca")
+         if (invalid > 0) parts.add("$invalid não é/são áudio")
++        if (added > 0 && sort.value != SortOrder.SET) parts.add(if (_autoOrder.value) "ordenadas por tom (Camelot) e BPM" else "na ordem de importação")
+         say(if (parts.isEmpty()) "Nada foi importado." else parts.joinToString(" · "))
+     }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/theme/Theme.kt b/app/src/main/java/app/djfusion/ui/theme/Theme.kt
+--- a/app/src/main/java/app/djfusion/ui/theme/Theme.kt
++++ b/app/src/main/java/app/djfusion/ui/theme/Theme.kt
+@@ -68,9 +68,39 @@
+             border = 0xFF2A3A5C, input = 0xFF6E86AE, text = 0xFFE5ECF8, muted = 0xFF93A5C4, row = 0xFF151D32),
+         Skin("VERMELHO E CINZA", 0xFFEF4444, 0xFF94A3B8, bg = 0xFF0B0B0C, surface = 0xFF18191B, raised = 0xFF26282B,
+             border = 0xFF3E4146, input = 0xFF858B93, text = 0xFFE9EAEC, muted = 0xFF9EA3AA, row = 0xFF222427),
++        Skin("ROXO PROFUNDO", 0xFFA78BFA, 0xFF34D399, bg = 0xFF0C0916, surface = 0xFF161025, raised = 0xFF221938,
++            border = 0xFF3B2F5C, input = 0xFF8070AA, text = 0xFFEDE8F8, muted = 0xFFA99CC8, row = 0xFF1D1530),
++        Skin("OCEANO", 0xFF2DD4BF, 0xFFFB923C, bg = 0xFF04100F, surface = 0xFF0B1B1A, raised = 0xFF132B2A,
++            border = 0xFF22494A, input = 0xFF5E9A98, text = 0xFFE3F5F3, muted = 0xFF92BDBA, row = 0xFF10231F),
++        Skin("CARVÃO E LIMA", 0xFFA3E635, 0xFFE5E5E5, bg = 0xFF0D0D0D, surface = 0xFF181818, raised = 0xFF272727,
++            border = 0xFF404040, input = 0xFF8A8A8A, text = 0xFFEDEDED, muted = 0xFFA3A3A3, row = 0xFF222222),
+     )
+-    val SKIN_NAMES = SKINS.map { it.name }
++    /** Último item da lista: a skin PERSONALIZADA, montada com as cores que a pessoa escolhe (matiz de 0 a 360). */
++    val CUSTOM_NAME = "PERSONALIZADA"
++    val SKIN_NAMES = SKINS.map { it.name } + CUSTOM_NAME
++    val CUSTOM_INDEX get() = SKINS.size
++    var customA by mutableStateOf(20f)       // cor do deck A
++    var customB by mutableStateOf(200f)      // cor do deck B
++    var customBg by mutableStateOf(230f)     // tom do fundo
++    var customLight by mutableStateOf(false) // fundo claro
++    private fun hsv(h: Float, s: Float, v: Float) =
++        Color(android.graphics.Color.HSVToColor(floatArrayOf(((h % 360f) + 360f) % 360f, s.coerceIn(0f, 1f), v.coerceIn(0f, 1f))))
++    fun applyCustom() {
++        val l = customLight; val g = customBg
++        DeckA = hsv(customA, 0.85f, if (l) 0.70f else 1f); DeckB = hsv(customB, 0.85f, if (l) 0.70f else 1f)
++        if (l) {
++            Bg = hsv(g, 0.06f, 0.95f); Surface = hsv(g, 0.02f, 1f); SurfaceRaised = hsv(g, 0.08f, 0.89f)
++            Border = hsv(g, 0.10f, 0.78f); BorderInput = hsv(g, 0.14f, 0.45f)
++            Text = hsv(g, 0.30f, 0.12f); TextMuted = hsv(g, 0.20f, 0.38f); Row = hsv(g, 0.07f, 0.91f)
++        } else {
++            Bg = hsv(g, 0.35f, 0.05f); Surface = hsv(g, 0.30f, 0.10f); SurfaceRaised = hsv(g, 0.28f, 0.16f)
++            Border = hsv(g, 0.25f, 0.27f); BorderInput = hsv(g, 0.20f, 0.55f)
++            Text = hsv(g, 0.06f, 0.93f); TextMuted = hsv(g, 0.12f, 0.68f); Row = hsv(g, 0.30f, 0.13f)
++        }
++        isLight = l
++    }
+     fun applySkin(i: Int) {
++        if (i >= SKINS.size) { applyCustom(); return }
+         val k = SKINS[i.coerceIn(0, SKINS.lastIndex)]
+         DeckA = Color(k.a); DeckB = Color(k.b)
+         Bg = Color(k.bg); Surface = Color(k.surface); SurfaceRaised = Color(k.raised); Border = Color(k.border); BorderInput = Color(k.input)
+diff --git a/app/src/main/java/app/djfusion/data/LibraryDb.kt b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+--- a/app/src/main/java/app/djfusion/data/LibraryDb.kt
++++ b/app/src/main/java/app/djfusion/data/LibraryDb.kt
+@@ -44,7 +44,7 @@
+     val energy: Float = -1f,
+ )
+ 
+-enum class SortOrder { TITLE, ARTIST, RECENT, BPM, KEY, SET }
++enum class SortOrder { TITLE, ARTIST, RECENT, BPM, KEY, SET, IMPORT }
+ 
+ /**
+  * Biblioteca local da v1: uma tabela com as faixas que o usuário importou.
+@@ -258,14 +258,20 @@
+         return out
+     }
+ 
++    private fun fileNameOf(uri: String): String =
++        android.net.Uri.decode(uri).substringAfterLast('/').substringAfterLast(':').lowercase()
++
+     /** Retorna true se a faixa é nova (false se o mesmo arquivo já estava na biblioteca). */
+     fun insert(uri: String, title: String, artist: String, durationMs: Long, genre: String = ""): Boolean {
+         // o mesmo arquivo aberto por outro caminho (arquivo solto e depois a pasta) não entra duas vezes
+         if (durationMs > 0) {
++            // só é repetida se o NOME DO ARQUIVO também for igual: músicas diferentes com etiquetas iguais
++            // (título genérico, artista vazio) não podem ser barradas, senão "somem" da biblioteca
++            val novo = fileNameOf(uri)
+             readableDatabase.query(
+-                "tracks", arrayOf("id"), "title = ? AND artist = ? AND ABS(duration_ms - ?) < 400",
++                "tracks", arrayOf("uri"), "title = ? AND artist = ? AND ABS(duration_ms - ?) < 400",
+                 arrayOf(title, artist, durationMs.toString()), null, null, null,
+-            ).use { if (it.moveToFirst()) return false }
++            ).use { while (it.moveToNext()) if (fileNameOf(it.getString(0)) == novo) return false }
+         }
+         val values = ContentValues().apply {
+             put("uri", uri)
+@@ -300,6 +306,7 @@
+             SortOrder.ARTIST -> "artist COLLATE NOCASE ASC, title COLLATE NOCASE ASC, id ASC"
+             SortOrder.RECENT -> "created_at DESC, id DESC"
+             SortOrder.BPM -> "(IFNULL(bpm, 0) <= 0 OR IFNULL(bpm_conf, 0) < 0.3) ASC, IFNULL(bpm, 0) ASC, title COLLATE NOCASE ASC"
++            SortOrder.IMPORT -> "created_at ASC, id ASC"   // na ordem em que foram importadas
+             SortOrder.KEY, SortOrder.SET -> "created_at DESC, id DESC"   // a ordem pela Roda de Camelot é feita abaixo
+         }
+         val out = ArrayList<TrackRow>()
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1808,3 +1808,24 @@
+ a2b1f177	低频绿色,中高频黄色
+ 49557a6c	低频紫色,中频粉色,高频浅粉
+ 92e8307e	低频红色,中频橙色,高频浅黄
++37189984	深紫
++05944af1	海洋
++4bb2f59d	炭黑与青柠
++6ed08960	自定义
++71b82e9e	自定义:自选每个唱机的颜色、背景色调以及浅色或深色背景。
++fbde1090	A机颜色
++62d7412a	B机颜色
++d387ac84	背景色调
++3c717f47	深色背景
++d5087a54	浅色背景
++66d7a970	深色背景的自定义皮肤
++7601568a	浅色背景的自定义皮肤
++fa5a162c	调性+BPM
++b8f1edbb	导入顺序
++7a18ec43	自动:调性+BPM ✓
++49f23da9	自动:保持顺序
++0ba4b2a7	导入时:开启按调性(Camelot)和BPM排序;关闭则保持导入顺序
++34850a56	导入:按调性(Camelot)和BPM排序。
++fddb39b5	导入:保持歌曲导入的顺序。
++47d8528b	已按调性(Camelot)和BPM排序
++78eecc18	按导入顺序
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1808,3 +1808,24 @@
+ a2b1f177	Bassi verdi, medi e alti gialli
+ 49557a6c	Bassi viola, medi rosa e alti rosa chiaro
+ 92e8307e	Bassi rossi, medi arancioni e alti giallo chiaro
++37189984	VIOLA PROFONDO
++05944af1	OCEANO
++4bb2f59d	CARBONE E LIME
++6ed08960	PERSONALIZZATA
++71b82e9e	PERSONALIZZATA: scegli il colore di ogni deck, la tonalità dello sfondo e se lo sfondo è chiaro o scuro.
++fbde1090	COLORE DECK A
++62d7412a	COLORE DECK B
++d387ac84	TONALITÀ SFONDO
++3c717f47	SFONDO SCURO
++d5087a54	SFONDO CHIARO
++66d7a970	Skin personalizzata con sfondo scuro
++7601568a	Skin personalizzata con sfondo chiaro
++fa5a162c	Tonalità + BPM
++b8f1edbb	Ordine di importazione
++7a18ec43	AUTO: TONALITÀ+BPM ✓
++49f23da9	AUTO: MANTIENI ORDINE
++0ba4b2a7	All'importazione: attivo ordina per tonalità (Camelot) e BPM; disattivo mantiene l'ordine di arrivo
++34850a56	Importazione: ordina per tonalità (Camelot) e BPM.
++fddb39b5	Importazione: mantiene l'ordine in cui sono entrati i brani.
++47d8528b	ordinate per tonalità (Camelot) e BPM
++78eecc18	in ordine di importazione
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1808,3 +1808,24 @@
+ a2b1f177	Green lows, yellow mids and highs
+ 49557a6c	Purple lows, pink mids and light pink highs
+ 92e8307e	Red lows, orange mids and light yellow highs
++37189984	DEEP PURPLE
++05944af1	OCEAN
++4bb2f59d	CHARCOAL AND LIME
++6ed08960	CUSTOM
++71b82e9e	CUSTOM: choose the color of each deck, the background tone and whether the background is light or dark.
++fbde1090	DECK A COLOR
++62d7412a	DECK B COLOR
++d387ac84	BACKGROUND TONE
++3c717f47	DARK BACKGROUND
++d5087a54	LIGHT BACKGROUND
++66d7a970	Custom skin with dark background
++7601568a	Custom skin with light background
++fa5a162c	Key + BPM
++b8f1edbb	Import order
++7a18ec43	AUTO: KEY+BPM ✓
++49f23da9	AUTO: KEEP ORDER
++0ba4b2a7	When importing: on sorts by key (Camelot) and BPM; off keeps the order they came in
++34850a56	Import: sorts by key (Camelot) and BPM.
++fddb39b5	Import: keeps the order the songs came in.
++47d8528b	sorted by key (Camelot) and BPM
++78eecc18	in import order
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1808,3 +1808,24 @@
+ a2b1f177	低音は緑、中高音は黄色
+ 49557a6c	低音は紫、中音はピンク、高音は淡いピンク
+ 92e8307e	低音は赤、中音はオレンジ、高音は淡い黄色
++37189984	ディープパープル
++05944af1	オーシャン
++4bb2f59d	チャコール&ライム
++6ed08960	カスタム
++71b82e9e	カスタム:各デッキの色、背景の色合い、明るい/暗い背景を自分で選べます。
++fbde1090	デッキAの色
++62d7412a	デッキBの色
++d387ac84	背景の色合い
++3c717f47	暗い背景
++d5087a54	明るい背景
++66d7a970	暗い背景のカスタムスキン
++7601568a	明るい背景のカスタムスキン
++fa5a162c	キー+BPM
++b8f1edbb	取り込み順
++7a18ec43	自動:キー+BPM ✓
++49f23da9	自動:順序を保つ
++0ba4b2a7	取り込み時:オンでキー(Camelot)とBPM順、オフで取り込み順を保つ
++34850a56	取り込み:キー(Camelot)とBPM順に並べます。
++fddb39b5	取り込み:曲を取り込んだ順に保ちます。
++47d8528b	キー(Camelot)とBPM順に整列
++78eecc18	取り込み順
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1808,3 +1808,24 @@
+ a2b1f177	Graves verts, médiums et aigus jaunes
+ 49557a6c	Graves violets, médiums roses et aigus rose clair
+ 92e8307e	Graves rouges, médiums orange et aigus jaune clair
++37189984	VIOLET PROFOND
++05944af1	OCÉAN
++4bb2f59d	CHARBON ET LIME
++6ed08960	PERSONNALISÉE
++71b82e9e	PERSONNALISÉE : choisissez la couleur de chaque platine, la teinte du fond et s'il est clair ou sombre.
++fbde1090	COULEUR PLATINE A
++62d7412a	COULEUR PLATINE B
++d387ac84	TEINTE DU FOND
++3c717f47	FOND SOMBRE
++d5087a54	FOND CLAIR
++66d7a970	Skin personnalisée à fond sombre
++7601568a	Skin personnalisée à fond clair
++fa5a162c	Tonalité + BPM
++b8f1edbb	Ordre d'import
++7a18ec43	AUTO : TONALITÉ+BPM ✓
++49f23da9	AUTO : GARDER L'ORDRE
++0ba4b2a7	À l'import : activé trie par tonalité (Camelot) et BPM ; désactivé garde l'ordre d'arrivée
++34850a56	Import : trie par tonalité (Camelot) et BPM.
++fddb39b5	Import : garde l'ordre d'arrivée des morceaux.
++47d8528b	triées par tonalité (Camelot) et BPM
++78eecc18	dans l'ordre d'import
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1808,3 +1808,24 @@
+ a2b1f177	Graves verdes, medios y agudos amarillos
+ 49557a6c	Graves morados, medios rosa y agudos rosa claro
+ 92e8307e	Graves rojos, medios naranjas y agudos amarillo claro
++37189984	MORADO PROFUNDO
++05944af1	OCÉANO
++4bb2f59d	CARBÓN Y LIMA
++6ed08960	PERSONALIZADA
++71b82e9e	PERSONALIZADA: elige el color de cada deck, el tono del fondo y si el fondo es claro u oscuro.
++fbde1090	COLOR DEL DECK A
++62d7412a	COLOR DEL DECK B
++d387ac84	TONO DEL FONDO
++3c717f47	FONDO OSCURO
++d5087a54	FONDO CLARO
++66d7a970	Skin personalizada con fondo oscuro
++7601568a	Skin personalizada con fondo claro
++fa5a162c	Tono + BPM
++b8f1edbb	Orden de importación
++7a18ec43	AUTO: TONO+BPM ✓
++49f23da9	AUTO: MANTENER ORDEN
++0ba4b2a7	Al importar: activado ordena por tono (Camelot) y BPM; desactivado mantiene el orden de entrada
++34850a56	Importación: ordena por tono (Camelot) y BPM.
++fddb39b5	Importación: mantiene el orden en que entraron las canciones.
++47d8528b	ordenadas por tono (Camelot) y BPM
++78eecc18	en orden de importación

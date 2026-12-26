@@ -1,0 +1,162 @@
+diff --git a/app/src/test/java/app/djfusion/MixRulesTest.kt b/app/src/test/java/app/djfusion/MixRulesTest.kt
+--- a/app/src/test/java/app/djfusion/MixRulesTest.kt
++++ b/app/src/test/java/app/djfusion/MixRulesTest.kt
+@@ -137,4 +137,20 @@
+             if (sb >= 8) assertTrue("degraus", maxDev > 0.02)
+         }
+     }
++
++    /** Laboratório de curvas: nenhum instante com as duas músicas audíveis (>= 50% na curva MIXAGEM do motor) e as duas sem filtro. */
++    @Test fun nuncaDuasAbertasSemFiltro() {
++        for (beats in listOf(16, 32, 64, 128)) {
++            val sb = (Math.round(beats / 8.0).toInt() * 4).toDouble()
++            var t = 0.0
++            while (t <= beats) {
++                val f = MixRules.proFrame(t, beats, sb)
++                val gOut = minOf(1f, 2f * (1f - f.xf)); val gIn = minOf(1f, 2f * f.xf)
++                val semFiltro = Math.abs(f.outFilter - 0.5f) < 0.05f && Math.abs(f.inFilter - 0.5f) < 0.05f
++                assertTrue("$beats batidas, t=$t: as duas abertas sem filtro", !(gOut >= 0.5f && gIn >= 0.5f && semFiltro))
++                if (t < sb - 0.01) assertEquals("voz da que entra protegida até a troca", 0.3f, f.inMid, 0.001f)
++                t += 0.25
++            }
++        }
++    }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/MixRules.kt b/app/src/main/java/app/djfusion/ui/MixRules.kt
+--- a/app/src/main/java/app/djfusion/ui/MixRules.kt
++++ b/app/src/main/java/app/djfusion/ui/MixRules.kt
+@@ -96,6 +96,8 @@
+         val xf: Float,
+         val outLow: Float, val outMid: Float, val outHigh: Float, val outFilter: Float,
+         val inLow: Float, val inFilter: Float,
++        /** Médios (voz) da que entra: protegidos (-16 dB) até a troca, sobem junto com os graves. */
++        val inMid: Float = 0.5f,
+     )
+ 
+     private fun sm(x: Double): Double { val c = x.coerceIn(0.0, 1.0); return c * c * (3 - 2 * c) }
+@@ -126,6 +128,7 @@
+         val outHigh = (0.5 - 0.35 * swap - 0.1 * post).toFloat().coerceAtLeast(0.05f)
+         val outFilter = (0.5 + 0.12 * build + 0.30 * post).toFloat()
+         val inFilter = (0.15 + 0.35 * ramp(tb, 0.0, swapBeat * 0.9)).toFloat()   // começa abafada mas audível (~340 Hz), abre até o normal
+-        return ProFrame(xf.toFloat(), outLow, outMid, outHigh, outFilter, 0.5f * swap, inFilter)
++        val inMid = (0.3f + 0.2f * swap)
++        return ProFrame(xf.toFloat(), outLow, outMid, outHigh, outFilter, 0.5f * swap, inFilter, inMid)
+     }
+ }
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -672,7 +672,10 @@
+             val pairOv = overrideOf(dc.trackId, next.id)
+             if (softGrid && beatsNow == 0) beatsWanted = minOf(beatsWanted, 16)   // 3.7.189: grade de 30–45% pode ter a fase errada: mistura curta
+             // música de andamento variável: a grade troca de trecho; transição mais curta para não atravessar a troca
+-            if ((dc.tempoVariable || dn.tempoVariable) && beatsNow == 0) beatsWanted = minOf(beatsWanted, 32)
++            // 3.7.195: andamento variável = grade frágil: troca curta (16) com filtro/eco, não 32 com graves precisos
++            if ((dc.tempoVariable || dn.tempoVariable) && beatsNow == 0) beatsWanted = minOf(beatsWanted, 16)
++            // tons distantes (3 ou mais casas): até 16 batidas com filtro e eco, para os tons quase não se encostarem
++            if (k != null && dist >= 3 && beatsNow == 0) beatsWanted = minOf(beatsWanted, 16)
+             if (pairOv.first > 0) beatsWanted = pairOv.first
+             lastGenre = next.genre
+             normGenre(next.genre).let { gg -> if (gg.isNotEmpty()) { recentGenres.add(gg); while (recentGenres.size > 6) recentGenres.removeAt(0) } else recentGenres.clear() }
+@@ -697,12 +700,12 @@
+                     // 3.7.189: sem andamento utilizável (confiança < 30% ou incompatível): estilos perdoadores em rodízio, mistura curta
+                     k == null && shaky -> Style.FADE            // 3.7.191: FADE só quando NADA serve (sem andamento comum E grade sem confiança)
+                     k == null || shaky -> listOf(Style.ECHO, Style.FILTER, Style.WASH)[playedCount % 3]
+-                    softGrid -> Style.FILTER       // 3.7.189: grade pouco confiável: filtro (perdoa batida meio fora) em vez de troca de graves precisa
++                    softGrid || dc.tempoVariable || dn.tempoVariable -> if (playedCount % 2 == 0) Style.FILTER else Style.ECHO   // 3.7.195: grade frágil (pouco confiável ou andamento variável)
+                     // 3.7.191: voz forte nas duas: nunca duas vozes juntas (STEMS tira a voz de uma; sem stems, FILTER abafa a que sai)
+                     next.vocal >= 0.35f && (vm.tracks.value.firstOrNull { it.id == dc.trackId }?.vocal ?: -1f) >= 0.35f ->
+                         if (bothStems) Style.STEMS else Style.FILTER
+                     dist >= 3 && bothStems -> Style.STEMS     // 3.7.189: tons que chocam e stems prontos: entra só bateria e melodia (sem voz nem baixo)
+-                    dist >= 3 -> Style.FILTER      // tons que chocam, mas no mesmo andamento: batida casada e filtro (não eco/fade)
++                    dist >= 3 -> if (playedCount % 2 == 0) Style.FILTER else Style.ECHO      // tons que chocam: filtro ou eco, curto (até 16 batidas)
+                     prof.styles.isNotEmpty() -> {
+                         // estilos do modo: o CRIATIVO alterna; os outros usam o primeiro que serve para o par
+                         val opts = prof.styles.map { styleOf(it) }.filter { it != Style.STEMS || bothStems }
+@@ -1236,10 +1239,14 @@
+                         val big = kotlin.math.abs(est) > 60.0
+                         val strong = height >= (if (big) 0.35 else 0.25)
+                         val agreed = agree && (!big || listenAgree >= 2)
+-                        val step = if (agreed && strong && kotlin.math.abs(est) > 4.0) (est * 0.9).coerceIn(-(maxLag - 10.0), maxLag - 10.0) else 0.0
++                        // 3.7.195: grades confiáveis nas duas (>= 0,60): correção pequena (até 60 ms) não é aplicada — o alinhamento pelo bumbo
++                        // empurrava a que entra 30–40 ms para fora da batida certa; só um erro grande (meia batida, 3 medidas iguais) corrige
++                        val gridSure = dc.bpmConfidence >= 0.60f && dn.bpmConfidence >= 0.60f
++                        val step = if (agreed && strong && kotlin.math.abs(est) > 4.0 && (!gridSure || big)) (est * 0.9).coerceIn(-(maxLag - 10.0), maxLag - 10.0) else 0.0
+                         trace(String.format(java.util.Locale.ROOT, "ouvido: a que entra está %+.0f ms %s (pico %.2f, %d janela(s)) → %s", est, if (est > 0) "atrasada" else "adiantada", height, listenWins,
+                             when {
+                                 step != 0.0 -> String.format(java.util.Locale.ROOT, "duas medidas concordam: corrige %+.0f ms", step)
++                                gridSure && !big && agreed && strong && kotlin.math.abs(est) > 4.0 -> "grade confiável nas duas: só registra"
+                                 !strong -> "sinal fraco, não mexe"
+                                 !agree -> "ainda não concorda com a anterior, não mexe"
+                                 else -> "já está colada"
+@@ -1285,6 +1292,7 @@
+                     vm.setEq(cur, 0, f.outLow); vm.setEq(cur, 1, f.outMid); vm.setEq(cur, 2, f.outHigh)
+                     vm.setFilter(cur, f.outFilter)
+                     vm.setEq(other, 0, f.inLow)
++                    vm.setEq(other, 1, f.inMid)
+                     vm.setFilter(other, f.inFilter)
+                 }
+                 Style.STEMS -> {
+@@ -1387,6 +1395,7 @@
+                     vm.setFilter(cur, (0.5 + 0.45 * t).toFloat())
+                     vm.setCrossfader(if (t < 0.98) curSide + (nextSide - curSide) * (0.35f * s) else nextSide)
+                     vm.setEq(other, 0, if (t < 0.98) 0f else 0.5f)
++                    vm.setEq(other, 1, if (t < 0.98) 0.3f else 0.5f)   // 3.7.195: voz (médios) da que entra protegida até o drop
+                 }
+             }
+             if (blend) vm.setRateExact(cur, (blendR0 + (blendR1 - blendR0) * s).coerceIn(0.5f, 2f))
+@@ -1421,7 +1430,7 @@
+         if (style == Style.ECHO || style == Style.REVERB || style == Style.WASH || style == Style.RISER) vm.restoreFx(cur)   // volta o efeito que o DJ tinha escolhido
+         if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO || style == Style.DROP || style == Style.FILTERX || style == Style.WASH || style == Style.RISER) vm.setFilter(cur, 0.5f)
+         if (style == Style.FILTERX || style == Style.EQ || style == Style.FILTER) vm.setFilter(other, 0.5f)
+-        if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO) { for (b in 0..2) { vm.setEq(cur, b, 0.5f); vm.setEq(other, b, 0.5f) } }
++        if (style == Style.EQ || style == Style.FILTER || style == Style.ECHO || style == Style.DROP) { for (b in 0..2) { vm.setEq(cur, b, 0.5f); vm.setEq(other, b, 0.5f) } }
+         if (style == Style.LOOP && vm.decks.value[cur].loopBeats == 4) vm.toggleLoop(cur, 4)
+         if (guardVoice) { vm.setStemGain(other, 0, 1f); vm.stemPreset(cur, 0) }
+         vm.setCrossfader(nextSide)
+diff --git a/app/src/main/java/app/djfusion/audio/BeatThis.kt b/app/src/main/java/app/djfusion/audio/BeatThis.kt
+--- a/app/src/main/java/app/djfusion/audio/BeatThis.kt
++++ b/app/src/main/java/app/djfusion/audio/BeatThis.kt
+@@ -264,13 +264,26 @@
+         val d = DoubleArray(n - 1) { (beats[it + 1] - beats[it]).toDouble() }
+         val med = d.sorted()[d.size / 2]
+         if (med < 15.0 || med > 60.0) return null      // 200 a 50 BPM
+-        val idx = IntArray(n)
+-        var cur = 0
+-        for (i in 1 until n) { cur += max(1, (d[i - 1] / med).roundToInt()); idx[i] = cur }
++        // 3.7.195: período inicial = média dos intervalos a ±25% da mediana (a mediana sozinha é inteira: quadros de 20 ms)
++        var gs = 0.0; var gc = 0
++        for (x in d) if (abs(x - med) <= 0.25 * med) { gs += x; gc++ }
++        val p0 = if (gc > 0) gs / gc else med
++        // busca fina do período (±3%, passos de 0,05%) pela coerência de fase de todas as batidas: batidas falsas e perdidas
++        // não desmontam a contagem (antes a contagem somava intervalos e, com batidas falsas, a confiança caía a ~5%)
++        var bestP = p0; var bestMag = -1.0; var bestRe = 0.0; var bestIm = 0.0
++        for (step in -60..60) {
++            val p = p0 * (1.0 + step * 0.0005)
++            var re = 0.0; var im = 0.0
++            for (y in beats) { val ang = 2.0 * Math.PI * y / p; re += kotlin.math.cos(ang); im += kotlin.math.sin(ang) }
++            val mag = re * re + im * im
++            if (mag > bestMag) { bestMag = mag; bestP = p; bestRe = re; bestIm = im }
++        }
++        val ph0 = kotlin.math.atan2(bestIm, bestRe) / (2.0 * Math.PI) * bestP
++        val idx = IntArray(n) { ((beats[it] - ph0) / bestP).roundToInt() }
+         val inl = BooleanArray(n) { true }
+-        var a = beats[0].toDouble()
+-        var b = med
+-        repeat(3) {
++        var a = ph0
++        var b = bestP
++        repeat(4) {
+             var sx = 0.0; var sy = 0.0; var sxx = 0.0; var sxy = 0.0; var c = 0
+             for (i in 0 until n) if (inl[i]) {
+                 val x = idx[i].toDouble(); val y = beats[i].toDouble()
+@@ -280,6 +293,9 @@
+             if (c < 8 || den <= 0.0) return null
+             b = (c * sxy - sx * sy) / den
+             a = (sy - b * sx) / c
++            if (b <= 0.0) return null
++            // contagem ABSOLUTA recalculada a cada passada com a reta nova
++            for (i in 0 until n) idx[i] = ((beats[i] - a) / b).roundToInt()
+             for (i in 0 until n) inl[i] = abs(beats[i] - (a + b * idx[i])) <= 2.5
+         }
+         var k = 0

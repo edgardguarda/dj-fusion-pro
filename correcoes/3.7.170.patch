@@ -1,0 +1,537 @@
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDjScreen.kt
+@@ -10,7 +10,11 @@
+ import androidx.compose.foundation.layout.fillMaxHeight
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.height
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.role
++import androidx.compose.ui.semantics.semantics
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.rememberScrollState
+@@ -78,6 +82,26 @@
+                     Text("LIMPAR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.Center))
+                 }
+             }
++            if (queue.isNotEmpty()) {
++                val lib by vm.tracks.collectAsStateWithLifecycle()
++                for ((i, qid) in queue.take(6).withIndex()) {
++                    Row(Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(6.dp)).background(Metal.Row).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
++                        Text("${i + 1}. " + (lib.firstOrNull { it.id == qid }?.title ?: "música da fila"), color = Metal.Text, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
++                        for ((sym, desc, act) in listOf(
++                            Triple("⏫", "Travar esta música como a próxima", { vm.autoDj.queueToFront(qid) }),
++                            Triple("▲", "Subir esta música na fila", { vm.autoDj.moveInQueue(qid, -1) }),
++                            Triple("▼", "Descer esta música na fila", { vm.autoDj.moveInQueue(qid, 1) }),
++                            Triple("✕", "Tirar esta música da fila", { vm.autoDj.removeFromQueue(qid) }),
++                        )) {
++                            Text(sym, color = Metal.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier
++                                .clickable { act() }
++                                .semantics { contentDescription = desc; role = androidx.compose.ui.semantics.Role.Button }
++                                .padding(horizontal = 8.dp, vertical = 4.dp))
++                        }
++                    }
++                }
++                if (queue.size > 6) Text("…e mais ${queue.size - 6} na fila.", color = Metal.TextMuted, fontSize = 11.sp)
++            }
+             Text("Parar sozinho depois de:", color = Metal.TextMuted, fontSize = 11.sp)
+             Row(Modifier.fillMaxWidth().height(36.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                 for ((label, n) in listOf("NUNCA" to 0, "5" to 5, "10" to 10, "20" to 20, "40" to 40)) {
+diff --git a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt b/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
+--- a/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
++++ b/app/src/main/java/app/djfusion/ui/HarmonyUi.kt
+@@ -53,7 +53,7 @@
+     fun keyText(k: MusicalKey): String = if (keyLetters) k.letter else if (keyOpen) k.openKey else k.code
+     /** O que o visor de tempo do deck mostra: 0 TOCADO, 1 RESTANTE, 2 TOTAL da música, 3 hora em que TERMINA, 4 COMPASSO (compasso.batida). */
+     var timeMode by androidx.compose.runtime.mutableStateOf(0)
+-    val TIME_MODE_NAMES = listOf("TEMPO TOCADO", "TEMPO RESTANTE", "DURAÇÃO TOTAL", "HORA EM QUE TERMINA", "COMPASSO E BATIDA")
++    val TIME_MODE_NAMES = listOf("TEMPO TOCADO", "TEMPO RESTANTE", "DURAÇÃO TOTAL", "HORA EM QUE TERMINA", "COMPASSO E BATIDA", "FRASE (16 BATIDAS)")
+     /** Visor do deck mostra o tempo que falta em vez do tocado (compatibilidade: é o modo 1). */
+     var remaining: Boolean
+         get() = timeMode == 1
+diff --git a/app/src/main/java/app/djfusion/ui/MidiScreen.kt b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/MidiScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/MidiScreen.kt
+@@ -294,6 +294,20 @@
+             "DJ2GO2: PAD MODE escolhe o que os pads fazem: CUES (segurando PAD MODE apaga), AUTO (loops 1, 2, 4, 8), MANUAL (IN, OUT, liga/desliga, volta ao início) e SAMPLER.",
+             color = Metal.TextMuted, fontSize = 12.sp,
+         )
++        val exportMap = androidx.activity.compose.rememberLauncherForActivityResult(
++            androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
++        ) { uri -> if (uri != null) vm.exportMidiMap(uri) }
++        val importMap = androidx.activity.compose.rememberLauncherForActivityResult(
++            androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
++        ) { uri -> if (uri != null) vm.importMidiMap(uri) }
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(44.dp)) {
++            MetalButton("Salvar o mapa MIDI de agora num arquivo", { vm.beginPicker(); exportMap.launch("mapa-midi-edgard-guarda.txt") }, modifier = Modifier.weight(1f)) {
++                Text("EXPORTAR MAPA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
++            }
++            MetalButton("Carregar um mapa MIDI de um arquivo", { vm.beginPicker(); importMap.launch(arrayOf("text/plain", "*/*")) }, modifier = Modifier.weight(1f)) {
++                Text("IMPORTAR MAPA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
++            }
++        }
+         val take by vm.takeoverOn.collectAsStateWithLifecycle()
+         MetalButton(
+             description = "Faders da controladora assumem só ao alcançar a posição do app (soft takeover)",
+diff --git a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/LibraryScreen.kt
+@@ -73,11 +73,13 @@
+     var quick by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+     val playedNow by vm.playedIds.collectAsStateWithLifecycle()
+     val refBpm = refDeck?.takeIf { it.hasBpm }?.playedBpm ?: 0.0
+-    val base = remember(tracks, quick, refKey, refBpm, playedNow) {
++    val refEnergy = (decks.firstOrNull { it.playing && it.energyLevel > 0 } ?: decks.firstOrNull { it.loaded && it.energyLevel > 0 })?.energyLevel ?: 0
++    val base = remember(tracks, quick, refKey, refBpm, playedNow, refEnergy) {
+         var out = tracks
+         if (quick and 1 != 0 && refKey != null) out = out.filter { r -> r.key?.let { Camelot.distance(refKey, it) <= 1 } == true }
+         if (quick and 2 != 0 && refBpm > 0.0) out = out.filter { r -> r.bpm > 0 && kotlin.math.abs(r.bpm - refBpm) / refBpm <= 0.06 }
+         if (quick and 4 != 0) out = out.filter { it.id !in playedNow }
++        if (quick and 8 != 0 && refEnergy > 0) out = out.filter { r -> r.energyLevel > 0 && kotlin.math.abs(r.energyLevel - refEnergy) <= 2 }
+         out
+     }
+     // agrupar por artista, gênero ou pasta (a pasta faz o papel de álbum: quase todo mundo guarda um álbum por pasta)
+@@ -210,6 +212,7 @@
+             SortChip("Tom que combina", quick and 1 != 0, "Mostrar só músicas com tom que combina com o deck tocando (pode juntar com os outros filtros)") { quick = quick xor 1 }
+             SortChip("BPM parecido", quick and 2 != 0, "Mostrar só músicas com andamento até 6% de diferença do deck tocando (pode juntar com os outros filtros)") { quick = quick xor 2 }
+             SortChip("Não tocadas", quick and 4 != 0, "Mostrar só músicas que ainda não tocaram hoje (pode juntar com os outros filtros)") { quick = quick xor 4 }
++            SortChip("Energia parecida", quick and 8 != 0, "Mostrar só músicas com energia até 2 níveis de diferença do deck tocando (pode juntar com os outros filtros)") { quick = quick xor 8 }
+             SortChip("Importação", sort == SortOrder.IMPORT) { vm.setSort(SortOrder.IMPORT) }
+             val autoOrder by vm.autoOrder.collectAsStateWithLifecycle()
+             SortChip(if (autoOrder) "AUTO: TOM+BPM ✓" else "AUTO: MANTER ORDEM", autoOrder, "Ao importar músicas: ligado ordena por tom (Camelot) e BPM; desligado mantém a ordem em que entraram") { vm.toggleAutoOrder() }
+@@ -245,7 +248,7 @@
+                 Text(
+                     if (quick != 0 && tracks.isNotEmpty()) {
+                         "Nenhuma música com esses filtros agora. Toque num filtro de novo para desligar" +
+-                            (if (quick != 4) " (tom e BPM comparam com o deck que está tocando)." else ".")
++                            (if (quick != 4) " (tom, BPM e energia comparam com o deck que está tocando)." else ".")
+                     } else if (libFilter == 1) {
+                         "Nenhuma favorita ainda. Toque na estrela ☆ de uma música."
+                     } else if (libFilter == 2) {
+diff --git a/app/src/main/java/app/djfusion/ui/FxScreen.kt b/app/src/main/java/app/djfusion/ui/FxScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/FxScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/FxScreen.kt
+@@ -75,6 +75,26 @@
+                 modifier = Modifier.weight(0.7f).fillMaxHeight(),
+             ) { Text("DESLIGA", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
+         }
++        // presets de efeitos: toque em P1..P3 liga o que foi guardado; com SALVAR ligado, o toque guarda os efeitos de agora
++        val presetsVer by vm.fxPresetsVersion.collectAsStateWithLifecycle()
++        var savingPreset by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
++        Row(Modifier.fillMaxWidth().height(30.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            for (n in 1..3) {
++                val saved = presetsVer >= 0 && vm.fxPresetSaved(n)
++                MetalButton(
++                    description = "Preset de efeitos $n do deck $name (tela de efeitos). " + (if (savingPreset) "Guarda os efeitos de agora." else if (saved) "Liga os efeitos guardados." else "Ainda vazio."),
++                    onPress = { if (savingPreset) { vm.saveFxPreset(deck, n); savingPreset = false } else vm.loadFxPreset(deck, n) },
++                    led = color, ledOn = saved,
++                    modifier = Modifier.weight(1f).fillMaxHeight(),
++                ) { Text("PRESET $n", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++            }
++            MetalButton(
++                description = "Guardar os efeitos de agora do deck $name num preset (ligado: $savingPreset). Depois toque em PRESET 1, 2 ou 3.",
++                onPress = { savingPreset = !savingPreset },
++                led = Metal.Warning, ledOn = savingPreset,
++                modifier = Modifier.weight(1f).fillMaxHeight(),
++            ) { Text(if (savingPreset) "ESCOLHA ▸" else "SALVAR", color = Metal.OnMetal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1) }
++        }
+         for (row in 0..1) Row(Modifier.fillMaxWidth().height(32.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+             val names = FX_NAMES
+             for (t in (row * 6 + 1)..minOf(FX_NAMES.size, row * 6 + 6)) {
+diff --git a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/SettingsScreen.kt
+@@ -519,8 +519,9 @@
+                 "TOCADO" to "Visor mostra o tempo tocado", "RESTANTE" to "Visor mostra o tempo que falta",
+                 "TOTAL" to "Visor mostra a duração total da música", "FIM ÀS" to "Visor mostra a hora do relógio em que a música termina",
+                 "COMPASSO" to "Visor mostra o compasso e a batida, como 12.3",
++                "FRASE" to "Visor mostra a frase de 16 batidas e a batida dentro dela, como F3.9",
+             ),
+-            DisplayPrefs.timeMode.coerceIn(0, 4),
++            DisplayPrefs.timeMode.coerceIn(0, 5),
+         ) { DisplayPrefs.timeMode = it }
+         val portrait by vm.portrait.collectAsStateWithLifecycle()
+         val ctx = androidx.compose.ui.platform.LocalContext.current
+@@ -653,7 +654,7 @@
+                         val v = prefs.getString("p$slot", null)?.split(',')?.mapNotNull { it.toIntOrNull() }
+                         if (v != null && v.size >= 9) {
+                             vm.setSkin(v[0]); DisplayPrefs.textSize = v[1].coerceIn(0, 2); DisplayPrefs.haptics = v[2] == 1
+-                            DisplayPrefs.keyLetters = v[3] == 1; DisplayPrefs.keyOpen = v[4] == 1; DisplayPrefs.timeMode = v[5].coerceIn(0, 4)
++                            DisplayPrefs.keyLetters = v[3] == 1; DisplayPrefs.keyOpen = v[4] == 1; DisplayPrefs.timeMode = v[5].coerceIn(0, 5)
+                             DisplayPrefs.waveStyle = v[6].coerceIn(0, 20); DisplayPrefs.waveType = v[7].coerceIn(0, 5); vm.setLatency(v[8].coerceIn(0, 2))
+                             vm.say("Perfil $slot carregado.")
+                         }
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -261,11 +261,48 @@
+     ElapsedText(vm, live, deck, ui, Metal.Text, modifier.background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp), 13)
+ }
+ 
++/** Loop de emergência: segura 4 batidas no deck se a próxima música atrasar ou falhar. Toque de novo sai do loop. */
++@Composable
++private fun EmergencyLoopChip(vm: AppViewModel, deck: Int, ui: DeckUi) {
++    val on = ui.loopBeats == 4
++    Text(
++        "LOOP 4", color = if (on) Color.White else Metal.Text, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
++        modifier = Modifier.padding(start = 4.dp).clip(RoundedCornerShape(4.dp))
++            .background(if (on) Color(0xFFB3261E) else Color(0xAA000000))
++            .clickable { vm.toggleLoop(deck, 4) }
++            .semantics { contentDescription = "Loop de emergência de 4 batidas no deck ${AppViewModel.deckName(deck)}: segura a música se a próxima atrasar. Toque de novo para sair" }
++            .padding(horizontal = 5.dp, vertical = 2.dp),
++    )
++}
++
++/** Janela para confirmar ou corrigir o tom da música do deck. */
++@Composable
++private fun KeyPickDialog(vm: AppViewModel, deck: Int, onClose: () -> Unit) {
++    val all = (0..11).flatMap { tn -> listOf(false, true).map { mn -> MusicalKey.of(tn, mn) } }.sortedBy { it.number * 2 + (if (it.minor) 0 else 1) }
++    androidx.compose.material3.AlertDialog(
++        onDismissRequest = onClose,
++        confirmButton = { androidx.compose.material3.TextButton(onClick = onClose) { Text("FECHAR") } },
++        title = { Text("Tom da música no deck ${AppViewModel.deckName(deck)}") },
++        text = {
++            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
++                Text("Toque no tom certo. Fica salvo para esta música.", fontSize = 13.sp)
++                for (row in all.chunked(6)) {
++                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
++                        for (k in row) androidx.compose.material3.TextButton(onClick = { vm.setTrackKey(deck, k); onClose() }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) {
++                            Text(DisplayPrefs.keyText(k), fontSize = 13.sp, maxLines = 1)
++                        }
++                    }
++                }
++            }
++        },
++    )
++}
++
+ @Composable
+ private fun ElapsedText(vm: AppViewModel, live: State<LiveUi>, deck: Int, ui: DeckUi, color: Color, modifier: Modifier = Modifier, sizeSp: Int = 15) {
+     val pos = live.value.decks[deck].positionFrames
+     val length = ui.lengthFrames
+-    val mode = if (length > 0) DisplayPrefs.timeMode.coerceIn(0, 4) else 0
++    val mode = if (length > 0) DisplayPrefs.timeMode.coerceIn(0, 5) else 0
+     val text = when {
+         !ui.loaded -> "-:--.-"
+         mode == 1 -> "-" + formatTimeTenths(framesToMs(length - pos))
+@@ -283,17 +320,28 @@
+                 String.format(java.util.Locale.ROOT, "C %d.%d", (beats / 4).toInt() + 1, (beats % 4).toInt() + 1)
+             }
+         }
++        mode == 5 -> {
++            if (!ui.hasBpm || ui.bpm <= 0.0 || pos < ui.firstBeatFrame) "F --"
++            else {
++                val beats = (pos - ui.firstBeatFrame) / (48000.0 * 60.0 / ui.bpm)
++                String.format(java.util.Locale.ROOT, "F%d.%d", (beats / 16).toInt() + 1, (beats % 16).toInt() + 1)
++            }
++        }
+         else -> formatTimeTenths(framesToMs(pos))
+     }
++    // aviso de fim de música: nos últimos 15 s (com o deck tocando) o relógio pisca em vermelho, em qualquer modo
++    val leftSec = if (ui.loaded && length > 0) (length - pos) / (48000.0 * ui.rate.coerceAtLeast(0.1f)) else 999.0
++    val ending = ui.playing && leftSec in 0.0..15.0
++    val shownColor = if (ending && ((length - pos) / 24000L) % 2L == 0L) Color(0xFFFF4D4D) else color
+     val next = { 
+         DisplayPrefs.timeMode = (DisplayPrefs.timeMode + 1) % DisplayPrefs.TIME_MODE_NAMES.size
+         vm.say("Visor de tempo: ${DisplayPrefs.TIME_MODE_NAMES[DisplayPrefs.timeMode]}. Toque de novo para trocar.")
+     }
+     Text(
+         text,
+-        color = color, fontSize = sizeSp.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1,
++        color = shownColor, fontSize = sizeSp.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1,
+         modifier = modifier
+-            .semantics { contentDescription = "Tempo do deck: toque para trocar entre tocado, restante, total, hora do fim e compasso"; role = Role.Button; onClick { next(); true } }
++            .semantics { contentDescription = "Tempo do deck: toque para trocar entre tocado, restante, total, hora do fim, compasso e frase"; role = Role.Button; onClick { next(); true } }
+             .pointerInput(Unit) { detectTapGestures(onTap = { next() }) },
+     )
+ }
+@@ -393,6 +441,8 @@
+     val name = AppViewModel.deckName(deck)
+     val ready = ui.loaded && !ui.loading
+     val hint = emptyHint(vm, deck)
++    var showKeyPick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
++    if (showKeyPick) KeyPickDialog(vm, deck) { showKeyPick = false }
+     Column(
+         Modifier.width(92.dp).fillMaxHeight().padding(horizontal = 4.dp),
+         verticalArrangement = Arrangement.spacedBy(5.dp),
+@@ -441,7 +491,7 @@
+                     ui.shownKey, otherKey, small = true, guess = ui.shownKeyGuess,
+                     modifier = Modifier
+                         .semantics { contentDescription = "Tom do deck $name" + (if (ui.shownKey == null && ui.shownKeyGuess != null) " (provável, sem certeza)" else "") + ": toque para alternar Camelot e letras"; role = Role.Button; onClick { DisplayPrefs.keyLetters = !DisplayPrefs.keyLetters; true } }
+-                        .pointerInput(Unit) { detectTapGestures(onTap = { DisplayPrefs.keyLetters = !DisplayPrefs.keyLetters }) },
++                        .pointerInput(Unit) { detectTapGestures(onTap = { DisplayPrefs.keyLetters = !DisplayPrefs.keyLetters }, onLongPress = { showKeyPick = true }) },
+                 )
+             }
+             if (ui.keyShift != 0) {
+@@ -1394,6 +1444,7 @@
+         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+             Text(shown, color = InoxText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+             if (ui.loaded && !ui.loading) RemainingText(vm, live, deck, ui, Modifier.padding(start = 6.dp))
++            if (ui.loaded && !ui.loading) EmergencyLoopChip(vm, deck, ui)
+         }
+         if (ui.loaded) {
+             // sempre reserva a linha do artista (mesmo sem artista) para o título e a onda ficarem na mesma altura nos dois decks
+@@ -1436,6 +1487,8 @@
+ /** Coluna ao lado do disco: BPM grande, tom, TAP e divisão do andamento, KEY-LOCK, SLIP, PADS e STEMS. */
+ @Composable
+ private fun VisualSide(vm: AppViewModel, deck: Int, ui: DeckUi, otherKey: MusicalKey?) {
++    var showKeyPick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
++    if (showKeyPick) KeyPickDialog(vm, deck) { showKeyPick = false }
+     val color = deckColor(deck)
+     val name = AppViewModel.deckName(deck)
+     val ready = ui.loaded && !ui.loading
+@@ -1457,7 +1510,7 @@
+                 ui.shownKey, otherKey, small = true, guess = ui.shownKeyGuess,
+                 modifier = Modifier
+                     .semantics { contentDescription = "Tom do deck $name: toque para alternar Camelot e letras"; role = Role.Button; onClick { DisplayPrefs.keyLetters = !DisplayPrefs.keyLetters; true } }
+-                    .pointerInput(Unit) { detectTapGestures(onTap = { DisplayPrefs.keyLetters = !DisplayPrefs.keyLetters }) },
++                    .pointerInput(Unit) { detectTapGestures(onTap = { DisplayPrefs.keyLetters = !DisplayPrefs.keyLetters }, onLongPress = { showKeyPick = true }) },
+             )
+         }
+         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+diff --git a/app/src/main/java/app/djfusion/ui/AutoDj.kt b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+--- a/app/src/main/java/app/djfusion/ui/AutoDj.kt
++++ b/app/src/main/java/app/djfusion/ui/AutoDj.kt
+@@ -1499,6 +1499,21 @@
+     }
+     fun clearQueue() { _queue.value = emptyList(); vm.say("Fila do AUTO DJ limpa.") }
+ 
++    /** Sobe ([delta] negativo) ou desce uma música na fila. */
++    fun moveInQueue(id: Long, delta: Int) {
++        _queue.update { l ->
++            val i = l.indexOf(id)
++            val j = (i + delta).coerceIn(0, (l.size - 1).coerceAtLeast(0))
++            if (i < 0 || j == i) l else l.toMutableList().also { m -> m.removeAt(i); m.add(j, id) }
++        }
++    }
++
++    /** Tira uma música da fila. */
++    fun removeFromQueue(id: Long) { _queue.update { it - id } }
++
++    /** Trava esta música como a próxima. */
++    fun queueToFront(id: Long) { _queue.update { l -> if (id !in l) l else listOf(id) + (l - id) } }
++
+     /** Onde a música adicionada entra na fila. */
+     enum class QueuePlace { NEXT, LAST, BEST }
+ 
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -2464,6 +2464,19 @@
+ 
+     fun shiftKey(deck: Int, delta: Int) = setKeyShift(deck, _decks.value[deck].keyShift + delta)
+ 
++    /** O DJ confirma ou corrige o tom detectado desta música (fica salvo na biblioteca com confiança total). */
++    fun setTrackKey(deck: Int, key: MusicalKey) {
++        val d = _decks.value[deck]
++        if (!d.loaded) { say("Carregue uma música no deck ${deckName(deck)} primeiro."); return }
++        setDeck(deck) { it.copy(keyTonic = key.tonic, keyMinor = key.minor, keyConf = 1f) }
++        val id = d.trackId
++        if (id >= 0) viewModelScope.launch(Dispatchers.IO) {
++            val a = db.analysis(id) ?: return@launch
++            db.saveAnalysis(id, a.copy(keyTonic = key.tonic, keyMinor = key.minor, keyConf = 1f))
++        }
++        say("Tom do deck ${deckName(deck)} confirmado: ${DisplayPrefs.keyText(key)}.")
++    }
++
+     /** Acerta o tom deste deck para combinar com o outro (menor deslocamento que deixa compatível na roda). */
+     fun matchKey(deck: Int) {
+         val d = _decks.value[deck]
+@@ -3131,7 +3144,7 @@
+     private val displayPrefsLoaded: Boolean = run {
+         DisplayPrefs.keyLetters = outPrefs.getBoolean("key_letters", false)
+         DisplayPrefs.keyOpen = outPrefs.getBoolean("key_open", false)
+-        DisplayPrefs.timeMode = outPrefs.getInt("time_mode", if (outPrefs.getBoolean("remaining", false)) 1 else 0).coerceIn(0, 4)
++        DisplayPrefs.timeMode = outPrefs.getInt("time_mode", if (outPrefs.getBoolean("remaining", false)) 1 else 0).coerceIn(0, 5)
+         DisplayPrefs.waveStyle = outPrefs.getInt("wave_style", 5).coerceIn(0, 20)
+         DisplayPrefs.waveGainPct = outPrefs.getInt("wave_gain", 100).coerceIn(70, 160)
+         DisplayPrefs.waveHueLo = outPrefs.getInt("wave_hue_lo", 220).coerceIn(0, 360)
+@@ -3771,6 +3784,39 @@
+         setDeck(deck) { it.copy(fxSel = slot.coerceIn(0, 2)) }
+     }
+ 
++    private val fxPresetPrefs = app.getSharedPreferences("fx_presets", android.content.Context.MODE_PRIVATE)
++    private val _fxPresetsVersion = MutableStateFlow(0)
++    /** Muda toda vez que um preset de efeitos é guardado (a tela de efeitos se atualiza). */
++    val fxPresetsVersion: StateFlow<Int> = _fxPresetsVersion.asStateFlow()
++    fun fxPresetSaved(n: Int): Boolean = fxPresetPrefs.contains("p$n")
++
++    /** Guarda os efeitos que estão ligados no deck (os 3 encaixes, a quantidade e a divisão da batida) no preset [n]. */
++    fun saveFxPreset(deck: Int, n: Int) {
++        val d = _decks.value[deck]
++        val s = (0..2).joinToString(";") { "${d.fxTypeAt(it)},${d.fxAmountAt(it)}" } + ";" + d.fxBeats
++        fxPresetPrefs.edit().putString("p$n", s).apply()
++        _fxPresetsVersion.value = _fxPresetsVersion.value + 1
++        say("Preset $n guardado com os efeitos do deck ${deckName(deck)}.")
++    }
++
++    /** Liga no deck os efeitos guardados no preset [n]. */
++    fun loadFxPreset(deck: Int, n: Int) {
++        val s = fxPresetPrefs.getString("p$n", null)
++        if (s == null) { say("Preset $n ainda está vazio. Ligue SALVAR e toque nele para guardar."); return }
++        val parts = s.split(";")
++        if (parts.size < 4) return
++        clearFx(deck)
++        for (slot in 0..2) {
++            val kv = parts[slot].split(",")
++            val ty = kv.getOrNull(0)?.toIntOrNull() ?: 0
++            val am = kv.getOrNull(1)?.toFloatOrNull() ?: 0.5f
++            if (ty > 0) { setFxSlot(deck, slot); setFx(deck, ty); setFxAmount(deck, am) }
++        }
++        setFxSlot(deck, 0)
++        parts[3].toFloatOrNull()?.let { setFxBeats(deck, it) }
++        say("Preset $n aplicado no deck ${deckName(deck)}.")
++    }
++
+     /** Desliga os 3 efeitos do deck de uma vez. */
+     fun clearFx(deck: Int) {
+         setDeck(deck) { it.copy(fxType = 0, fx2Type = 0, fx3Type = 0) }
+@@ -4511,7 +4557,7 @@
+ 
+     // ------------------------------------------------------------------ backup
+ 
+-    private val backupPrefs = listOf("output", "set", "autodj", "jog", "tom_por_musica", "playlists", "midi", "pastas", "andamento", "macros", "perfis")
++    private val backupPrefs = listOf("output", "set", "autodj", "jog", "tom_por_musica", "playlists", "midi", "pastas", "andamento", "macros", "perfis", "fx_presets")
+ 
+     /** Salva biblioteca (análises, grades, hot cues), playlists e ajustes num arquivo .zip em Documentos. */
+     /** Biblioteca (análises, grades, cues, playlists) e ajustes num .zip. */
+@@ -4573,6 +4619,28 @@
+     }
+ 
+     /** Restaura um backup .zip escolhido pelo usuário. O app precisa ser reaberto depois. */
++    /** Salva o mapa MIDI de agora num arquivo de texto (para backup ou para passar a outro aparelho). */
++    fun exportMidiMap(uri: Uri) {
++        val text = midi.exportMapText()
++        viewModelScope.launch {
++            val ok = withContext(Dispatchers.IO) {
++                runCatching { getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
++            }
++            say(if (ok) "Mapa MIDI salvo no arquivo escolhido." else "Não consegui salvar o mapa MIDI.")
++        }
++    }
++
++    /** Carrega um mapa MIDI salvo antes (substitui o mapa de agora). */
++    fun importMidiMap(uri: Uri) {
++        viewModelScope.launch {
++            val text = withContext(Dispatchers.IO) {
++                runCatching { getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
++            }
++            val n = if (text == null) 0 else midi.importMapText(text)
++            say(if (n == 0) "Esse arquivo não tem um mapa MIDI válido. Nada mudou." else "Mapa MIDI importado: $n controles.")
++        }
++    }
++
+     fun importBackup(uri: Uri) {
+         viewModelScope.launch(Dispatchers.IO) {
+             val app = getApplication<Application>()
+diff --git a/app/src/main/java/app/djfusion/midi/MidiHub.kt b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+--- a/app/src/main/java/app/djfusion/midi/MidiHub.kt
++++ b/app/src/main/java/app/djfusion/midi/MidiHub.kt
+@@ -884,6 +884,20 @@
+         save()
+     }
+ 
++    /** Texto do mapa atual (para exportar e compartilhar). */
++    fun exportMapText(): String = map.serialize()
++
++    /** Troca o mapa pelo do texto importado e guarda. Devolve quantos controles entraram (0 = texto sem mapa válido, nada muda). */
++    fun importMapText(text: String): Int {
++        val probe = MidiMap()
++        probe.load(text)
++        if (probe.count() == 0) return 0
++        map.load(text)
++        lastAbs.clear()
++        save()
++        return map.count()
++    }
++
+     private fun save() {
+         rebuildFast()
+         _jogModes.value = listOf(0, 1).map { map.relMode("d$it.jog") }
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1897,3 +1897,10 @@
+ b433115b	在 Play 商店管理订阅
+ aebe1418	重试
+ 089a9e1e	在 Play 商店打开
++080012e0	循环 4
++96edc1a2	乐句
++cd98006a	相近能量
++64df8dae	选择 ▸
++cedbee7d	导出映射
++c0dacd6a	导入映射
++e5b0f512	点按正确的调。将为这首歌保存。
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1897,3 +1897,10 @@
+ b433115b	GESTISCI L'ABBONAMENTO SU PLAY STORE
+ aebe1418	RIPROVA
+ 089a9e1e	APRI SU PLAY STORE
++080012e0	LOOP 4
++96edc1a2	FRASE
++cd98006a	Energia simile
++64df8dae	SCEGLI ▸
++cedbee7d	ESPORTA MAPPA
++c0dacd6a	IMPORTA MAPPA
++e5b0f512	Tocca il tono giusto. Viene salvato per questo brano.
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1897,3 +1897,10 @@
+ b433115b	MANAGE SUBSCRIPTION ON PLAY STORE
+ aebe1418	TRY AGAIN
+ 089a9e1e	OPEN ON PLAY STORE
++080012e0	LOOP 4
++96edc1a2	PHRASE
++cd98006a	Similar energy
++64df8dae	PICK ▸
++cedbee7d	EXPORT MAP
++c0dacd6a	IMPORT MAP
++e5b0f512	Tap the right key. It is saved for this track.
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1897,3 +1897,10 @@
+ b433115b	Play ストアで定期購入を管理
+ aebe1418	もう一度試す
+ 089a9e1e	Play ストアで開く
++080012e0	ループ4
++96edc1a2	フレーズ
++cd98006a	似たエネルギー
++64df8dae	選択 ▸
++cedbee7d	マップを書き出す
++c0dacd6a	マップを読み込む
++e5b0f512	正しいキーをタップ。この曲に保存されます。
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1897,3 +1897,10 @@
+ b433115b	GÉRER L'ABONNEMENT SUR PLAY STORE
+ aebe1418	RÉESSAYER
+ 089a9e1e	OUVRIR SUR PLAY STORE
++080012e0	LOOP 4
++96edc1a2	PHRASE
++cd98006a	Énergie proche
++64df8dae	CHOISIR ▸
++cedbee7d	EXPORTER LE MAPPAGE
++c0dacd6a	IMPORTER LE MAPPAGE
++e5b0f512	Touchez la bonne tonalité. Elle est enregistrée pour ce morceau.
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1897,3 +1897,10 @@
+ b433115b	ADMINISTRAR SUSCRIPCIÓN EN PLAY STORE
+ aebe1418	INTENTAR DE NUEVO
+ 089a9e1e	ABRIR EN PLAY STORE
++080012e0	LOOP 4
++96edc1a2	FRASE
++cd98006a	Energía parecida
++64df8dae	ELIGE ▸
++cedbee7d	EXPORTAR MAPA
++c0dacd6a	IMPORTAR MAPA
++e5b0f512	Toca el tono correcto. Se guarda para esta canción.

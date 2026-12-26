@@ -1,0 +1,656 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,6 +16,11 @@
+         versionName = "3.7.54"
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+ 
++        // Assinatura (Play Store): só vale na versão feita para publicar (DJ_LICENSE=1). As versões de teste não bloqueiam.
++        buildConfigField("boolean", "LICENSE_ENFORCED", (System.getenv("DJ_LICENSE") == "1").toString())
++        // impressão digital (SHA-256) da assinatura do app na Play Store; várias separadas por vírgula. Veja docs/SEGURANCA_E_LICENCA.md
++        buildConfigField("String", "LICENSE_CERT", "\"" + (System.getenv("DJ_CERT_SHA256") ?: "").replace("\"", "") + "\"")
++
+         ndk {
+             // arm64: POCO X7 Pro e quase todo celular atual; x86_64: emulador do teste automático
+             abiFilters += listOf("arm64-v8a", "x86_64")
+@@ -37,6 +42,7 @@
+ 
+     buildFeatures {
+         compose = true
++        buildConfig = true
+         prefab = true   // Oboe vem do Maven como pacote Prefab
+     }
+ 
+@@ -120,6 +126,9 @@
+     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")   // rede neural dos stems (Spleeter)
+     implementation("com.google.oboe:oboe:1.9.3")   // 1.9.3: páginas de 16 KB (exigido pela Play Store)
+ 
++    // assinatura mensal pela Play Store (versão 8: aceita pela Play Console até 2027)
++    implementation("com.android.billingclient:billing:8.0.0")
++
+     // atualização dentro do app quando instalado pela Play Store
+     implementation("com.google.android.play:app-update-ktx:2.1.0")
+ 
+diff --git a/app/src/test/java/app/djfusion/LicenseLogicTest.kt b/app/src/test/java/app/djfusion/LicenseLogicTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/app/djfusion/LicenseLogicTest.kt
+@@ -0,0 +1,38 @@
++package app.djfusion
++
++import app.djfusion.license.BillingState
++import app.djfusion.license.LicenseLogic
++import app.djfusion.license.LicenseLogic.Inputs
++import app.djfusion.license.Verdict
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class LicenseLogicTest {
++    private val now = 1_800_000_000_000L
++    private val day = 24L * 3600 * 1000
++    private fun v(enforced: Boolean = true, cert: Boolean = true, play: Boolean = true, b: BillingState, last: Long? = null) =
++        LicenseLogic.decide(Inputs(enforced, cert, play, b, last, now))
++
++    @Test fun versaoDeTesteNuncaBloqueia() = assertEquals(Verdict.LIBERADO, v(enforced = false, cert = false, play = false, b = BillingState.NONE))
++    @Test fun assinaturaAtivaLibera() = assertEquals(Verdict.LIBERADO, v(b = BillingState.ACTIVE))
++    @Test fun semAssinaturaBloqueia() = assertEquals(Verdict.SEM_ASSINATURA, v(b = BillingState.NONE, last = now - day))
++    @Test fun copiaModificadaOuForaDaPlayBloqueia() {
++        assertEquals(Verdict.ADULTERADO, v(cert = false, b = BillingState.ACTIVE))
++        assertEquals(Verdict.ADULTERADO, v(play = false, b = BillingState.ACTIVE))
++    }
++    @Test fun semInternetComVerificacaoRecenteLibera() {
++        assertEquals(Verdict.LIBERADO, v(b = BillingState.UNAVAILABLE, last = now - 2 * day))
++        assertEquals(Verdict.LIBERADO, v(b = BillingState.UNKNOWN, last = now - 2 * day))
++    }
++    @Test fun semInternetHaMuitoTempoBloqueia() {
++        assertEquals(Verdict.OFFLINE, v(b = BillingState.UNAVAILABLE, last = now - 6 * day))
++        assertEquals(Verdict.VERIFICANDO, v(b = BillingState.UNKNOWN, last = null))
++    }
++    @Test fun relogioVoltadoNaoValeComoVerificacao() =
++        assertEquals(Verdict.OFFLINE, v(b = BillingState.UNAVAILABLE, last = now + 3 * day))
++    @Test fun periodoDeTeste() {
++        assertEquals(3, LicenseLogic.trialDays("P3D"))
++        assertEquals(7, LicenseLogic.trialDays("P1W"))
++        assertEquals(0, LicenseLogic.trialDays("P1M"))
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/MainActivity.kt b/app/src/main/java/app/djfusion/MainActivity.kt
+--- a/app/src/main/java/app/djfusion/MainActivity.kt
++++ b/app/src/main/java/app/djfusion/MainActivity.kt
+@@ -14,6 +14,8 @@
+ import app.djfusion.ui.AppRoot
+ import app.djfusion.ui.AppViewModel
+ import app.djfusion.ui.theme.DjFusionTheme
++import androidx.compose.runtime.getValue
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+ import com.google.android.play.core.appupdate.AppUpdateOptions
+ import com.google.android.play.core.install.InstallStateUpdatedListener
+@@ -29,6 +31,7 @@
+ 
+ class MainActivity : ComponentActivity() {
+     private val viewModel: AppViewModel by viewModels()
++    private val license by lazy { app.djfusion.license.LicenseManager(applicationContext) }
+ 
+     /** Janela do Android que pede a permissão do microfone (só quando o usuário liga o MIC). */
+     private val micPermission = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+@@ -90,8 +93,16 @@
+         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+ 
+         app.djfusion.ui.I18n.init(applicationContext)
++        license.start()
+         setContent {
+             DjFusionTheme {
++                val lic by license.ui.collectAsStateWithLifecycle()
++                val liberado = lic.verdict == app.djfusion.license.Verdict.LIBERADO
++                androidx.compose.runtime.LaunchedEffect(liberado) { viewModel.setLicenseLocked(!liberado) }
++                if (!liberado) {
++                    app.djfusion.ui.Paywall(lic, onBuy = { license.buy(this@MainActivity) }, onCheck = { license.refresh() },
++                        onManage = { license.manage(this@MainActivity) }, onStore = { license.openStore(this@MainActivity) })
++                } else
+                 // A tela é um console de tamanho fixo (986 × 443 dp, como no celular com tamanho de tela padrão).
+                 // Se o usuário aumentar "Tamanho da exibição" ou a fonte do sistema, o layout cortaria botões:
+                 // aqui a escala é ajustada para o console caber inteiro em qualquer tela, sem cortar nada.
+@@ -144,6 +155,7 @@
+     override fun onStart() {
+         super.onStart()
+         viewModel.onForeground(true)
++        license.refresh()
+     }
+ 
+     override fun onStop() {
+diff --git a/app/src/main/java/app/djfusion/ui/Paywall.kt b/app/src/main/java/app/djfusion/ui/Paywall.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/ui/Paywall.kt
+@@ -0,0 +1,77 @@
++package app.djfusion.ui
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.widthIn
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.Button
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import app.djfusion.license.LicenseUi
++import app.djfusion.license.Verdict
++import app.djfusion.ui.theme.Metal
++
++/** Tela cheia mostrada quando o app não está liberado (sem assinatura, sem verificação ou cópia não oficial). */
++@Composable
++fun Paywall(ui: LicenseUi, onBuy: () -> Unit, onCheck: () -> Unit, onManage: () -> Unit, onStore: () -> Unit) {
++    Column(
++        Modifier.fillMaxSize().background(Metal.Bg).verticalScroll(rememberScrollState()).padding(24.dp),
++        horizontalAlignment = Alignment.CenterHorizontally,
++        verticalArrangement = Arrangement.Center,
++    ) {
++        Text("EDGARD GUARDA DJ STUDIO", color = Metal.Text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
++        Spacer(Modifier.height(14.dp))
++        val w = Modifier.widthIn(max = 520.dp).fillMaxWidth()
++        when (ui.verdict) {
++            Verdict.VERIFICANDO, Verdict.LIBERADO -> {
++                CircularProgressIndicator(color = Metal.Text)
++                Spacer(Modifier.height(10.dp))
++                Text("Verificando sua assinatura…", color = Metal.TextMuted, fontSize = 15.sp, textAlign = TextAlign.Center)
++            }
++            Verdict.ADULTERADO -> {
++                Text("Este app não é a versão oficial da Google Play (ou foi modificado). Para usar com segurança, instale o app original pela Play Store.", color = Metal.Text, fontSize = 15.sp, textAlign = TextAlign.Center, modifier = w)
++                Spacer(Modifier.height(16.dp))
++                Button(onClick = onStore, modifier = w) { Text("ABRIR NA PLAY STORE") }
++            }
++            Verdict.OFFLINE -> {
++                Text("Não consegui verificar sua assinatura. Conecte o aparelho à internet e toque em tentar de novo.", color = Metal.Text, fontSize = 15.sp, textAlign = TextAlign.Center, modifier = w)
++                Spacer(Modifier.height(16.dp))
++                Button(onClick = onCheck, modifier = w) { Text("TENTAR DE NOVO") }
++            }
++            Verdict.SEM_ASSINATURA -> {
++                Text("Assine para usar o app", color = Metal.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
++                Spacer(Modifier.height(8.dp))
++                val preco = ui.price.ifEmpty { "R$ 19,90" }
++                val terms = if (ui.trialDays > 0)
++                    "Teste grátis por ${ui.trialDays} dias. Depois, $preco por mês, com renovação automática. Cancele quando quiser, antes do fim do teste, em Play Store › Pagamentos e assinaturas › Assinaturas, e nada será cobrado."
++                else "Assinatura mensal de $preco, com renovação automática. Cancele quando quiser em Play Store › Pagamentos e assinaturas › Assinaturas."
++                Text(terms, color = Metal.TextMuted, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = w)
++                if (ui.message.isNotEmpty()) {
++                    Spacer(Modifier.height(8.dp))
++                    Text(ui.message, color = Metal.Text, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = w)
++                }
++                Spacer(Modifier.height(16.dp))
++                Button(onClick = onBuy, enabled = ui.canBuy, modifier = w) { Text(if (ui.trialDays > 0) "COMEÇAR TESTE GRÁTIS" else "ASSINAR") }
++                Spacer(Modifier.height(8.dp))
++                OutlinedButton(onClick = onCheck, modifier = w) { Text("JÁ ASSINEI — VERIFICAR") }
++                Spacer(Modifier.height(8.dp))
++                OutlinedButton(onClick = onManage, modifier = w) { Text("GERENCIAR ASSINATURA NA PLAY STORE") }
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+--- a/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
++++ b/app/src/main/java/app/djfusion/ui/DjLiveScreen.kt
+@@ -256,17 +256,13 @@
+ }
+ 
+ @Composable
+-private fun RemainingText(live: State<LiveUi>, deck: Int, length: Long, modifier: Modifier) {
+-    val pos = live.value.decks[deck].positionFrames
+-    Text(
+-        "-" + formatTimeTenths(framesToMs(length - pos)),
+-        color = Metal.Text, fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+-        modifier = modifier.background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
+-    )
++private fun RemainingText(vm: AppViewModel, live: State<LiveUi>, deck: Int, ui: DeckUi, modifier: Modifier) {
++    // o relógio do cabeçalho da onda também troca de modo ao tocar (tocado, restante, total, hora do fim, compasso)
++    ElapsedText(vm, live, deck, ui, Metal.Text, modifier.background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp), 13)
+ }
+ 
+ @Composable
+-private fun ElapsedText(vm: AppViewModel, live: State<LiveUi>, deck: Int, ui: DeckUi, color: Color) {
++private fun ElapsedText(vm: AppViewModel, live: State<LiveUi>, deck: Int, ui: DeckUi, color: Color, modifier: Modifier = Modifier, sizeSp: Int = 15) {
+     val pos = live.value.decks[deck].positionFrames
+     val length = ui.lengthFrames
+     val mode = if (length > 0) DisplayPrefs.timeMode.coerceIn(0, 4) else 0
+@@ -295,8 +291,8 @@
+     }
+     Text(
+         text,
+-        color = color, fontSize = 15.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1,
+-        modifier = Modifier
++        color = color, fontSize = sizeSp.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1,
++        modifier = modifier
+             .semantics { contentDescription = "Tempo do deck: toque para trocar entre tocado, restante, total, hora do fim e compasso"; role = Role.Button; onClick { next(); true } }
+             .pointerInput(Unit) { detectTapGestures(onTap = { next() }) },
+     )
+@@ -1397,7 +1393,7 @@
+     Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 10.dp), verticalArrangement = Arrangement.Center) {
+         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+             Text(shown, color = InoxText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+-            if (ui.loaded && !ui.loading) RemainingText(live, deck, ui.lengthFrames, Modifier.padding(start = 6.dp))
++            if (ui.loaded && !ui.loading) RemainingText(vm, live, deck, ui, Modifier.padding(start = 6.dp))
+         }
+         if (ui.loaded) {
+             // sempre reserva a linha do artista (mesmo sem artista) para o título e a onda ficarem na mesma altura nos dois decks
+diff --git a/app/src/main/java/app/djfusion/ui/AppViewModel.kt b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+--- a/app/src/main/java/app/djfusion/ui/AppViewModel.kt
++++ b/app/src/main/java/app/djfusion/ui/AppViewModel.kt
+@@ -408,7 +408,18 @@
+         say(if (on) "Mesa TRAVADA. Para destravar, segure o botão DESTRAVAR por 2 segundos." else "Mesa destravada. Você está no comando.")
+     }
+ 
++    /** Sem assinatura ativa (versão da Play Store): a mesa para e ignora controladora e teclado até liberar. */
++    @Volatile private var licenseLocked = false
++    fun setLicenseLocked(on: Boolean) {
++        licenseLocked = on
++        if (on) {
++            runCatching { autoDj.stop() }
++            for (d in 0..3) runCatching { NativeEngine.nativePause(d) }
++        }
++    }
++
+     private fun onMidi(id: String, v: Float) {
++        if (licenseLocked) return
+         val tg = app.djfusion.midi.MidiTargets.get(id)
+         if (tg != null && tg.continuous && !tg.relative && !takeover(id, v)) return
+         if (id == "xfade") { setCrossfader(v); return }
+@@ -1325,7 +1336,7 @@
+      * Devolve true se a tecla foi usada.
+      */
+     fun keyShortcut(keyCode: Int, down: Boolean, repeat: Int): Boolean {
+-        if (_locked.value) return true
++        if (_locked.value || licenseLocked) return true
+         val k = keyCode - android.view.KeyEvent.KEYCODE_F1       // 0 = F1
+         if (k !in 0..10) return false
+         if (k in 0..7) {
+diff --git a/app/src/main/java/app/djfusion/license/LicenseLogic.kt b/app/src/main/java/app/djfusion/license/LicenseLogic.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/license/LicenseLogic.kt
+@@ -0,0 +1,49 @@
++package app.djfusion.license
++
++/** Estado da consulta de assinatura na Google Play. */
++enum class BillingState { UNKNOWN, ACTIVE, NONE, UNAVAILABLE }
++
++/** O que a tela deve fazer. */
++enum class Verdict { LIBERADO, VERIFICANDO, SEM_ASSINATURA, ADULTERADO, OFFLINE }
++
++/**
++ * Regra de liberação do app (função pura: dá para testar sem celular).
++ * Só vale quando [Inputs.enforced] (versão da Play Store). Nas versões de teste tudo fica liberado.
++ */
++object LicenseLogic {
++    /** Quanto tempo o app segue liberado sem conseguir falar com a Play Store (viagem, sem internet). */
++    const val GRACE_MS = 5L * 24 * 3600 * 1000
++    /** Tolerância do relógio: se o relógio do aparelho voltar mais que isso, a última verificação não vale. */
++    const val CLOCK_SLACK_MS = 2L * 3600 * 1000
++
++    class Inputs(
++        val enforced: Boolean,
++        val certOk: Boolean,
++        val fromPlay: Boolean,
++        val billing: BillingState,
++        val lastOkMs: Long?,
++        val nowMs: Long,
++    )
++
++    fun cacheValid(lastOkMs: Long?, nowMs: Long): Boolean =
++        lastOkMs != null && nowMs >= lastOkMs - CLOCK_SLACK_MS && nowMs - lastOkMs <= GRACE_MS
++
++    fun decide(i: Inputs): Verdict {
++        if (!i.enforced) return Verdict.LIBERADO
++        if (!i.certOk || !i.fromPlay) return Verdict.ADULTERADO
++        return when (i.billing) {
++            BillingState.ACTIVE -> Verdict.LIBERADO
++            BillingState.NONE -> Verdict.SEM_ASSINATURA
++            BillingState.UNKNOWN -> if (cacheValid(i.lastOkMs, i.nowMs)) Verdict.LIBERADO else Verdict.VERIFICANDO
++            BillingState.UNAVAILABLE -> if (cacheValid(i.lastOkMs, i.nowMs)) Verdict.LIBERADO else Verdict.OFFLINE
++        }
++    }
++
++    /** "P3D" → 3, "P1W" → 7 (período de teste grátis informado pela Play Store); 0 se não souber. */
++    fun trialDays(iso: String): Int {
++        val d = Regex("^P(?:(\\d+)W)?(?:(\\d+)D)?$").matchEntire(iso) ?: return 0
++        val w = d.groupValues[1].toIntOrNull() ?: 0
++        val dd = d.groupValues[2].toIntOrNull() ?: 0
++        return w * 7 + dd
++    }
++}
+diff --git a/app/src/main/java/app/djfusion/license/LicenseManager.kt b/app/src/main/java/app/djfusion/license/LicenseManager.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/app/djfusion/license/LicenseManager.kt
+@@ -0,0 +1,228 @@
++package app.djfusion.license
++
++import android.app.Activity
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.net.Uri
++import android.os.Build
++import android.security.keystore.KeyGenParameterSpec
++import android.security.keystore.KeyProperties
++import app.djfusion.BuildConfig
++import app.djfusion.ErrorLog
++import com.android.billingclient.api.AcknowledgePurchaseParams
++import com.android.billingclient.api.BillingClient
++import com.android.billingclient.api.BillingClientStateListener
++import com.android.billingclient.api.BillingFlowParams
++import com.android.billingclient.api.BillingResult
++import com.android.billingclient.api.PendingPurchasesParams
++import com.android.billingclient.api.ProductDetails
++import com.android.billingclient.api.Purchase
++import com.android.billingclient.api.PurchasesUpdatedListener
++import com.android.billingclient.api.QueryProductDetailsParams
++import com.android.billingclient.api.QueryPurchasesParams
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import java.security.KeyStore
++import java.security.MessageDigest
++import javax.crypto.KeyGenerator
++import javax.crypto.Mac
++import javax.crypto.SecretKey
++
++/** O que a tela de assinatura mostra. */
++data class LicenseUi(
++    val verdict: Verdict,
++    val price: String = "",
++    val trialDays: Int = 0,
++    val message: String = "",
++    val canBuy: Boolean = false,
++)
++
++/**
++ * Assinatura mensal pela Google Play (com teste grátis configurado na Play Console).
++ * Só fica ativa nas versões feitas para a Play Store ([BuildConfig.LICENSE_ENFORCED]); as de teste não bloqueiam.
++ * Proteções: confere a assinatura digital do app e se veio da Play Store, consulta a compra na Play, e guarda a última
++ * verificação com um selo (HMAC) numa chave do cofre do Android — o selo não dá para forjar editando os arquivos do app.
++ * Limite honesto: sem um servidor próprio, quem tem root e sabe mexer no app ainda consegue burlar; isto barra o uso comum.
++ */
++class LicenseManager(private val ctx: Context) : PurchasesUpdatedListener {
++    companion object {
++        /** Código do produto criado na Play Console (Monetizar › Assinaturas). */
++        const val PRODUCT_ID = "premium_mensal"
++        private const val PREFS = "lic"
++        private const val KEY_ALIAS = "dj_lic_v1"
++    }
++
++    private val enforced = BuildConfig.LICENSE_ENFORCED
++    private val certOk: Boolean by lazy { certificateOk() }
++    private val fromPlay: Boolean by lazy { installedFromPlay() }
++    @Volatile private var billingState = BillingState.UNKNOWN
++    @Volatile private var details: ProductDetails? = null
++    private var client: BillingClient? = null
++    private var note = ""
++
++    private val _ui = MutableStateFlow(LicenseUi(initialVerdict()))
++    val ui: StateFlow<LicenseUi> = _ui
++
++    private fun now() = System.currentTimeMillis()
++
++    private fun initialVerdict(): Verdict = LicenseLogic.decide(
++        LicenseLogic.Inputs(enforced, certOk, fromPlay, BillingState.UNKNOWN, readLastOk(), now()),
++    )
++
++    fun start() {
++        if (!enforced) return
++        if (client != null) { refresh(); return }
++        runCatching {
++            val c = BillingClient.newBuilder(ctx)
++                .setListener(this)
++                .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
++                .enableAutoServiceReconnection()
++                .build()
++            client = c
++            c.startConnection(object : BillingClientStateListener {
++                override fun onBillingSetupFinished(r: BillingResult) {
++                    if (r.responseCode == BillingClient.BillingResponseCode.OK) { refresh(); loadDetails() }
++                    else { billingState = BillingState.UNAVAILABLE; note = "A Play Store não respondeu (código ${r.responseCode})."; publish() }
++                }
++                override fun onBillingServiceDisconnected() {}
++            })
++        }.onFailure { billingState = BillingState.UNAVAILABLE; ErrorLog.add("licença", "não abriu a Play Store", it); publish() }
++    }
++
++    /** Consulta de novo a assinatura (ao voltar para o app ou no botão "já assinei"). */
++    fun refresh() {
++        if (!enforced) return
++        val c = client
++        if (c == null || !c.isReady) { start(); return }
++        c.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build()) { r, list ->
++            if (r.responseCode != BillingClient.BillingResponseCode.OK) {
++                billingState = BillingState.UNAVAILABLE
++                note = "Não consegui verificar a assinatura agora."
++            } else {
++                val active = list.firstOrNull { it.products.contains(PRODUCT_ID) && it.purchaseState == Purchase.PurchaseState.PURCHASED }
++                if (active != null) {
++                    acknowledge(active)
++                    saveLastOk(now())
++                    billingState = BillingState.ACTIVE
++                    note = ""
++                } else {
++                    billingState = BillingState.NONE
++                }
++            }
++            publish()
++        }
++    }
++
++    private fun acknowledge(p: Purchase) {
++        if (p.isAcknowledged) return
++        client?.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(p.purchaseToken).build()) { }
++    }
++
++    private fun loadDetails() {
++        val c = client ?: return
++        val q = QueryProductDetailsParams.newBuilder().setProductList(listOf(
++            QueryProductDetailsParams.Product.newBuilder().setProductId(PRODUCT_ID).setProductType(BillingClient.ProductType.SUBS).build(),
++        )).build()
++        c.queryProductDetailsAsync(q) { _, res ->
++            details = res.productDetailsList.firstOrNull()
++            if (details == null) note = "Assinatura ainda não disponível na Play Store."
++            publish()
++        }
++    }
++
++    private fun bestOffer(d: ProductDetails): ProductDetails.SubscriptionOfferDetails? {
++        val offers = d.subscriptionOfferDetails ?: return null
++        return offers.firstOrNull { o -> o.pricingPhases.pricingPhaseList.any { it.priceAmountMicros == 0L } } ?: offers.firstOrNull()
++    }
++
++    fun buy(activity: Activity) {
++        val d = details
++        val offer = d?.let { bestOffer(it) }
++        val c = client
++        if (d == null || offer == null || c == null) { note = "Assinatura ainda não disponível. Tente de novo em instantes."; publish(); loadDetails(); return }
++        val p = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(d).setOfferToken(offer.offerToken).build()
++        c.launchBillingFlow(activity, BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(p)).build())
++    }
++
++    /** Abre a tela da Play Store onde o cliente vê e cancela a assinatura. */
++    fun manage(activity: Activity) {
++        runCatching {
++            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/account/subscriptions?sku=$PRODUCT_ID&package=${ctx.packageName}")))
++        }
++    }
++
++    /** Abre a página do app na Play Store (para quem tem uma cópia que não é a oficial). */
++    fun openStore(activity: Activity) {
++        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${ctx.packageName}"))) }
++    }
++
++    override fun onPurchasesUpdated(r: BillingResult, purchases: MutableList<Purchase>?) {
++        when (r.responseCode) {
++            BillingClient.BillingResponseCode.OK -> refresh()
++            BillingClient.BillingResponseCode.USER_CANCELED -> { note = "Compra cancelada."; publish() }
++            else -> { note = "A compra não foi concluída (código ${r.responseCode})."; publish() }
++        }
++    }
++
++    private fun publish() {
++        val v = LicenseLogic.decide(LicenseLogic.Inputs(enforced, certOk, fromPlay, billingState, readLastOk(), now()))
++        val d = details
++        val offer = d?.let { bestOffer(it) }
++        val phases = offer?.pricingPhases?.pricingPhaseList.orEmpty()
++        val price = phases.lastOrNull()?.formattedPrice.orEmpty()
++        val trial = phases.firstOrNull { it.priceAmountMicros == 0L }?.let { LicenseLogic.trialDays(it.billingPeriod) } ?: 0
++        _ui.value = LicenseUi(v, price, trial, note, canBuy = offer != null)
++    }
++
++    // ------------------------------------------------------------------ proteções
++
++    /** A assinatura digital do app é a esperada? (versão adulterada e reassinada por outra pessoa falha aqui). */
++    private fun certificateOk(): Boolean {
++        val expected = BuildConfig.LICENSE_CERT.split(",").map { it.trim().lowercase().replace(":", "") }.filter { it.isNotEmpty() }
++        if (expected.isEmpty()) return true   // sem impressão digital configurada, não confere (ver docs/SEGURANCA_E_LICENCA.md)
++        return runCatching {
++            @Suppress("DEPRECATION")
++            val sigs = if (Build.VERSION.SDK_INT >= 28) {
++                ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners
++            } else {
++                ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES).signatures
++            }
++            sigs != null && sigs.isNotEmpty() && sigs.all { s ->
++                val h = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
++                h in expected
++            }
++        }.getOrDefault(false)
++    }
++
++    @Suppress("DEPRECATION")
++    private fun installedFromPlay(): Boolean = runCatching {
++        val pkg: String? = if (Build.VERSION.SDK_INT >= 30) ctx.packageManager.getInstallSourceInfo(ctx.packageName).installingPackageName
++        else ctx.packageManager.getInstallerPackageName(ctx.packageName)
++        pkg == "com.android.vending"
++    }.getOrDefault(false)
++
++    private fun key(): SecretKey {
++        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
++        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
++        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
++        kg.init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN).build())
++        return kg.generateKey()
++    }
++
++    private fun seal(v: Long): String {
++        val m = Mac.getInstance("HmacSHA256")
++        m.init(key())
++        return m.doFinal("$v|${ctx.packageName}".toByteArray()).joinToString("") { "%02x".format(it) }
++    }
++
++    private fun saveLastOk(v: Long) {
++        runCatching { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("ok", v).putString("seal", seal(v)).apply() }
++    }
++
++    private fun readLastOk(): Long? = runCatching {
++        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        val v = sp.getLong("ok", 0L)
++        if (v > 0L && sp.getString("seal", null) == seal(v)) v else null
++    }.getOrNull()
++}
+diff --git a/app/src/main/assets/i18n/zh.tsv b/app/src/main/assets/i18n/zh.tsv
+--- a/app/src/main/assets/i18n/zh.tsv
++++ b/app/src/main/assets/i18n/zh.tsv
+@@ -1889,3 +1889,11 @@
+ 8238d61a	高频颜色
+ ff59e2cb	波形高度
+ 96b4efb3	最大
++32a3dcda	正在验证您的订阅…
++51cce4da	订阅后即可使用本应用
++c2267b9f	开始免费试用
++7aa69710	订阅
++09d7eb38	我已订阅 — 验证
++b433115b	在 Play 商店管理订阅
++aebe1418	重试
++089a9e1e	在 Play 商店打开
+diff --git a/app/src/main/assets/i18n/it.tsv b/app/src/main/assets/i18n/it.tsv
+--- a/app/src/main/assets/i18n/it.tsv
++++ b/app/src/main/assets/i18n/it.tsv
+@@ -1889,3 +1889,11 @@
+ 8238d61a	COLORE ACUTI
+ ff59e2cb	ALTEZZA ONDE
+ 96b4efb3	MASSIMA
++32a3dcda	Verifica dell'abbonamento in corso…
++51cce4da	Abbonati per usare l'app
++c2267b9f	INIZIA LA PROVA GRATUITA
++7aa69710	ABBONATI
++09d7eb38	SONO GIÀ ABBONATO — VERIFICA
++b433115b	GESTISCI L'ABBONAMENTO SU PLAY STORE
++aebe1418	RIPROVA
++089a9e1e	APRI SU PLAY STORE
+diff --git a/app/src/main/assets/i18n/en.tsv b/app/src/main/assets/i18n/en.tsv
+--- a/app/src/main/assets/i18n/en.tsv
++++ b/app/src/main/assets/i18n/en.tsv
+@@ -1889,3 +1889,11 @@
+ 8238d61a	TREBLE COLOR
+ ff59e2cb	WAVE HEIGHT
+ 96b4efb3	MAX
++32a3dcda	Checking your subscription…
++51cce4da	Subscribe to use the app
++c2267b9f	START FREE TRIAL
++7aa69710	SUBSCRIBE
++09d7eb38	I ALREADY SUBSCRIBED — CHECK
++b433115b	MANAGE SUBSCRIPTION ON PLAY STORE
++aebe1418	TRY AGAIN
++089a9e1e	OPEN ON PLAY STORE
+diff --git a/app/src/main/assets/i18n/ja.tsv b/app/src/main/assets/i18n/ja.tsv
+--- a/app/src/main/assets/i18n/ja.tsv
++++ b/app/src/main/assets/i18n/ja.tsv
+@@ -1889,3 +1889,11 @@
+ 8238d61a	高音の色
+ ff59e2cb	波形の高さ
+ 96b4efb3	最大
++32a3dcda	サブスクリプションを確認しています…
++51cce4da	アプリを使うには登録してください
++c2267b9f	無料トライアルを開始
++7aa69710	登録する
++09d7eb38	登録済み — 確認
++b433115b	Play ストアで定期購入を管理
++aebe1418	もう一度試す
++089a9e1e	Play ストアで開く
+diff --git a/app/src/main/assets/i18n/fr.tsv b/app/src/main/assets/i18n/fr.tsv
+--- a/app/src/main/assets/i18n/fr.tsv
++++ b/app/src/main/assets/i18n/fr.tsv
+@@ -1889,3 +1889,11 @@
+ 8238d61a	COULEUR AIGUS
+ ff59e2cb	HAUTEUR DES ONDES
+ 96b4efb3	MAXIMALE
++32a3dcda	Vérification de votre abonnement…
++51cce4da	Abonnez-vous pour utiliser l'app
++c2267b9f	COMMENCER L'ESSAI GRATUIT
++7aa69710	S'ABONNER
++09d7eb38	DÉJÀ ABONNÉ — VÉRIFIER
++b433115b	GÉRER L'ABONNEMENT SUR PLAY STORE
++aebe1418	RÉESSAYER
++089a9e1e	OUVRIR SUR PLAY STORE
+diff --git a/app/src/main/assets/i18n/es.tsv b/app/src/main/assets/i18n/es.tsv
+--- a/app/src/main/assets/i18n/es.tsv
++++ b/app/src/main/assets/i18n/es.tsv
+@@ -1889,3 +1889,11 @@
+ 8238d61a	COLOR DE AGUDOS
+ ff59e2cb	ALTURA DE ONDAS
+ 96b4efb3	MÁXIMA
++32a3dcda	Verificando tu suscripción…
++51cce4da	Suscríbete para usar la app
++c2267b9f	EMPEZAR PRUEBA GRATIS
++7aa69710	SUSCRIBIRME
++09d7eb38	YA ME SUSCRIBÍ — VERIFICAR
++b433115b	ADMINISTRAR SUSCRIPCIÓN EN PLAY STORE
++aebe1418	INTENTAR DE NUEVO
++089a9e1e	ABRIR EN PLAY STORE
