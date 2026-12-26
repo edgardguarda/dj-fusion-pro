@@ -24,7 +24,7 @@ jobs:
           # o número da versão vem do nome do último pacote (não depende do trecho de versão dentro do .patch)
           V=$(ls correcoes/*.patch | sort -V | tail -1 | sed 's#.*/##; s#\.patch$##')
           if [ -n "$V" ]; then
-            C=$(echo "$V" | awk -F. '{print $1*10000+$2*100+$3}')
+            C=$(echo "$V" | awk -F. '{print $1*1000000+$2*1000+$3}')
             sed -i "s/versionName = \"[0-9.]*\"/versionName = \"$V\"/; s/versionCode = [0-9]*/versionCode = $C/" fonte/app/build.gradle.kts
           fi
           # mapas prontos de controladoras (gerados dos mapas públicos do Mixxx) entram no app

@@ -26,7 +26,7 @@ jobs:
           mkdir fonte && unzip -q projeto.zip -d fonte
           for p in $(ls correcoes/*.patch | sort -V); do (cd fonte && patch -p1 -N < "../$p" > /dev/null 2>&1) || echo "AVISO: $p aplicou parcialmente"; done
           V=$(ls correcoes/*.patch | sort -V | tail -1 | sed 's#.*/##; s#\.patch$##')
-          C=$(echo "$V" | awk -F. '{print $1*10000+$2*100+$3}')
+          C=$(echo "$V" | awk -F. '{print $1*1000000+$2*1000+$3}')
           sed -i "s/versionName = \"[0-9.]*\"/versionName = \"$V\"/; s/versionCode = [0-9]*/versionCode = $C/" fonte/app/build.gradle.kts
           mkdir -p fonte/app/src/main/assets && cp dados/*.json fonte/app/src/main/assets/ 2>/dev/null || true
           M=fonte/app/src/main/assets/modelos/spleeter4; mkdir -p "$M"

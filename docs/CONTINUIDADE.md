@@ -100,7 +100,16 @@ Feito sem enviar passo a passo (pedido do dono: um único push no fim).
 ## 3.7.170 (pedido do dono em 17/12 18:35, a partir da lista de sugestões)
 Feito: relógio pisca nos últimos 15 s; modo de visor FRASE (F3.9); botão LOOP 4 de emergência ao lado do relógio de cada deck; tom manual (segurar o tom do deck abre a lista dos 24 tons e salva na biblioteca); filtro "Energia parecida" na biblioteca (junto com tom/BPM/não tocadas); fila do AUTO DJ editável (travar como próxima, subir, descer, tirar); presets de efeitos P1-P3 por deck (tela Efeitos; entram no backup); exportar/importar mapa MIDI (tela Controladora).
 Já existiam: KILL de EQ (toque no nome HI/MID/LOW), medidor de fase (pronto para entrar), ajuste de grade, monitor MIDI, histórico "não tocadas", backup de MIDI/macros/perfis/grades/hot cues.
-## 3.7.205 (LOCAL, NÃO enviada): corrige a compilação da 3.7.204
+## Pacote da Play Store (26/12/2026) — gerado aqui, entregue ao dono
+- Chave de ENVIO nova criada aqui (PKCS12, alias `upload`, RSA 4096, válida até 2057), entregue ao dono com a senha e APAGADA deste
+  ambiente (shred). SHA-256 (público, não é segredo): 2B:02:58:50:42:2B:45:2A:DD:6F:AC:8F:47:CE:14:5D:B8:B1:40:14:DB:21:11:4C:61:17:4F:72:40:4C:B9:A1.
+  Próximas versões para a loja: o dono reenvia o .p12 + senha (ou põe em Segredos do GitHub com o repositório privado).
+- .aab 3.7.205, versionCode 3007205, DJ_LICENSE=1, só arm64, 4 modelos Spleeter, ícones do repositório, LICENSE_CERT vazio
+  (conferência desligada até o dono mandar o SHA-256 do certificado de ASSINATURA DO APP da Play Console › Integridade do app).
+- Numeração de versão mudou para MAJOR*1000000+MINOR*1000+PATCH nos dois workflows (a antiga, *10000+*100+, voltaria para trás na 3.8.0).
+- Ícone 512 e destaque 1024x500: `/tmp/loja/make_store_art.py` (a partir de icones/res/drawable-nodpi/logo_mark_dark.png).
+
+## 3.7.205 (enviada 25/12, commit 01147da, CI: RESUMO falhas=0, APK FINAL OK, APK entregue): corrige a compilação da 3.7.204
 - CI da 3.7.204 (commit e894f26) FALHOU na compilação: dentro dos inicializadores do AppViewModel, `app` é o parâmetro do construtor
   (Application) e esconde o pacote `app.djfusion`; `app.djfusion.license.LicenseUi(...)`, `lazy { app.djfusion.sync.EgSync(app) }` não
   compilam, e em funções `app.packageManager` não existe. Correção: importações (LicenseUi, Verdict, EgSync, SyncMath, LinkImport) e
